@@ -1,0 +1,8 @@
+| JSCTest bench: run the jsc shell (JavaScriptCore, interpreter only) on Tests.bench.
+| Output: the screen, and added to the end of <Wimp$ScrapDir>.JSCTest.
+Set JSCTest$Dir <Obey$Dir>
+WimpSlot -min 64000K
+Dir <JSCTest$Dir>.Tests
+Run <JSCTest$Dir>.jsc bench { > <Wimp$ScrapDir>.JSCTestRun }
+Type <Wimp$ScrapDir>.JSCTestRun
+Type <Wimp$ScrapDir>.JSCTestRun { >> <Wimp$ScrapDir>.JSCTest }

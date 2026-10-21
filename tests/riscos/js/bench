@@ -1,0 +1,18 @@
+// JSCTest bench: small timings, for comparing builds (interpreter only:
+// no JIT yet).  Each line: name, milliseconds, a check value.
+function time(name, f) {
+  var t = preciseTime(); var v = f(); var ms = (preciseTime() - t) * 1000;
+  print(("     " + name + "                    ").slice(0, 30) + ("      " + Math.round(ms)).slice(-7) + " ms   " + v);
+}
+print("JSCTest bench (CLoop interpreter)");
+time("fib(25)", () => { function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); } return fib(25); });
+time("loop 5M adds", () => { var s = 0; for (var i = 0; i < 5000000; i++) s += i & 7; return s; });
+time("sort 100k numbers", () => { var a = []; var x = 1; for (var i = 0; i < 100000; i++) { x = (x * 1103515245 + 12345) & 0x7fffffff; a.push(x); } a.sort((p, q) => p - q); return a[500]; });
+time("string concat 200k", () => { var s = ""; for (var i = 0; i < 200000; i++) s += "x"; return s.length; });
+time("array join/split 100k", () => { var a = []; for (var i = 0; i < 100000; i++) a.push("w" + i); return a.join(" ").split(" ").length; });
+time("regexp 20k lines", () => { var n = 0; for (var i = 0; i < 20000; i++) if (/^(\w+)@(\w+)\.com$/.test("user" + i + "@host" + (i % 7) + ".com")) n++; return n; });
+time("JSON 2k objects x 20", () => { var o = []; for (var i = 0; i < 2000; i++) o.push({ id: i, name: "n" + i, tags: ["a", "b"], v: i / 3 }); var n = 0; for (var k = 0; k < 20; k++) n += JSON.parse(JSON.stringify(o)).length; return n; });
+time("object properties 1M", () => { var o = { a: 1, b: 2, c: 3 }; var s = 0; for (var i = 0; i < 1000000; i++) { o.a = i; s += o.a + o.b + o.c; } return s; });
+time("Float64Array 1M ops", () => { var u = new Float64Array(1000); var s = 0; for (var k = 0; k < 1000; k++) for (var i = 0; i < 1000; i++) { u[i] = u[i] * 0.5 + i; s += u[i]; } return Math.round(s); });
+time("Map 200k set/get", () => { var m = new Map(); for (var i = 0; i < 200000; i++) m.set(i, i * 2); var s = 0; for (var i = 0; i < 200000; i++) s += m.get(i); return s; });
+print("JSCTest bench: done");

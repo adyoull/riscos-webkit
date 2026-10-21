@@ -1,0 +1,281 @@
+diff -ruN orig/webkitgtk-2.44.0/Source/JavaScriptCore/heap/BlockDirectory.cpp webkitgtk-2.44.0/Source/JavaScriptCore/heap/BlockDirectory.cpp
+--- orig/webkitgtk-2.44.0/Source/JavaScriptCore/heap/BlockDirectory.cpp	2024-03-16 06:45:47.612676400 +0000
++++ webkitgtk-2.44.0/Source/JavaScriptCore/heap/BlockDirectory.cpp	2026-10-21 18:42:36.226403826 +0100
+@@ -62,7 +62,8 @@
+     // FIXME: We should figure out a solution for Windows and PlayStation.
+     // QNX doesn't have mincore(), though the information can be had. But since all mapped
+     // pages are resident, does it matter?
+-#if OS(UNIX) && !PLATFORM(PLAYSTATION) && !OS(QNX)
++// riscos: no mincore (no paging: every mapped page is resident).
++#if OS(UNIX) && !PLATFORM(PLAYSTATION) && !OS(QNX) && !OS(RISCOS)
+     size_t pageSize = WTF::pageSize();
+     ASSERT(!(MarkedBlock::blockSize % pageSize));
+     auto numberOfPagesInMarkedBlock = MarkedBlock::blockSize / pageSize;
+Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/__init__.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/__init__.cpython-313.pyc differ
+Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/cpp_generator.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/cpp_generator.cpython-313.pyc differ
+Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/cpp_generator_templates.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/cpp_generator_templates.cpython-313.pyc differ
+Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_cpp_alternate_backend_dispatcher_header.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_cpp_alternate_backend_dispatcher_header.cpython-313.pyc differ
+Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_cpp_backend_dispatcher_header.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_cpp_backend_dispatcher_header.cpython-313.pyc differ
+Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_cpp_backend_dispatcher_implementation.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_cpp_backend_dispatcher_implementation.cpython-313.pyc differ
+Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_cpp_frontend_dispatcher_header.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_cpp_frontend_dispatcher_header.cpython-313.pyc differ
+Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_cpp_frontend_dispatcher_implementation.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_cpp_frontend_dispatcher_implementation.cpython-313.pyc differ
+Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_cpp_protocol_types_header.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_cpp_protocol_types_header.cpython-313.pyc differ
+Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_cpp_protocol_types_implementation.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_cpp_protocol_types_implementation.cpython-313.pyc differ
+Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_js_backend_commands.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_js_backend_commands.cpython-313.pyc differ
+Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_backend_dispatcher_header.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_backend_dispatcher_header.cpython-313.pyc differ
+Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_backend_dispatcher_implementation.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_backend_dispatcher_implementation.cpython-313.pyc differ
+Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_configuration_header.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_configuration_header.cpython-313.pyc differ
+Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_configuration_implementation.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_configuration_implementation.cpython-313.pyc differ
+Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_frontend_dispatcher_implementation.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_frontend_dispatcher_implementation.cpython-313.pyc differ
+Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_header.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_header.cpython-313.pyc differ
+Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_internal_header.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_internal_header.cpython-313.pyc differ
+Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_protocol_type_conversions_header.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_protocol_type_conversions_header.cpython-313.pyc differ
+Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_protocol_type_conversions_implementation.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_protocol_type_conversions_implementation.cpython-313.pyc differ
+Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_protocol_types_implementation.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_protocol_types_implementation.cpython-313.pyc differ
+Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generator.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generator.cpython-313.pyc differ
+Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generator_templates.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generator_templates.cpython-313.pyc differ
+Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/models.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/models.cpython-313.pyc differ
+Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/objc_generator.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/objc_generator.cpython-313.pyc differ
+Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/objc_generator_templates.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/objc_generator_templates.cpython-313.pyc differ
+diff -ruN orig/webkitgtk-2.44.0/Source/JavaScriptCore/runtime/MachineContext.h webkitgtk-2.44.0/Source/JavaScriptCore/runtime/MachineContext.h
+--- orig/webkitgtk-2.44.0/Source/JavaScriptCore/runtime/MachineContext.h	2024-03-16 06:45:47.716676200 +0000
++++ webkitgtk-2.44.0/Source/JavaScriptCore/runtime/MachineContext.h	2026-10-21 18:21:31.346312912 +0100
+@@ -193,6 +193,15 @@
+ #error Unknown Architecture
+ #endif
+ 
++#elif OS(RISCOS)
++
++// riscos: UnixLib's mcontext_t holds r0-r15 in gregs[].
++#if CPU(ARM)
++    return reinterpret_cast<void*&>((uintptr_t&) machineContext.gregs[13]);
++#else
++#error Unknown Architecture
++#endif
++
+ #elif OS(FUCHSIA) || OS(LINUX)
+ 
+ #if CPU(X86)
+@@ -338,6 +347,15 @@
+ #error Unknown Architecture
+ #endif
+ 
++#elif OS(RISCOS)
++
++// riscos: UnixLib's mcontext_t holds r0-r15 in gregs[].
++#if CPU(ARM)
++    return reinterpret_cast<void*&>((uintptr_t&) machineContext.gregs[11]);
++#else
++#error Unknown Architecture
++#endif
++
+ #elif OS(FUCHSIA) || OS(LINUX)
+ 
+ // The following sequence depends on glibc's sys/ucontext.h.
+@@ -505,6 +523,15 @@
+ #error Unknown Architecture
+ #endif
+ 
++#elif OS(RISCOS)
++
++// riscos: UnixLib's mcontext_t holds r0-r15 in gregs[].
++#if CPU(ARM)
++    return reinterpret_cast<void*&>((uintptr_t&) machineContext.gregs[15]);
++#else
++#error Unknown Architecture
++#endif
++
+ #elif OS(FUCHSIA) || OS(LINUX)
+ 
+ // The following sequence depends on glibc's sys/ucontext.h.
+@@ -670,6 +697,15 @@
+ #error Unknown Architecture
+ #endif
+ 
++#elif OS(RISCOS)
++
++// riscos: UnixLib's mcontext_t holds r0-r15 in gregs[].
++#if CPU(ARM)
++    return reinterpret_cast<void*&>((uintptr_t&) machineContext.gregs[1]);
++#else
++#error Unknown Architecture
++#endif
++
+ #elif OS(FUCHSIA) || OS(LINUX)
+ 
+ // The following sequence depends on glibc's sys/ucontext.h.
+@@ -813,6 +849,15 @@
+ #else
+ #error Unknown Architecture
+ #endif
++
++#elif OS(RISCOS)
++
++// riscos: UnixLib's mcontext_t holds r0-r15 in gregs[].
++#if CPU(ARM)
++    return reinterpret_cast<void*&>((uintptr_t&) machineContext.gregs[8]);
++#else
++#error Unknown Architecture
++#endif
+ 
+ #elif OS(FUCHSIA) || OS(LINUX)
+ 
+Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/wasm/__pycache__/generateWasm.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/wasm/__pycache__/generateWasm.cpython-313.pyc differ
+Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/yarr/__pycache__/hasher.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/yarr/__pycache__/hasher.cpython-313.pyc differ
+diff -ruN orig/webkitgtk-2.44.0/Source/WTF/wtf/PlatformHave.h webkitgtk-2.44.0/Source/WTF/wtf/PlatformHave.h
+--- orig/webkitgtk-2.44.0/Source/WTF/wtf/PlatformHave.h	2024-03-16 06:45:49.644672600 +0000
++++ webkitgtk-2.44.0/Source/WTF/wtf/PlatformHave.h	2026-10-21 18:21:31.345197544 +0100
+@@ -233,6 +233,12 @@
+ #define HAVE_MACHINE_CONTEXT 1
+ #endif
+ 
++/* riscos: UnixLib's <ucontext.h> mcontext_t (gregs[16]); filled from a
++   suspended thread's saved context by pthread_get_thread_registers.  */
++#if OS(RISCOS) && CPU(ARM)
++#define HAVE_MACHINE_CONTEXT 1
++#endif
++
+ #if OS(DARWIN) || (OS(LINUX) && defined(__GLIBC__) && !defined(__UCLIBC__) && !CPU(MIPS))
+ #define HAVE_BACKTRACE 1
+ #define HAVE_BACKTRACE_SYMBOLS 1
+diff -ruN orig/webkitgtk-2.44.0/Source/WTF/wtf/PlatformOS.h webkitgtk-2.44.0/Source/WTF/wtf/PlatformOS.h
+--- orig/webkitgtk-2.44.0/Source/WTF/wtf/PlatformOS.h	2024-03-16 06:45:49.644672600 +0000
++++ webkitgtk-2.44.0/Source/WTF/wtf/PlatformOS.h	2026-10-21 18:15:03.261878371 +0100
+@@ -122,6 +122,11 @@
+ #endif
+ 
+ 
++/* OS(RISCOS) - RISC OS, with the GCCSDK toolchain and UnixLib (riscos) */
++#if defined(__riscos__)
++#define WTF_OS_RISCOS 1
++#endif
++
+ /* OS(UNIX) - Any Unix-like system */
+ #if    OS(AIX)              \
+     || OS(DARWIN)           \
+@@ -131,6 +136,7 @@
+     || OS(LINUX)            \
+     || OS(NETBSD)           \
+     || OS(OPENBSD)          \
++    || OS(RISCOS)           \
+     || defined(unix)        \
+     || defined(__unix)      \
+     || defined(__unix__)
+diff -ruN orig/webkitgtk-2.44.0/Source/WTF/wtf/PlatformRegisters.h webkitgtk-2.44.0/Source/WTF/wtf/PlatformRegisters.h
+--- orig/webkitgtk-2.44.0/Source/WTF/wtf/PlatformRegisters.h	2024-03-16 06:45:49.644672600 +0000
++++ webkitgtk-2.44.0/Source/WTF/wtf/PlatformRegisters.h	2026-10-21 18:21:31.345666570 +0100
+@@ -38,6 +38,8 @@
+ typedef ucontext_t mcontext_t;
+ #elif OS(QNX)
+ #include <ucontext.h>
++#elif OS(RISCOS)
++#include <ucontext.h>
+ #else
+ #include <sys/ucontext.h>
+ #endif
+diff -ruN orig/webkitgtk-2.44.0/Source/WTF/wtf/posix/FileSystemPOSIX.cpp webkitgtk-2.44.0/Source/WTF/wtf/posix/FileSystemPOSIX.cpp
+--- orig/webkitgtk-2.44.0/Source/WTF/wtf/posix/FileSystemPOSIX.cpp	2024-03-16 06:45:49.672672700 +0000
++++ webkitgtk-2.44.0/Source/WTF/wtf/posix/FileSystemPOSIX.cpp	2026-10-21 18:21:56.099441391 +0100
+@@ -37,7 +37,9 @@
+ #include <stdio.h>
+ #include <sys/file.h>
+ #include <sys/stat.h>
++#if !OS(RISCOS)
+ #include <sys/statvfs.h>
++#endif
+ #include <sys/types.h>
+ #include <unistd.h>
+ #include <wtf/EnumTraits.h>
+@@ -224,11 +226,17 @@
+ 
+ std::optional<uint32_t> volumeFileBlockSize(const String& path)
+ {
++#if OS(RISCOS)
++    // riscos: UnixLib has no statvfs; callers treat nullopt as unknown.
++    UNUSED_PARAM(path);
++    return std::nullopt;
++#else
+     struct statvfs fileStat;
+     if (!statvfs(fileSystemRepresentation(path).data(), &fileStat))
+         return fileStat.f_frsize;
+ 
+     return std::nullopt;
++#endif
+ }
+ 
+ #if !USE(CF)
+diff -ruN orig/webkitgtk-2.44.0/Source/WTF/wtf/posix/ThreadingPOSIX.cpp webkitgtk-2.44.0/Source/WTF/wtf/posix/ThreadingPOSIX.cpp
+--- orig/webkitgtk-2.44.0/Source/WTF/wtf/posix/ThreadingPOSIX.cpp	2024-03-16 06:45:49.672672700 +0000
++++ webkitgtk-2.44.0/Source/WTF/wtf/posix/ThreadingPOSIX.cpp	2026-10-21 18:21:49.526226519 +0100
+@@ -192,7 +192,9 @@
+     }
+     g_wtfConfig.isThreadSuspendResumeSignalConfigured = true;
+ 
+-#if !OS(DARWIN)
++// riscos: threads are suspended through UnixLib's scheduler
++// (pthread_suspend_thread), not a signal.
++#if !OS(DARWIN) && !OS(RISCOS)
+     globalSemaphoreForSuspendResume.construct(0);
+ 
+     // Signal handlers are process global configuration.
+@@ -233,7 +235,7 @@
+ 
+ void Thread::initializeCurrentThreadEvenIfNonWTFCreated()
+ {
+-#if !OS(DARWIN)
++#if !OS(DARWIN) && !OS(RISCOS)
+     RELEASE_ASSERT(g_wtfConfig.isThreadSuspendResumeSignalConfigured);
+     sigset_t mask;
+     sigemptyset(&mask);
+@@ -460,6 +462,16 @@
+     if (result != KERN_SUCCESS)
+         return makeUnexpected(result);
+     return { };
++#elif OS(RISCOS)
++    // riscos: one core; a thread that isn't running has its whole context
++    // saved, and UnixLib's scheduler skips it while it's suspended.
++    if (!m_suspendCount) {
++        int result = pthread_suspend_thread(m_handle);
++        if (result)
++            return makeUnexpected(result);
++    }
++    ++m_suspendCount;
++    return { };
+ #else
+     if (!m_suspendCount) {
+         targetThread.store(this);
+@@ -486,6 +498,10 @@
+ {
+ #if OS(DARWIN)
+     thread_resume(m_platformThread);
++#elif OS(RISCOS)
++    if (m_suspendCount == 1)
++        pthread_resume_thread(m_handle);
++    --m_suspendCount;
+ #else
+     if (m_suspendCount == 1) {
+         // When allowing sigThreadSuspendResume interrupt in the signal handler by sigsuspend and SigThreadSuspendResume is actually issued,
+@@ -549,6 +565,10 @@
+         CRASH();
+     }
+     return metadata.userCount * sizeof(uintptr_t);
++#elif OS(RISCOS)
++    ASSERT_WITH_MESSAGE(m_suspendCount, "We can get registers only if the thread is suspended.");
++    pthread_get_thread_registers(m_handle, &registers.machineContext);
++    return sizeof(PlatformRegisters);
+ #else
+     ASSERT_WITH_MESSAGE(m_suspendCount, "We can get registers only if the thread is suspended.");
+     ASSERT(m_platformRegisters);
+diff -ruN orig/webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake
+--- orig/webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake	2024-03-16 06:45:51.284670000 +0000
++++ webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake	2026-10-21 18:15:23.926370805 +0100
+@@ -48,7 +48,8 @@
+     set(ENABLE_API_TESTS ON)
+ endif ()
+ 
+-if (WTF_CPU_ARM OR WTF_CPU_MIPS)
++# riscos: no disassembler (Capstone isn't in the webkitgtk tarball).
++if ((WTF_CPU_ARM OR WTF_CPU_MIPS) AND NOT CMAKE_SYSTEM_NAME STREQUAL "RISCOS")
+     SET_AND_EXPOSE_TO_BUILD(USE_CAPSTONE TRUE)
+ endif ()
+ 

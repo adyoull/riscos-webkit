@@ -1,0 +1,52 @@
+// JSCTest agents: JavaScript on several threads at once ($.agent: each
+// agent is a thread with its own VM), sharing a SharedArrayBuffer, with
+// Atomics.add/wait/notify.  Run with --useSharedArrayBuffer=true.
+// Exercises UnixLib's threads, the ticker, condition variables with
+// timeouts and the processor count.
+var failed = 0, passed = 0;
+function check(name, ok, got) {
+  if (ok) { passed++; print("PASS " + name); }
+  else { failed++; print("FAIL " + name + (got === undefined ? "" : "  (got: " + got + ")")); }
+}
+print("JSCTest agents");
+if (typeof SharedArrayBuffer !== "function") {
+  print("FAIL SharedArrayBuffer missing (run with --useSharedArrayBuffer=true)");
+} else {
+  var N = 4, ITER = 20000;
+  for (var a = 0; a < N; a++) {
+    $.agent.start(`
+      $.agent.receiveBroadcast(function (sab) {
+        var i32 = new Int32Array(sab);
+        for (var k = 0; k < ${ITER}; k++) Atomics.add(i32, 0, 1);
+        Atomics.add(i32, 1, 1);
+        Atomics.notify(i32, 1);
+        // Wait (with a timeout) to be released by the main thread.
+        var r = Atomics.wait(i32, 2, 0, 10000);
+        $.agent.report("done " + r);
+        $.agent.leaving();
+      });`);
+  }
+  var sab = new SharedArrayBuffer(16);
+  var i32 = new Int32Array(sab);
+  var t0 = $.agent.monotonicNow();
+  $.agent.broadcast(sab);
+  while (Atomics.load(i32, 1) < N) Atomics.wait(i32, 1, Atomics.load(i32, 1), 100);
+  check(N + " agents each added " + ITER + " atomically", i32[0] === N * ITER, i32[0]);
+  // A timed wait that nobody notifies must time out, on time.
+  var w0 = $.agent.monotonicNow();
+  var r = Atomics.wait(i32, 3, 0, 250);
+  var wt = $.agent.monotonicNow() - w0;
+  check("Atomics.wait times out", r === "timed-out", r);
+  check("after about 250 ms", wt >= 240 && wt < 2000, Math.round(wt) + " ms");
+  Atomics.store(i32, 2, 1);
+  Atomics.notify(i32, 2);
+  var reports = [];
+  var deadline = $.agent.monotonicNow() + 10000;
+  while (reports.length < N && $.agent.monotonicNow() < deadline) {
+    var rep = $.agent.getReport();
+    if (rep !== null) reports.push(rep); else $.agent.sleep(10);
+  }
+  check("all agents woken and reported", reports.length === N && reports.every(x => /^done (ok|not-equal)$/.test(x)), reports.join(" / "));
+  print("     " + Math.round($.agent.monotonicNow() - t0) + " ms in all");
+}
+print("JSCTest agents: " + passed + " passed, " + failed + " failed");

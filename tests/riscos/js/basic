@@ -1,0 +1,43 @@
+// JSCTest basic: the language, built-in objects, RegExp, JSON and the
+// ICU-backed parts (Intl, localeCompare, normalize).  Every line PASS/FAIL.
+var failed = 0, passed = 0;
+function check(name, ok, got) {
+  if (ok) { passed++; print("PASS " + name); }
+  else { failed++; print("FAIL " + name + (got === undefined ? "" : "  (got: " + got + ")")); }
+}
+function tryCheck(name, f) {
+  try { var r = f(); check(name, r === true, r); }
+  catch (e) { failed++; print("FAIL " + name + "  (threw: " + e + ")"); }
+}
+print("JSCTest basic");
+tryCheck("arithmetic and Math", () => 2 + 3 * 4 === 14 && Math.sqrt(144) === 12 && Math.max(1, 9, 3) === 9 && (0.1 + 0.2).toFixed(2) === "0.30");
+tryCheck("integers and BigInt", () => (2 ** 53) + 1 === 9007199254740992 && (2n ** 64n).toString() === "18446744073709551616");
+tryCheck("strings", () => "RISC OS".toLowerCase() === "risc os" && "a,b,c".split(",").length === 3 && "x".padStart(3, "-") === "--x" && `t${1 + 1}` === "t2");
+tryCheck("closures", () => { function counter() { var n = 0; return () => ++n; } var c = counter(); c(); c(); return c() === 3; });
+tryCheck("classes and inheritance", () => { class A { f() { return 1; } } class B extends A { f() { return super.f() + 1; } } return new B().f() === 2; });
+tryCheck("destructuring, spread, rest", () => { var [a, ...r] = [1, 2, 3]; var { x, y = 5 } = { x: 4 }; return a === 1 && r.length === 2 && x + y === 9 && Math.max(...r) === 3; });
+tryCheck("generators", () => { function* g() { yield 1; yield 2; } return [...g()].join() === "1,2"; });
+tryCheck("Map, Set, WeakMap", () => { var m = new Map([[1, "a"]]); var s = new Set([1, 1, 2]); var w = new WeakMap(); var k = {}; w.set(k, 3); return m.get(1) === "a" && s.size === 2 && w.get(k) === 3; });
+tryCheck("Symbol and iterators", () => { var o = { *[Symbol.iterator]() { yield 7; } }; return [...o][0] === 7; });
+tryCheck("Proxy and Reflect", () => { var p = new Proxy({}, { get: (t, k) => k + "!" }); return p.hi === "hi!" && Reflect.ownKeys({ a: 1 })[0] === "a"; });
+tryCheck("typed arrays and DataView", () => { var b = new ArrayBuffer(8); var d = new DataView(b); d.setFloat64(0, Math.PI); var u = new Uint8Array(b); return d.getFloat64(0) === Math.PI && u.length === 8; });
+tryCheck("array methods", () => [5, 1, 4].sort((a, b) => a - b).join() === "1,4,5" && [1, 2, 3].map(x => x * 2).reduce((a, b) => a + b) === 12 && [1, [2, [3]]].flat(2).length === 3);
+tryCheck("RegExp", () => /(\d+)-(\d+)/.exec("10-20")[2] === "20" && "aaa".replace(/a/g, "b") === "bbb" && /(?<y>\d{4})/.exec("in 2026").groups.y === "2026");
+tryCheck("RegExp Unicode", () => /\p{L}+/u.test("café") && "😀".length === 2 && [..."😀"].length === 1);
+tryCheck("JSON", () => { var o = JSON.parse('{"a":[1,2,{"b":null}],"c":"\\u00e9"}'); return o.a[2].b === null && o.c === "é" && JSON.stringify({ x: [1, "y"] }) === '{"x":[1,"y"]}'; });
+tryCheck("Date", () => { var d = new Date(Date.UTC(2026, 9, 21, 12, 0, 0)); return d.toISOString() === "2026-10-21T12:00:00.000Z" && d.getUTCDay() === 3; });
+tryCheck("Date now is sane", () => { var y = new Date().getFullYear(); return y >= 2024 && y < 2100; });
+tryCheck("Intl.NumberFormat (ICU)", () => new Intl.NumberFormat("en-GB").format(1234567.891) === "1,234,567.891");
+tryCheck("Intl.NumberFormat de-DE (ICU)", () => new Intl.NumberFormat("de-DE").format(1234.5) === "1.234,5");
+tryCheck("Intl.DateTimeFormat (ICU)", () => new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", year: "numeric", month: "long", day: "numeric" }).format(new Date(Date.UTC(2026, 9, 21))) === "21 October 2026");
+tryCheck("toLocaleString (ICU)", () => (1234.5).toLocaleString("en-US") === "1,234.5");
+tryCheck("localeCompare (ICU collation)", () => ["b", "a", "ä"].sort((x, y) => x.localeCompare(y, "de")).join("") === "aäb");
+tryCheck("normalize (ICU)", () => "é".normalize("NFC") === "é" && "é".normalize("NFD").length === 2);
+tryCheck("toUpperCase special casing", () => "straße".toUpperCase() === "STRASSE");
+tryCheck("Intl.PluralRules (ICU)", () => new Intl.PluralRules("en").select(1) === "one" && new Intl.PluralRules("en").select(2) === "other");
+tryCheck("Intl.Segmenter (ICU break iterator)", () => [...new Intl.Segmenter("en", { granularity: "word" }).segment("RISC OS rocks")].filter(s => s.isWordLike).length === 3);
+tryCheck("exceptions and stack", () => { try { null.x; } catch (e) { return e instanceof TypeError && typeof e.stack === "string"; } return false; });
+tryCheck("deep recursion (stack check)", () => { var n = 0; function r() { n++; r(); } try { r(); } catch (e) { return e instanceof RangeError && n > 500; } return false; });
+tryCheck("eval and Function", () => eval("1+2") === 3 && new Function("a", "return a*2")(21) === 42);
+tryCheck("structuredClone-free deep copy via JSON", () => { var o = { a: { b: [1, 2] } }; var c = JSON.parse(JSON.stringify(o)); c.a.b.push(3); return o.a.b.length === 2; });
+print("JSCTest basic: " + passed + " passed, " + failed + " failed");

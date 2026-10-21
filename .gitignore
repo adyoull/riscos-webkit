@@ -1,0 +1,8 @@
+CLAUDE.md
+*START-HERE*.md
+handoffs/
+*handoff*.md
+/build/dl/
+/build/work/
+/build/sysroot/
+/out/

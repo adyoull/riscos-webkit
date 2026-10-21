@@ -1,0 +1,45 @@
+// JSCTest gc: lots of allocation, explicit collections, objects that must
+// survive them, WeakRef, big typed arrays.  Exercises the garbage
+// collector's conservative scan of the stack and registers.
+var failed = 0, passed = 0;
+function check(name, ok, got) {
+  if (ok) { passed++; print("PASS " + name); }
+  else { failed++; print("FAIL " + name + (got === undefined ? "" : "  (got: " + got + ")")); }
+}
+print("JSCTest gc");
+var t0 = preciseTime();
+var keep = [];
+for (var i = 0; i < 200000; i++) {
+  var o = { i: i, s: "item " + i, a: [i, i + 1] };
+  if (i % 100 === 0) keep.push(o);
+}
+gc();
+var ok = keep.length === 2000;
+for (var j = 0; j < keep.length; j++)
+  if (keep[j].i !== j * 100 || keep[j].s !== "item " + j * 100 || keep[j].a[1] !== j * 100 + 1) { ok = false; break; }
+check("2000 kept of 200000 objects intact after gc()", ok, j);
+// Values only in local variables (registers/stack) across a collection.
+function locals() {
+  var a = { v: 1 }, b = [2, 3], c = "x".repeat(1000), d = new Uint8Array(100000);
+  d[99999] = 7;
+  fullGC();
+  return a.v === 1 && b[1] === 3 && c.length === 1000 && d[99999] === 7;
+}
+check("locals survive fullGC()", locals());
+var strs = [];
+for (var k = 0; k < 50; k++) { var s = ""; for (var m = 0; m < 2000; m++) s += String.fromCharCode(65 + (m % 26)); strs.push(s); gc(); }
+check("strings built across 50 gc() calls", strs.every(s => s.length === 2000 && s[27] === "B"));
+var big = [];
+for (var n = 0; n < 20; n++) { var u = new Float64Array(1 << 20); u[0] = n; u[u.length - 1] = -n; big.push(u); }
+fullGC();
+check("20 x 8 MB Float64Arrays allocated and intact", big.every((u, n) => u[0] === n && u[u.length - 1] === -n));
+big = null;
+fullGC();
+var target = { x: 1 };
+var wr = new WeakRef(target);
+check("WeakRef deref while held", wr.deref() === target);
+var maps = [];
+for (var p = 0; p < 1000; p++) { var mp = new Map(); for (var q = 0; q < 100; q++) mp.set("k" + q, { q: q }); maps.push(mp); }
+gc();
+check("1000 Maps of 100 entries intact", maps.every(mp => mp.size === 100 && mp.get("k99").q === 99));
+print("JSCTest gc: " + passed + " passed, " + failed + " failed (" + Math.round(preciseTime() - t0) + " s)");

@@ -1,0 +1,30 @@
+// JSCTest async: Promises, async/await and setTimeout (the shell's event
+// loop and timers).
+var failed = 0, passed = 0, done = 0;
+function check(name, ok, got) {
+  if (ok) { passed++; print("PASS " + name); }
+  else { failed++; print("FAIL " + name + (got === undefined ? "" : "  (got: " + got + ")")); }
+}
+print("JSCTest async");
+var order = [];
+Promise.resolve().then(() => order.push("micro"));
+order.push("sync");
+setTimeout(() => {
+  check("microtasks before timers", order.join() === "sync,micro", order.join());
+}, 0);
+async function delayed(v, ms) { await new Promise(r => setTimeout(r, ms)); return v; }
+(async () => {
+  var t = preciseTime();
+  var r = await Promise.all([delayed(1, 200), delayed(2, 100), delayed(3, 300)]);
+  var el = (preciseTime() - t) * 1000;
+  check("Promise.all of three timers", r.join() === "1,2,3", r.join());
+  check("timers waited about 300 ms", el >= 280 && el < 3000, Math.round(el) + " ms");
+  var first = await Promise.race([delayed("slow", 300), delayed("fast", 50)]);
+  check("Promise.race", first === "fast", first);
+  try { await Promise.reject(new Error("boom")); check("rejection caught", false); }
+  catch (e) { check("rejection caught", e.message === "boom"); }
+  var seq = [];
+  for await (const v of (async function* () { yield 1; await delayed(0, 10); yield 2; })()) seq.push(v);
+  check("async generator", seq.join() === "1,2", seq.join());
+  print("JSCTest async: " + passed + " passed, " + failed + " failed");
+})();
