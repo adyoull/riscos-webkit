@@ -443,10 +443,481 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/egl/PlatformDis
  
      PlatformDisplay::initializeEGLDisplay();
  
+diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/NetworkProcess/soup/NetworkProcessMainSoup.cpp webkitgtk-2.44.0/Source/WebKit/NetworkProcess/soup/NetworkProcessMainSoup.cpp
+--- orig/webkitgtk-2.44.0/Source/WebKit/NetworkProcess/soup/NetworkProcessMainSoup.cpp	2024-03-16 06:45:50.860670800 +0000
++++ webkitgtk-2.44.0/Source/WebKit/NetworkProcess/soup/NetworkProcessMainSoup.cpp	2026-10-22 20:08:04.887567136 +0100
+@@ -58,6 +58,9 @@
+ 
+ int NetworkProcessMain(int argc, char** argv)
+ {
++#if OS(RISCOS)
++    riscosStartTask("Net", "WebKit network", argc, argv);
++#endif
+     return AuxiliaryProcessMain<NetworkProcessMainSoup>(argc, argv);
+ }
+ 
+diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp
+--- orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp	2024-03-16 06:45:50.868670700 +0000
++++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp	2026-10-22 20:10:03.240382759 +0100
+@@ -44,6 +44,12 @@
+ #include <wtf/text/WTFString.h>
+ #include <wtf/threads/BinarySemaphore.h>
+ 
++#if OS(RISCOS)
++#include <gdk/gdk.h>
++#include <kernel.h>
++#include <swis.h>
++#endif
++
+ #if PLATFORM(COCOA)
+ #include "MachMessage.h"
+ #endif
+@@ -86,6 +92,34 @@
+     std::unique_ptr<Decoder> decoder;
+ };
+ 
++#if OS(RISCOS)
++// riscos: WebKit's processes are separate Wimp tasks, and a task only gets
++// the processor when the one that has it calls Wimp_Poll. A main thread
++// waiting for another process must keep calling it, or that process never
++// runs to answer. Waits are cut into slices; between them, one Wimp_Poll
++// with only null events enabled (the main loop gets the other events when
++// it next polls; messages sent to this task in between are missed). Other
++// threads may wait as they like: the main loop polls meanwhile.
++static constexpr Seconds riscosWaitSlice { 20_ms };
++
++static ApproximateTime riscosSliceEnd(ApproximateTime deadline)
++{
++    return std::min(deadline, ApproximateTime::now() + riscosWaitSlice);
++}
++
++static void riscosLetOtherTasksRun()
++{
++    // A Wimp task exists once GDK has a display (riscos-gtk's Wimp_Initialise).
++    if (!isMainThread() || !gdk_display_get_default())
++        return;
++    static int block[64];
++    int reason;
++    // Wimp_Poll (PRM): mask bits 1-12, 13 (poll word) and 17-19 (messages)
++    // set: only a null event comes back, once the other tasks have run.
++    _swix(Wimp_Poll, _INR(0, 1) | _OUT(0), 0x3FFE | (7 << 17), block, &reason);
++}
++#endif
++
+ class Connection::SyncMessageState {
+ public:
+     static std::unique_ptr<SyncMessageState, SyncMessageStateRelease> get(SerialFunctionDispatcher&);
+@@ -98,7 +132,18 @@
+ 
+     bool wait(Timeout timeout)
+     {
++#if OS(RISCOS)
++        auto deadline = timeout.deadline();
++        while (true) {
++            if (m_waitForSyncReplySemaphore.waitUntil(riscosSliceEnd(deadline)))
++                return true;
++            if (ApproximateTime::now() >= deadline)
++                return false;
++            riscosLetOtherTasksRun();
++        }
++#else
+         return m_waitForSyncReplySemaphore.waitUntil(timeout.deadline());
++#endif
+     }
+ 
+     // Returns true if this message will be handled on a client thread that is currently
+@@ -481,7 +526,14 @@
+             return Error::InvalidConnection;
+         if (m_outgoingMessages.isEmpty())
+             return Error::NoError;
++#if OS(RISCOS)
++        if (!m_outgoingMessagesEmptyCondition.waitUntil(m_outgoingMessagesLock, riscosSliceEnd(timeout.deadline()))) {
++            DropLockForScope unlocker { locker };
++            riscosLetOtherTasksRun();
++        }
++#else
+         m_outgoingMessagesEmptyCondition.waitUntil(m_outgoingMessagesLock, timeout.deadline());
++#endif
+     } while (!timeout.didTimeOut());
+     return Error::Timeout;
+ }
+@@ -695,7 +747,14 @@
+     }
+ 
+     // Now wait for it to be set.
++#if OS(RISCOS)
++    bool letOtherTasksRun = false;
++#endif
+     while (true) {
++#if OS(RISCOS)
++        if (std::exchange(letOtherTasksRun, false))
++            riscosLetOtherTasksRun();
++#endif
+         // Handle any messages that are blocked on a response from us.
+         bool wasMessageToWaitForAlreadyDispatched = false;
+         m_syncState->dispatchMessages([&](auto nameOfMessageToDispatch, uint64_t destinationOfMessageToDispatch) {
+@@ -726,7 +785,16 @@
+             return makeUnexpected(Error::InvalidConnection);
+         }
+ 
++#if OS(RISCOS)
++        bool didTimeout = !m_waitForMessageCondition.waitUntil(m_waitForMessageLock, riscosSliceEnd(timeout.deadline()));
++        if (didTimeout && !timeout.didTimeOut()) {
++            // Not yet: let the other tasks run (without the lock), then look again.
++            letOtherTasksRun = true;
++            continue;
++        }
++#else
+         bool didTimeout = !m_waitForMessageCondition.waitUntil(m_waitForMessageLock, timeout.deadline());
++#endif
+         if (didTimeout) {
+             m_waitingForMessage = nullptr;
+             return makeUnexpected(Error::Timeout);
+diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp
+--- orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp	2024-03-16 06:45:50.872670700 +0000
++++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp	2026-10-22 20:10:03.241181604 +0100
+@@ -46,6 +46,21 @@
+ #include <gio/gio.h>
+ #endif
+ 
++#if OS(RISCOS)
++// riscos: WebKit's processes are separate Wimp tasks. Between them: a
++// loopback TCP socket pair (UnixLib's socketpair; there are no Unix domain
++// sockets), and attachments as handles that mean the same in every task
++// instead of SCM_RIGHTS:
++//   - ARMEABISupport shared memory: its handles are the module's own
++//     (above &8000; UnixLib's IS_SHM_FD) and its memory is in global
++//     dynamic areas (the same address in every task);
++//   - sockets: the Internet module's handle, released by the sender and
++//     adopted by the receiver (riscos-unixlib-web W7).
++#include <netinet/in.h>
++#include <netinet/tcp.h>
++#include <unixlib/local.h>
++#endif
++
+ #if OS(DARWIN)
+ #define MSG_NOSIGNAL 0
+ #endif
+@@ -89,11 +104,135 @@
+     void setNull() { m_isNull = true; }
+     bool isNull() const { return m_isNull; }
+ 
++#if OS(RISCOS)
++    void setHandle(uint8_t kind, int handle)
++    {
++        m_kind = kind;
++        m_handle = handle;
++        m_isNull = !kind;
++    }
++    uint8_t kind() const { return m_kind; }
++    int handle() const { return m_handle; }
++#endif
++
+ private:
+     // The AttachmentInfo will be copied using memcpy, so all members must be trivially copyable.
+     bool m_isNull;
++#if OS(RISCOS)
++    uint8_t m_kind;
++    int m_handle;
++#endif
+ };
+ 
++#if OS(RISCOS)
++enum : uint8_t { RISCOSNoHandle = 0, RISCOSSharedMemory = 1, RISCOSSocket = 2 };
++
++static bool isRISCOSSharedMemory(int fd)
++{
++    return fd != -1 && static_cast<unsigned>(fd) > 0x8000;
++}
++
++// Once per message, before it is first sent: what each attachment travels
++// as. As SCM_RIGHTS does, the receiver gets references of its own.
++static void riscosExportAttachments(UnixMessage& message)
++{
++    auto& attachments = message.attachmentsForExport();
++    auto& handles = message.riscosHandles();
++    for (auto& attachment : attachments) {
++        if (!attachment) {
++            handles.append({ RISCOSNoHandle, -1 });
++            continue;
++        }
++        int fd = attachment.value();
++        if (isRISCOSSharedMemory(fd)) {
++            // The receiver's reference (ours goes with the message).
++            if (fcntl(fd, F_DUPFD, 0) == -1) {
++                WTFLogAlways("IPC: can't pass shared memory %#x to another task: %s", fd, safeStrerror(errno).data());
++                handles.append({ RISCOSNoHandle, -1 });
++            } else
++                handles.append({ RISCOSSharedMemory, fd });
++            continue;
++        }
++        int socketHandle = __unixlib_socket_release(fd);
++        if (socketHandle != -1) {
++            // No longer ours: the descriptor has gone, and the socket must
++            // not be closed with the message.
++            int released = attachment.release();
++            UNUSED_VARIABLE(released);
++            handles.append({ RISCOSSocket, socketHandle });
++            continue;
++        }
++        WTFLogAlways("IPC: can't pass descriptor %d to another task (only sockets and shared memory)", fd);
++        handles.append({ RISCOSNoHandle, -1 });
++    }
++}
++
++// sendmsg on a stream: if only part of the message went, send the rest
++// now (waiting for room), so messages never interleave. -1 only if nothing
++// was sent (errno as sendmsg's), or on an error part way (ECONNRESET:
++// the stream is broken, so the connection is treated as closed).
++static ssize_t riscosSendMessage(int fd, const struct msghdr* message)
++{
++    ssize_t sent = sendmsg(fd, message, MSG_NOSIGNAL);
++    if (sent < 0)
++        return sent;
++    size_t total = 0;
++    for (size_t i = 0; i < message->msg_iovlen; ++i)
++        total += message->msg_iov[i].iov_len;
++    if (static_cast<size_t>(sent) == total)
++        return sent;
++
++    Vector<uint8_t> rest;
++    rest.reserveInitialCapacity(total - sent);
++    size_t skip = sent;
++    for (size_t i = 0; i < message->msg_iovlen; ++i) {
++        auto* base = static_cast<const uint8_t*>(message->msg_iov[i].iov_base);
++        size_t length = message->msg_iov[i].iov_len;
++        if (skip >= length) {
++            skip -= length;
++            continue;
++        }
++        rest.append(std::span<const uint8_t> { base + skip, length - skip });
++        skip = 0;
++    }
++    size_t done = 0;
++    while (done < rest.size()) {
++        ssize_t n = send(fd, rest.data() + done, rest.size() - done, MSG_NOSIGNAL);
++        if (n >= 0) {
++            done += n;
++            continue;
++        }
++        if (errno == EINTR)
++            continue;
++        if (errno == EAGAIN || errno == EWOULDBLOCK) {
++            struct pollfd pollfd = { fd, POLLOUT, 0 };
++            poll(&pollfd, 1, 100);
++            continue;
++        }
++        errno = ECONNRESET;
++        return -1;
++    }
++    return total;
++}
++
++// The receiving side: a descriptor of ours for a handle, or -1.
++static int riscosImportAttachment(const AttachmentInfo& info)
++{
++    switch (info.kind()) {
++    case RISCOSSharedMemory:
++        return info.handle();
++    case RISCOSSocket: {
++        int fd = __unixlib_socket_adopt(info.handle());
++        if (fd == -1)
++            WTFLogAlways("IPC: socket handle %d from another task: %s", info.handle(), safeStrerror(errno).data());
++        return fd;
++    }
++    default:
++        return -1;
++    }
++}
++#endif
++
+ static_assert(sizeof(MessageInfo) + sizeof(AttachmentInfo) * attachmentMaxAmount <= messageMaxSize, "messageMaxSize is too small.");
+ 
+ void Connection::platformInitialize(Identifier identifier)
+@@ -174,11 +313,18 @@
+     Vector<Attachment> attachments(attachmentCount);
+     RefPtr<WebCore::SharedMemory> oolMessageBody;
+ 
++#if OS(RISCOS)
++    // The handles came in the message itself (no descriptors to collect).
++    attachmentFileDescriptorCount = 0;
++    for (size_t i = 0; i < attachmentCount; ++i)
++        attachments[attachmentCount - i - 1] = UnixFileDescriptor { riscosImportAttachment(attachmentInfo[i]), UnixFileDescriptor::Adopt };
++#else
+     size_t fdIndex = 0;
+     for (size_t i = 0; i < attachmentCount; ++i) {
+         int fd = !attachmentInfo[i].isNull() ? m_fileDescriptors[fdIndex++] : -1;
+         attachments[attachmentCount - i - 1] = UnixFileDescriptor { fd, UnixFileDescriptor::Adopt };
+     }
++#endif
+ 
+     if (messageInfo.isBodyOutOfLine()) {
+         ASSERT(messageInfo.bodySize());
+@@ -188,7 +334,11 @@
+             return false;
+         }
+ 
++#if OS(RISCOS)
++        auto fd = UnixFileDescriptor { riscosImportAttachment(attachmentInfo[attachmentCount]), UnixFileDescriptor::Adopt };
++#else
+         auto fd = UnixFileDescriptor { m_fileDescriptors[attachmentFileDescriptorCount - 1], UnixFileDescriptor::Adopt };
++#endif
+         if (!fd) {
+             ASSERT_NOT_REACHED();
+             return false;
+@@ -235,6 +385,23 @@
+ 
+ static ssize_t readBytesFromSocket(int socketDescriptor, Vector<uint8_t>& buffer, Vector<int>& fileDescriptors)
+ {
++#if OS(RISCOS)
++    // A byte stream; attachments' handles are in it (no control data).
++    UNUSED_PARAM(fileDescriptors);
++    size_t previousBufferSize = buffer.size();
++    buffer.grow(buffer.capacity());
++    while (true) {
++        ssize_t bytesRead = recv(socketDescriptor, buffer.data() + previousBufferSize, buffer.size() - previousBufferSize, 0);
++        if (bytesRead < 0) {
++            if (errno == EINTR)
++                continue;
++            buffer.shrink(previousBufferSize);
++            return -1;
++        }
++        buffer.shrink(previousBufferSize + bytesRead);
++        return bytesRead;
++    }
++#else
+     struct msghdr message;
+     memset(&message, 0, sizeof(message));
+ 
+@@ -298,6 +465,7 @@
+     }
+ 
+     return -1;
++#endif
+ }
+ 
+ void Connection::readyReadHandler()
+@@ -423,6 +591,9 @@
+         outputMessage.appendAttachment(handle->releaseHandle());
+     }
+ 
++#if OS(RISCOS)
++    riscosExportAttachments(outputMessage);
++#endif
+     return sendOutputMessage(outputMessage);
+ }
+ 
+@@ -447,6 +618,17 @@
+     MallocPtr<char> attachmentFDBuffer;
+ 
+     auto& attachments = outputMessage.attachments();
++#if OS(RISCOS)
++    if (!attachments.isEmpty()) {
++        auto& handles = outputMessage.riscosHandles();
++        attachmentInfo.resize(handles.size());
++        for (size_t i = 0; i < handles.size(); ++i)
++            attachmentInfo[i].setHandle(handles[i].first, handles[i].second);
++        iov[iovLength].iov_base = attachmentInfo.data();
++        iov[iovLength].iov_len = sizeof(AttachmentInfo) * handles.size();
++        ++iovLength;
++    }
++#else
+     if (!attachments.isEmpty()) {
+         int* fdPtr = 0;
+ 
+@@ -484,6 +666,7 @@
+         iov[iovLength].iov_len = sizeof(AttachmentInfo) * attachments.size();
+         ++iovLength;
+     }
++#endif
+ 
+     if (!messageInfo.isBodyOutOfLine() && outputMessage.bodySize()) {
+         iov[iovLength].iov_base = reinterpret_cast<void*>(outputMessage.body());
+@@ -493,7 +676,11 @@
+ 
+     message.msg_iovlen = iovLength;
+ 
++#if OS(RISCOS)
++    while (riscosSendMessage(m_socketDescriptor, &message) == -1) {
++#else
+     while (sendmsg(m_socketDescriptor, &message, MSG_NOSIGNAL) == -1) {
++#endif
+         if (errno == EINTR)
+             continue;
+         if (errno == EAGAIN || errno == EWOULDBLOCK) {
+@@ -548,7 +735,17 @@
+ SocketPair createPlatformConnection(unsigned options)
+ {
+     int sockets[2];
++#if OS(RISCOS)
++    // UnixLib's socketpair: loopback TCP (no Unix domain sockets). Messages
++    // are small and often one at a time: don't let Nagle hold them back.
++    RELEASE_ASSERT(socketpair(AF_INET, SOCK_STREAM, 0, sockets) != -1);
++    for (int socket : sockets) {
++        int on = 1;
++        setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
++    }
++#else
+     RELEASE_ASSERT(socketpair(AF_UNIX, SOCKET_TYPE, 0, sockets) != -1);
++#endif
+ 
+     if (options & SetCloexecOnServer) {
+         // Don't expose the child socket to the parent process.
+diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/UnixMessage.h webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/UnixMessage.h
+--- orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/UnixMessage.h	2024-03-16 06:45:50.872670700 +0000
++++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/UnixMessage.h	2026-10-22 20:06:03.809327109 +0100
+@@ -89,6 +89,9 @@
+     UnixMessage(UnixMessage&& other)
+         : m_attachments(WTFMove(other.m_attachments))
+         , m_messageInfo(WTFMove(other.m_messageInfo))
++#if OS(RISCOS)
++        , m_riscosHandles(WTFMove(other.m_riscosHandles))
++#endif
+     {
+         if (other.m_bodyOwned) {
+             std::swap(m_body, other.m_body);
+@@ -119,9 +122,21 @@
+         m_attachments.append(WTFMove(attachment));
+     }
+ 
++#if OS(RISCOS)
++    // riscos: WebKit's processes are separate Wimp tasks, which can't pass
++    // descriptors (no SCM_RIGHTS). Each attachment travels as a handle
++    // that means the same in every task (ConnectionUnix.cpp): its kind and
++    // handle, made once when the message is first sent.
++    Vector<Attachment>& attachmentsForExport() { return m_attachments; }
++    Vector<std::pair<uint8_t, int>>& riscosHandles() { return m_riscosHandles; }
++#endif
++
+ private:
+     Vector<Attachment> m_attachments;
+     MessageInfo m_messageInfo;
++#if OS(RISCOS)
++    Vector<std::pair<uint8_t, int>> m_riscosHandles;
++#endif
+     uint8_t* m_body { nullptr };
+     bool m_bodyOwned { false };
+ };
 Binary files orig/webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/__init__.cpython-313.pyc and webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/__init__.cpython-313.pyc differ
 Binary files orig/webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/messages.cpython-313.pyc and webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/messages.cpython-313.pyc differ
 Binary files orig/webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/model.cpython-313.pyc and webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/model.cpython-313.pyc differ
 Binary files orig/webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/parser.cpython-313.pyc and webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/parser.cpython-313.pyc differ
+diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/AuxiliaryProcessMain.h webkitgtk-2.44.0/Source/WebKit/Shared/AuxiliaryProcessMain.h
+--- orig/webkitgtk-2.44.0/Source/WebKit/Shared/AuxiliaryProcessMain.h	2024-03-16 06:45:50.904670700 +0000
++++ webkitgtk-2.44.0/Source/WebKit/Shared/AuxiliaryProcessMain.h	2026-10-22 20:08:04.886789415 +0100
+@@ -35,6 +35,12 @@
+ 
+ namespace WebKit {
+ 
++#if OS(RISCOS)
++// riscos: start as a Wimp task (output to <Wimp$ScrapDir>.WebKit<kind><id>),
++// before anything else in a web or network process's main.
++void riscosStartTask(const char* kind, const char* taskName, int argc, char** argv);
++#endif
++
+ class AuxiliaryProcessMainCommon {
+ public:
+     AuxiliaryProcessMainCommon();
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in webkitgtk-2.44.0/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in
 --- orig/webkitgtk-2.44.0/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in	2024-03-16 06:45:50.928670600 +0000
 +++ webkitgtk-2.44.0/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in	2026-10-22 16:45:54.566340914 +0100
@@ -479,6 +950,132 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/WebCoreArgumentCoders.seria
  #endif
  };
 +#endif
+diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
+--- orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2024-03-16 06:45:50.948670600 +0000
++++ webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2026-10-22 20:08:04.885835778 +0100
+@@ -36,6 +36,12 @@
+ #include "unix/BreakpadExceptionHandler.h"
+ #endif
+ 
++#if OS(RISCOS)
++#include <gtk/gtk.h>
++#include <stdio.h>
++#include <unixlib/local.h>
++#endif
++
+ namespace WebKit {
+ 
+ AuxiliaryProcessMainCommon::AuxiliaryProcessMainCommon()
+@@ -52,7 +58,15 @@
+         return false;
+ 
+     m_parameters.processIdentifier = ObjectIdentifier<WebCore::ProcessIdentifierType>(atoll(argv[1]));
++#if OS(RISCOS)
++    // The socket's handle, from the task that started us (ProcessLauncherGLib.cpp).
++    int socket = __unixlib_socket_adopt(atoi(argv[2]));
++    if (socket == -1)
++        return false;
++    m_parameters.connectionIdentifier = IPC::Connection::Identifier { socket };
++#else
+     m_parameters.connectionIdentifier = IPC::Connection::Identifier { atoi(argv[2]) };
++#endif
+ #if ENABLE(DEVELOPER_MODE)
+     if (argc > 3 && argv[3] && !strcmp(argv[3], "--configure-jsc-for-testing"))
+         JSC::Config::configureForTesting();
+@@ -60,6 +74,27 @@
+     return true;
+ }
+ 
++#if OS(RISCOS)
++void riscosStartTask(const char* kind, const char* taskName, int argc, char** argv)
++{
++    // Output from a Wimp task would open a command window: it goes to a
++    // file per process in the scrap directory instead (riscos-gtk reports
++    // there as it starts, for one).
++    char path[256];
++    snprintf(path, sizeof(path), "/<Wimp$ScrapDir>/WebKit%s%s", kind, argc > 1 ? argv[1] : "");
++    if (!freopen(path, "w", stderr))
++        freopen("/null:", "w", stderr);
++    freopen("/null:", "w", stdout);
++    setvbuf(stderr, nullptr, _IOLBF, 0);
++
++    // A Wimp task of its own, with riscos-gtk's main loop (Wimp_PollIdle),
++    // but no icon bar icon and none of riscos-gtk's one-copy rule.
++    g_setenv("RISCOS_GTK_ICONBAR", "0", TRUE);
++    g_set_application_name(taskName);
++    gtk_init(nullptr, nullptr);
++}
++#endif
++
+ void AuxiliaryProcess::platformInitialize(const AuxiliaryProcessInitializationParameters&)
+ {
+     struct sigaction signalAction;
+diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp
+--- orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp	2024-03-16 06:45:51.040670400 +0000
++++ webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp	2026-10-22 20:08:04.885278188 +0100
+@@ -47,6 +47,16 @@
+ #include "ProcessProviderLibWPE.h"
+ #endif
+ 
++#if OS(RISCOS)
++// riscos: each of WebKit's processes is a Wimp task of its own, started
++// with Wimp_StartTask through riscos-gtk's g_spawn hooks. Tasks don't
++// inherit descriptors: the child's end of the connection goes as the
++// socket's handle on its command line (riscos-unixlib-web W7), and the
++// child adopts it (AuxiliaryProcessMain.cpp).
++#include <gdk/gdkriscos.h>
++#include <unixlib/local.h>
++#endif
++
+ #if !USE(SYSTEM_MALLOC) && OS(LINUX)
+ #include <bmalloc/valgrind.h>
+ #endif
+@@ -122,7 +132,13 @@
+     IPC::SocketPair socketPair = IPC::createPlatformConnection(connectionOptions());
+ 
+     GUniquePtr<gchar> processIdentifier(g_strdup_printf("%" PRIu64, m_launchOptions.processIdentifier.toUInt64()));
++#if OS(RISCOS)
++    int clientSocketHandle = __unixlib_socket_release(socketPair.client);
++    RELEASE_ASSERT(clientSocketHandle != -1);
++    GUniquePtr<gchar> webkitSocket(g_strdup_printf("%d", clientSocketHandle));
++#else
+     GUniquePtr<gchar> webkitSocket(g_strdup_printf("%d", socketPair.client));
++#endif
+ 
+ #if USE(LIBWPE) && !ENABLE(BUBBLEWRAP_SANDBOX)
+     if (ProcessProviderLibWPE::singleton().isEnabled()) {
+@@ -208,6 +224,20 @@
+     // must not use a child setup fuction.
+     //
+     // Please keep this comment in sync with the duplicate comment in XDGDBusProxy::launch.
++#if OS(RISCOS)
++    {
++        GPid pid = 0;
++        GUniqueOutPtr<GError> error;
++        if (!g_spawn_async(nullptr, argv, nullptr, G_SPAWN_DO_NOT_REAP_CHILD, nullptr, nullptr, &pid, &error.outPtr()))
++            g_error("Unable to start the task %s: %s", realExecutablePath.data(), error->message);
++        m_processID = pid;
++        RunLoop::main().dispatch([protectedThis = Ref { *this }, this, serverSocket = socketPair.server] {
++            didFinishLaunchingProcess(m_processID, IPC::Connection::Identifier { serverSocket });
++        });
++        return;
++    }
++#endif
++
+     GRefPtr<GSubprocessLauncher> launcher = adoptGRef(g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_INHERIT_FDS));
+     g_subprocess_launcher_take_fd(launcher.get(), socketPair.client, socketPair.client);
+ 
+@@ -255,7 +285,9 @@
+     if (!m_processID)
+         return;
+ 
+-#if USE(LIBWPE) && !ENABLE(BUBBLEWRAP_SANDBOX)
++#if OS(RISCOS)
++    gdk_riscos_spawn_kill(m_processID);
++#elif USE(LIBWPE) && !ENABLE(BUBBLEWRAP_SANDBOX)
+     if (ProcessProviderLibWPE::singleton().isEnabled())
+         ProcessProviderLibWPE::singleton().kill(m_processID);
+     else
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/WebFullScreenManagerProxy.h webkitgtk-2.44.0/Source/WebKit/UIProcess/WebFullScreenManagerProxy.h
 --- orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/WebFullScreenManagerProxy.h	2024-03-16 06:45:51.056670400 +0000
 +++ webkitgtk-2.44.0/Source/WebKit/UIProcess/WebFullScreenManagerProxy.h	2026-10-22 15:56:35.450232396 +0100
@@ -517,6 +1114,20 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/InjectedBundle/Injected
 +#include <WebCore/HTMLMediaElementEnums.h>
  #include <WebCore/MediaPlayerEnums.h>
  #include <wtf/Forward.h>
+ 
+diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
+--- orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp	2024-03-16 06:45:51.188670200 +0000
++++ webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp	2026-10-22 20:08:04.887095598 +0100
+@@ -87,6 +87,10 @@
+     // This call needs to happen before any threads begin execution
+     unsetenv("GTK_THEME");
+ 
++#if OS(RISCOS)
++    riscosStartTask("Web", "WebKit web content", argc, argv);
++#endif
++
+     return AuxiliaryProcessMain<WebProcessMainGtk>(argc, argv);
+ }
  
 diff -ruN orig/webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake
 --- orig/webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake	2024-03-16 06:45:51.284670000 +0000
