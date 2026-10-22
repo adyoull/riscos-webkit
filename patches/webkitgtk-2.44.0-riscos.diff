@@ -410,6 +410,25 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/inspector/agents/InspectorDOMAgen
  }
  
  } // namespace WebCore
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/egl/PlatformDisplaySurfaceless.cpp webkitgtk-2.44.0/Source/WebCore/platform/graphics/egl/PlatformDisplaySurfaceless.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/egl/PlatformDisplaySurfaceless.cpp	2024-03-16 06:45:50.472671300 +0000
++++ webkitgtk-2.44.0/Source/WebCore/platform/graphics/egl/PlatformDisplaySurfaceless.cpp	2026-10-22 13:26:00.417933259 +0100
+@@ -43,11 +43,13 @@
+     PlatformDisplay::setSharedDisplayForCompositing(*this);
+ #endif
+ 
++    // riscos: EGL_DEFAULT_DISPLAY is an int with riscos-mesa's EGL headers;
++    // these functions take a pointer, and the default display is null.
+     const char* extensions = eglQueryString(nullptr, EGL_EXTENSIONS);
+     if (GLContext::isExtensionSupported(extensions, "EGL_EXT_platform_base"))
+-        m_eglDisplay = eglGetPlatformDisplayEXT(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, nullptr);
++        m_eglDisplay = eglGetPlatformDisplayEXT(EGL_PLATFORM_SURFACELESS_MESA, nullptr, nullptr);
+     else if (GLContext::isExtensionSupported(extensions, "EGL_KHR_platform_base"))
+-        m_eglDisplay = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, nullptr);
++        m_eglDisplay = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, nullptr, nullptr);
+ 
+     PlatformDisplay::initializeEGLDisplay();
+ 
 diff -ruN orig/webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake
 --- orig/webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake	2024-03-16 06:45:51.284670000 +0000
 +++ webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake	2026-10-21 18:53:05.465634811 +0100
