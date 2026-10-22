@@ -177,6 +177,28 @@ b_libpsl () {
     -Dpsl_file="$ps/public_suffix_list.dat" -Ddocs=false
 }
 
+b_mesa () {
+  # riscos-mesa's EGL and OpenGL ES 2.0 (software, OSMesa): WebKitGTK
+  # always uses EGL (USE_EGL), through libepoxy.  Headers, libraries and
+  # .pc files into the sysroot; not its zlib (the SDK has one).
+  [ -f "$MESA_DEVKIT/lib/libEGL.a" ] || { echo "no riscos-mesa devkit in $MESA_DEVKIT" >&2; exit 1; }
+  for h in EGL KHR GLES GLES2 GL; do cp -r "$MESA_DEVKIT/include/$h" "$P/include/"; done
+  for l in EGL OSMesa GLESv2 GLESv1_CM GLU; do cp "$MESA_DEVKIT/lib/lib$l.a" "$P/lib/"; done
+  for pc in egl gl glesv2 glesv1_cm glu osmesa; do
+    sed "s|^prefix=.*|prefix=$PREFIX|" "$MESA_DEVKIT/lib/pkgconfig/$pc.pc" > "$P/lib/pkgconfig/$pc.pc"
+  done
+  cp "$MESA_DEVKIT/LICENCES.txt" "$P/share/LICENCES-riscos-mesa.txt" 2>/dev/null || true
+}
+
+b_libepoxy () {
+  # libepoxy again, as the SDK's but with EGL (WebKit includes
+  # <epoxy/egl.h>).  patches/libepoxy-riscos.diff is riscos-gtk's: every
+  # GL and EGL function comes from riscos-mesa's eglGetProcAddress (a weak
+  # reference), as there's no dynamic loading.
+  d=$(unpack libepoxy)
+  meson_build "$d" -Ddocs=false -Dglx=no -Degl=yes -Dx11=false -Dtests=false
+}
+
 b_libsoup () {
   d=$(unpack libsoup3)
   meson_build "$d" -Dtests=false -Ddocs=disabled -Dintrospection=disabled \
@@ -185,7 +207,7 @@ b_libsoup () {
     -Dpkcs11_tests=disabled
 }
 
-ALL="libxml2 sqlite3 libwebp libgpg_error libgcrypt libtasn1 harfbuzz_icu nghttp2 libpsl libsoup"
+ALL="libxml2 sqlite3 libwebp libgpg_error libgcrypt libtasn1 harfbuzz_icu nghttp2 libpsl libsoup mesa libepoxy"
 for n in ${*:-$ALL}; do
   echo "== $n"
   "b_$n"

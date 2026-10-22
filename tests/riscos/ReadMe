@@ -20,7 +20,6 @@ Agents   JavaScript on four extra threads at once, sharing memory, with
          Atomics.wait/notify (thread switching, timed waits).
 Bench    small timings (milliseconds), to compare later builds.
 
-While a test runs the screen stays blank (its output goes to a file
-first, then is shown).  If jsc stops with an error, note the message,
-then type   Type <Wimp$ScrapDir>.JSCTestRun   to see how far it got,
-and send that too.
+Each test writes its own lines into <Wimp$ScrapDir>.JSCTest as it goes,
+so if jsc stops with an error the file still has everything up to it:
+note the message and send the file.

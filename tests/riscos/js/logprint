@@ -1,0 +1,12 @@
+// JSCTest: print to the screen and also add every line to
+// <Wimp$ScrapDir>.JSCTest (UnixLib's name for it is /<Wimp$ScrapDir>/JSCTest).
+// The whole file is written again after each line, so a test that stops
+// part way still leaves what it printed.
+var JSCTEST_LOG = "/<Wimp$ScrapDir>/JSCTest";
+var jsctestLog = (function () { try { return readFile(JSCTEST_LOG); } catch (e) { return ""; } })();
+var jsctestScreen = print;
+print = function (s) {
+  jsctestScreen(s);
+  jsctestLog += s + "\n";
+  try { writeFile(JSCTEST_LOG, jsctestLog); } catch (e) { jsctestScreen("(couldn't write the log: " + e + ")"); }
+};

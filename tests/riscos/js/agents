@@ -1,3 +1,4 @@
+load("logprint");
 // JSCTest agents: JavaScript on several threads at once ($.agent: each
 // agent is a thread with its own VM), sharing a SharedArrayBuffer, with
 // Atomics.add/wait/notify.  Run with --useSharedArrayBuffer=true.

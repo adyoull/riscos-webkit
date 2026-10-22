@@ -1,0 +1,58 @@
+#!/bin/sh -e
+# WebKitGTK 2.44 (GTK 3) for RISC OS, on the riscos-gtk SDK, with a small
+# feature set to start: no media (video, audio, WebRTC), no WebGL, no
+# sandbox, no spell-check; JavaScript interpreted (CLoop).
+#
+#   build/build-webkit.sh [configure|build|all]   (default: all)
+#
+# Needs build/build-icu.sh and build/build-deps.sh first.
+cd "$(dirname "$0")/.."
+. build/env.sh
+export PKG_CONFIG=$HERE/tools/arm-riscos-gnueabihf-pkg-config
+S=$WORK/webkit
+B=$WORK/webkit-build
+SRC=$S/webkitgtk-$WEBKIT_VERSION
+step=${1:-all}
+[ -f "$P/lib/libsoup-3.0.a" ] || { echo "run build/build-deps.sh first" >&2; exit 1; }
+if [ ! -d "$SRC" ]; then
+  mkdir -p "$S"
+  tar xJf "$DL/$WEBKIT_TARBALL" -C "$S"
+  patch -d "$SRC" -p1 < patches/webkitgtk-$WEBKIT_VERSION-riscos.diff
+fi
+MAP="-fmacro-prefix-map=$SRC=webkit-$WEBKIT_VERSION -fmacro-prefix-map=$B=build -ffile-prefix-map=$SRC=webkit-$WEBKIT_VERSION -ffile-prefix-map=$B=build"
+INC="-isystem $UL_INC"
+
+if [ "$step" = configure ] || [ "$step" = all ]; then
+mkdir -p "$B"
+cmake -G Ninja -S "$SRC" -B "$B" \
+  -DCMAKE_TOOLCHAIN_FILE="$RCD_DIR/cmake/riscos.cmake" -DRISCOS_TOOLCHAIN="$TC" \
+  -DRISCOS_DEVKIT="$P" -DCMAKE_FIND_ROOT_PATH="$SYSROOT;$P" \
+  -DCMAKE_C_COMPILER="$HERE/tools/arm-riscos-gnueabihf-gcc" \
+  -DCMAKE_CXX_COMPILER="$HERE/tools/arm-riscos-gnueabihf-g++" \
+  -DPKG_CONFIG_EXECUTABLE="$PKG_CONFIG" \
+  -DCMAKE_BUILD_TYPE=Release -DPORT=GTK \
+  -DUSE_GTK4=OFF -DUSE_SOUP2=OFF \
+  -DENABLE_X11_TARGET=OFF -DENABLE_WAYLAND_TARGET=OFF -DENABLE_QUARTZ_TARGET=OFF \
+  -DENABLE_INTROSPECTION=OFF -DENABLE_DOCUMENTATION=OFF -DENABLE_JOURNALD_LOG=OFF \
+  -DUSE_GBM=OFF -DUSE_LIBDRM=OFF -DUSE_LCMS=OFF -DUSE_LIBBACKTRACE=OFF \
+  -DUSE_LIBHYPHEN=OFF -DUSE_LIBSECRET=OFF -DUSE_WOFF2=OFF -DUSE_AVIF=OFF \
+  -DUSE_JPEGXL=OFF \
+  -DENABLE_BUBBLEWRAP_SANDBOX=OFF -DENABLE_GAMEPAD=OFF -DENABLE_SPELLCHECK=OFF \
+  -DENABLE_WEBDRIVER=OFF -DENABLE_PDFJS=OFF -DENABLE_MINIBROWSER=ON \
+  -DENABLE_VIDEO=OFF -DENABLE_WEB_AUDIO=OFF -DENABLE_MEDIA_STREAM=OFF \
+  -DENABLE_WEB_RTC=OFF -DENABLE_WEB_CODECS=OFF -DENABLE_SPEECH_SYNTHESIS=OFF \
+  -DENABLE_WEBGL=OFF -DENABLE_XSLT=OFF -DENABLE_GEOLOCATION=OFF \
+  -DENABLE_ACCESSIBILITY=OFF \
+  -DENABLE_JIT=OFF -DENABLE_C_LOOP=ON -DENABLE_DFG_JIT=OFF -DENABLE_FTL_JIT=OFF \
+  -DENABLE_WEBASSEMBLY=OFF -DENABLE_SAMPLING_PROFILER=OFF -DUSE_SYSTEM_MALLOC=ON \
+  -DENABLE_API_TESTS=OFF -DDEVELOPER_MODE=OFF \
+  -DCMAKE_C_FLAGS="$INC $MAP" -DCMAKE_CXX_FLAGS="$INC $MAP" \
+  -DCMAKE_EXE_LINKER_FLAGS="-L$UL_LIB -L$P/lib" \
+  -DCMAKE_CXX_STANDARD_LIBRARIES="$P/lib/libicudata.a" > "$B/../webkit-configure.log" 2>&1 || {
+    grep -B2 -A8 "CMake Error" "$B/../webkit-configure.log" | head -60; exit 1; }
+grep -A200 "Enabled features" "$B/../webkit-configure.log" | head -120
+fi
+
+if [ "$step" = build ] || [ "$step" = all ]; then
+  ninja -C "$B" -k 0 ${TARGETS:-}
+fi
