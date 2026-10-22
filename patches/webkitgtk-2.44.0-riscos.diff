@@ -575,7 +575,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp webkit
              return makeUnexpected(Error::Timeout);
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp	2024-03-16 06:45:50.872670700 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp	2026-10-22 20:10:03.241181604 +0100
++++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp	2026-10-22 21:57:58.827964749 +0100
 @@ -46,6 +46,21 @@
  #include <gio/gio.h>
  #endif
@@ -585,9 +585,9 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +// loopback TCP socket pair (UnixLib's socketpair; there are no Unix domain
 +// sockets), and attachments as handles that mean the same in every task
 +// instead of SCM_RIGHTS:
-+//   - ARMEABISupport shared memory: its handles are the module's own
-+//     (above &8000; UnixLib's IS_SHM_FD) and its memory is in global
-+//     dynamic areas (the same address in every task);
++//   - ARMEABISupport shared memory: its handles are the module's own, not
++//     descriptors (UnixLib knows which: riscos-unixlib-web W9), and its
++//     memory is in global dynamic areas (the same address in every task);
 +//   - sockets: the Internet module's handle, released by the sender and
 +//     adopted by the receiver (riscos-unixlib-web W7).
 +#include <netinet/in.h>
@@ -598,7 +598,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  #if OS(DARWIN)
  #define MSG_NOSIGNAL 0
  #endif
-@@ -89,11 +104,135 @@
+@@ -89,11 +104,136 @@
      void setNull() { m_isNull = true; }
      bool isNull() const { return m_isNull; }
  
@@ -627,7 +627,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +
 +static bool isRISCOSSharedMemory(int fd)
 +{
-+    return fd != -1 && static_cast<unsigned>(fd) > 0x8000;
++    return fd != -1 && __unixlib_is_shm(fd);
 +}
 +
 +// Once per message, before it is first sent: what each attachment travels
@@ -718,7 +718,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +{
 +    switch (info.kind()) {
 +    case RISCOSSharedMemory:
-+        return info.handle();
++        // The sender took our reference (dup); make the handle known here.
++        return __unixlib_shm_adopt(info.handle());
 +    case RISCOSSocket: {
 +        int fd = __unixlib_socket_adopt(info.handle());
 +        if (fd == -1)
@@ -734,7 +735,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  static_assert(sizeof(MessageInfo) + sizeof(AttachmentInfo) * attachmentMaxAmount <= messageMaxSize, "messageMaxSize is too small.");
  
  void Connection::platformInitialize(Identifier identifier)
-@@ -174,11 +313,18 @@
+@@ -174,11 +314,18 @@
      Vector<Attachment> attachments(attachmentCount);
      RefPtr<WebCore::SharedMemory> oolMessageBody;
  
@@ -753,7 +754,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  
      if (messageInfo.isBodyOutOfLine()) {
          ASSERT(messageInfo.bodySize());
-@@ -188,7 +334,11 @@
+@@ -188,7 +335,11 @@
              return false;
          }
  
@@ -765,7 +766,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
          if (!fd) {
              ASSERT_NOT_REACHED();
              return false;
-@@ -235,6 +385,23 @@
+@@ -235,6 +386,23 @@
  
  static ssize_t readBytesFromSocket(int socketDescriptor, Vector<uint8_t>& buffer, Vector<int>& fileDescriptors)
  {
@@ -789,7 +790,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      struct msghdr message;
      memset(&message, 0, sizeof(message));
  
-@@ -298,6 +465,7 @@
+@@ -298,6 +466,7 @@
      }
  
      return -1;
@@ -797,7 +798,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  }
  
  void Connection::readyReadHandler()
-@@ -423,6 +591,9 @@
+@@ -423,6 +592,9 @@
          outputMessage.appendAttachment(handle->releaseHandle());
      }
  
@@ -807,7 +808,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      return sendOutputMessage(outputMessage);
  }
  
-@@ -447,6 +618,17 @@
+@@ -447,6 +619,17 @@
      MallocPtr<char> attachmentFDBuffer;
  
      auto& attachments = outputMessage.attachments();
@@ -825,7 +826,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      if (!attachments.isEmpty()) {
          int* fdPtr = 0;
  
-@@ -484,6 +666,7 @@
+@@ -484,6 +667,7 @@
          iov[iovLength].iov_len = sizeof(AttachmentInfo) * attachments.size();
          ++iovLength;
      }
@@ -833,7 +834,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  
      if (!messageInfo.isBodyOutOfLine() && outputMessage.bodySize()) {
          iov[iovLength].iov_base = reinterpret_cast<void*>(outputMessage.body());
-@@ -493,7 +676,11 @@
+@@ -493,7 +677,11 @@
  
      message.msg_iovlen = iovLength;
  
@@ -845,14 +846,17 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
          if (errno == EINTR)
              continue;
          if (errno == EAGAIN || errno == EWOULDBLOCK) {
-@@ -548,7 +735,17 @@
+@@ -548,7 +736,20 @@
  SocketPair createPlatformConnection(unsigned options)
  {
      int sockets[2];
 +#if OS(RISCOS)
 +    // UnixLib's socketpair: loopback TCP (no Unix domain sockets). Messages
 +    // are small and often one at a time: don't let Nagle hold them back.
-+    RELEASE_ASSERT(socketpair(AF_INET, SOCK_STREAM, 0, sockets) != -1);
++    if (socketpair(AF_INET, SOCK_STREAM, 0, sockets) == -1) {
++        WTFLogAlways("IPC: socketpair failed: %s", safeStrerror(errno).data());
++        RELEASE_ASSERT_NOT_REACHED();
++    }
 +    for (int socket : sockets) {
 +        int on = 1;
 +        setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
@@ -1058,7 +1062,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
      struct sigaction signalAction;
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp	2024-03-16 06:45:51.040670400 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp	2026-10-22 20:08:04.885278188 +0100
++++ webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp	2026-10-22 21:57:59.054938861 +0100
 @@ -47,6 +47,16 @@
  #include "ProcessProviderLibWPE.h"
  #endif
@@ -1076,13 +1080,16 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLau
  #if !USE(SYSTEM_MALLOC) && OS(LINUX)
  #include <bmalloc/valgrind.h>
  #endif
-@@ -122,7 +132,13 @@
+@@ -122,7 +132,16 @@
      IPC::SocketPair socketPair = IPC::createPlatformConnection(connectionOptions());
  
      GUniquePtr<gchar> processIdentifier(g_strdup_printf("%" PRIu64, m_launchOptions.processIdentifier.toUInt64()));
 +#if OS(RISCOS)
 +    int clientSocketHandle = __unixlib_socket_release(socketPair.client);
-+    RELEASE_ASSERT(clientSocketHandle != -1);
++    if (clientSocketHandle == -1) {
++        g_error("Can't release socket %d for the new task: %s", socketPair.client, g_strerror(errno));
++        return;
++    }
 +    GUniquePtr<gchar> webkitSocket(g_strdup_printf("%d", clientSocketHandle));
 +#else
      GUniquePtr<gchar> webkitSocket(g_strdup_printf("%d", socketPair.client));
@@ -1090,7 +1097,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLau
  
  #if USE(LIBWPE) && !ENABLE(BUBBLEWRAP_SANDBOX)
      if (ProcessProviderLibWPE::singleton().isEnabled()) {
-@@ -208,6 +224,20 @@
+@@ -208,6 +227,20 @@
      // must not use a child setup fuction.
      //
      // Please keep this comment in sync with the duplicate comment in XDGDBusProxy::launch.
@@ -1111,7 +1118,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLau
      GRefPtr<GSubprocessLauncher> launcher = adoptGRef(g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_INHERIT_FDS));
      g_subprocess_launcher_take_fd(launcher.get(), socketPair.client, socketPair.client);
  
-@@ -255,7 +285,9 @@
+@@ -255,7 +288,9 @@
      if (!m_processID)
          return;
  
