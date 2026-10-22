@@ -429,6 +429,49 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/egl/PlatformDis
  
      PlatformDisplay::initializeEGLDisplay();
  
+Binary files orig/webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/__init__.cpython-313.pyc and webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/__init__.cpython-313.pyc differ
+Binary files orig/webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/messages.cpython-313.pyc and webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/messages.cpython-313.pyc differ
+Binary files orig/webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/model.cpython-313.pyc and webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/model.cpython-313.pyc differ
+Binary files orig/webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/parser.cpython-313.pyc and webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/parser.cpython-313.pyc differ
+diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/WebFullScreenManagerProxy.h webkitgtk-2.44.0/Source/WebKit/UIProcess/WebFullScreenManagerProxy.h
+--- orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/WebFullScreenManagerProxy.h	2024-03-16 06:45:51.056670400 +0000
++++ webkitgtk-2.44.0/Source/WebKit/UIProcess/WebFullScreenManagerProxy.h	2026-10-22 15:56:35.450232396 +0100
+@@ -29,6 +29,9 @@
+ 
+ #include "MessageReceiver.h"
+ #include <WebCore/HTMLMediaElement.h>
++// riscos: HTMLMediaElement.h is empty without ENABLE(VIDEO); the enums
++// used below are not.
++#include <WebCore/HTMLMediaElementEnums.h>
+ #include <wtf/CompletionHandler.h>
+ #include <wtf/RefCounted.h>
+ #include <wtf/RefPtr.h>
+diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/FullScreen/WebFullScreenManager.h webkitgtk-2.44.0/Source/WebKit/WebProcess/FullScreen/WebFullScreenManager.h
+--- orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/FullScreen/WebFullScreenManager.h	2024-03-16 06:45:51.112670400 +0000
++++ webkitgtk-2.44.0/Source/WebKit/WebProcess/FullScreen/WebFullScreenManager.h	2026-10-22 15:56:35.482224455 +0100
+@@ -30,6 +30,9 @@
+ #include "WebCoreArgumentCoders.h"
+ #include <WebCore/EventListener.h>
+ #include <WebCore/HTMLMediaElement.h>
++// riscos: HTMLMediaElement.h is empty without ENABLE(VIDEO); the enums
++// used below are not.
++#include <WebCore/HTMLMediaElementEnums.h>
+ #include <WebCore/IntRect.h>
+ #include <WebCore/LengthBox.h>
+ #include <wtf/RefCounted.h>
+diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/InjectedBundle/InjectedBundlePageFullScreenClient.h webkitgtk-2.44.0/Source/WebKit/WebProcess/InjectedBundle/InjectedBundlePageFullScreenClient.h
+--- orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/InjectedBundle/InjectedBundlePageFullScreenClient.h	2024-03-16 06:45:51.148670200 +0000
++++ webkitgtk-2.44.0/Source/WebKit/WebProcess/InjectedBundle/InjectedBundlePageFullScreenClient.h	2026-10-22 15:56:35.507821972 +0100
+@@ -32,6 +32,9 @@
+ #include "WKBundlePageFullScreenClient.h"
+ #include <WebCore/FloatSize.h>
+ #include <WebCore/HTMLMediaElement.h>
++// riscos: HTMLMediaElement.h is empty without ENABLE(VIDEO); the enums
++// used below are not.
++#include <WebCore/HTMLMediaElementEnums.h>
+ #include <WebCore/MediaPlayerEnums.h>
+ #include <wtf/Forward.h>
+ 
 diff -ruN orig/webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake
 --- orig/webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake	2024-03-16 06:45:51.284670000 +0000
 +++ webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake	2026-10-21 18:53:05.465634811 +0100
