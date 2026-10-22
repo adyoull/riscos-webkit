@@ -358,6 +358,23 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/css/SelectorCheckerTestFunctions.
  }
  
  #endif
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/dom/FullscreenManager.cpp webkitgtk-2.44.0/Source/WebCore/dom/FullscreenManager.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/dom/FullscreenManager.cpp	2024-03-16 06:45:50.144672000 +0000
++++ webkitgtk-2.44.0/Source/WebCore/dom/FullscreenManager.cpp	2026-10-22 12:55:27.538028507 +0100
+@@ -529,9 +529,13 @@
+     INFO_LOG(LOGIDENTIFIER);
+     ASSERT(page()->settings().fullScreenEnabled());
+ 
++#if ENABLE(VIDEO)
+     if (RefPtr mediaElement = dynamicDowncast<HTMLMediaElement>(element))
+         mediaElement->willBecomeFullscreenElement(mode);
+     else
++#else
++    UNUSED_PARAM(mode);
++#endif
+         element.willBecomeFullscreenElement();
+ 
+     ASSERT(&element == m_pendingFullscreenElement);
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/dom/FullscreenManager.h webkitgtk-2.44.0/Source/WebCore/dom/FullscreenManager.h
 --- orig/webkitgtk-2.44.0/Source/WebCore/dom/FullscreenManager.h	2024-03-16 06:45:50.144672000 +0000
 +++ webkitgtk-2.44.0/Source/WebCore/dom/FullscreenManager.h	2026-10-22 11:50:12.484823923 +0100
@@ -371,6 +388,28 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/dom/FullscreenManager.h webkitgtk
  #include "LayoutRect.h"
  #include "Page.h"
  #include <wtf/Deque.h>
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/inspector/agents/InspectorDOMAgent.cpp webkitgtk-2.44.0/Source/WebCore/inspector/agents/InspectorDOMAgent.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/inspector/agents/InspectorDOMAgent.cpp	2024-03-16 06:45:50.260671600 +0000
++++ webkitgtk-2.44.0/Source/WebCore/inspector/agents/InspectorDOMAgent.cpp	2026-10-22 12:55:47.369947010 +0100
+@@ -3104,6 +3104,7 @@
+     if (!element)
+         return makeUnexpected(errorString);
+ 
++#if ENABLE(VIDEO)
+     auto* mediaElement = dynamicDowncast<HTMLMediaElement>(element);
+     if (!mediaElement)
+         return makeUnexpected("Node for given nodeId is not a media element"_s);
+@@ -3174,6 +3175,10 @@
+     }
+ 
+     return stats;
++#else
++    // riscos: no media elements without ENABLE(VIDEO).
++    return makeUnexpected("Node for given nodeId is not a media element"_s);
++#endif
+ }
+ 
+ } // namespace WebCore
 diff -ruN orig/webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake
 --- orig/webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake	2024-03-16 06:45:51.284670000 +0000
 +++ webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake	2026-10-21 18:53:05.465634811 +0100
