@@ -61,5 +61,6 @@ grep -A200 "Enabled features" "$B/../webkit-configure.log" | head -120
 fi
 
 if [ "$step" = build ] || [ "$step" = all ]; then
-  ninja -C "$B" -k 0 ${TARGETS:-}
+  # As many compiles as cores: some WebCore units need 2-3 GB each.
+  ninja -C "$B" -k 0 -j${JOBS:-$(nproc)} ${TARGETS:-}
 fi
