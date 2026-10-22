@@ -433,6 +433,22 @@ Binary files orig/webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/__in
 Binary files orig/webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/messages.cpython-313.pyc and webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/messages.cpython-313.pyc differ
 Binary files orig/webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/model.cpython-313.pyc and webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/model.cpython-313.pyc differ
 Binary files orig/webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/parser.cpython-313.pyc and webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/parser.cpython-313.pyc differ
+diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in webkitgtk-2.44.0/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in
+--- orig/webkitgtk-2.44.0/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in	2024-03-16 06:45:50.928670600 +0000
++++ webkitgtk-2.44.0/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in	2026-10-22 16:04:15.550309089 +0100
+@@ -7741,6 +7741,7 @@
+     SourceGraphic
+ };
+ 
++#if ENABLE(VIDEO)
+ class WebCore::SerializedPlatformDataCueValue {
+     std::optional<WebCore::SerializedPlatformDataCueValue::Data> data()
+ }
+@@ -7754,3 +7755,4 @@
+     std::variant<std::nullptr_t, RetainPtr<NSString>, RetainPtr<NSDate>, RetainPtr<NSNumber>, RetainPtr<NSData>> value;
+ #endif
+ };
++#endif
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/WebFullScreenManagerProxy.h webkitgtk-2.44.0/Source/WebKit/UIProcess/WebFullScreenManagerProxy.h
 --- orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/WebFullScreenManagerProxy.h	2024-03-16 06:45:51.056670400 +0000
 +++ webkitgtk-2.44.0/Source/WebKit/UIProcess/WebFullScreenManagerProxy.h	2026-10-22 15:56:35.450232396 +0100
