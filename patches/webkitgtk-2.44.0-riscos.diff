@@ -950,9 +950,25 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/WebCoreArgumentCoders.seria
  #endif
  };
 +#endif
+diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/glib/ProcessExecutablePathGLib.cpp webkitgtk-2.44.0/Source/WebKit/Shared/glib/ProcessExecutablePathGLib.cpp
+--- orig/webkitgtk-2.44.0/Source/WebKit/Shared/glib/ProcessExecutablePathGLib.cpp	2024-03-16 06:45:50.940670500 +0000
++++ webkitgtk-2.44.0/Source/WebKit/Shared/glib/ProcessExecutablePathGLib.cpp	2026-10-22 20:14:15.349276925 +0100
+@@ -44,6 +44,12 @@
+ 
+ static String findWebKitProcess(const char* processName)
+ {
++#if OS(RISCOS)
++    // riscos: in the application folder, which !Run names WebKit$Dir (a
++    // UnixLib path, expanded when the task is started).
++    if (g_getenv("WebKit$Dir"))
++        return FileSystem::pathByAppendingComponent("/<WebKit$Dir>"_s, StringView::fromLatin1(processName));
++#endif
+ #if ENABLE(DEVELOPER_MODE)
+     static const char* execDirectory = g_getenv("WEBKIT_EXEC_PATH");
+     if (execDirectory) {
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2024-03-16 06:45:50.948670600 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2026-10-22 20:08:04.885835778 +0100
++++ webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2026-10-22 20:14:15.349560231 +0100
 @@ -36,6 +36,12 @@
  #include "unix/BreakpadExceptionHandler.h"
  #endif
@@ -982,7 +998,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
  #if ENABLE(DEVELOPER_MODE)
      if (argc > 3 && argv[3] && !strcmp(argv[3], "--configure-jsc-for-testing"))
          JSC::Config::configureForTesting();
-@@ -60,6 +74,27 @@
+@@ -60,6 +74,35 @@
      return true;
  }
  
@@ -998,6 +1014,14 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +        freopen("/null:", "w", stderr);
 +    freopen("/null:", "w", stdout);
 +    setvbuf(stderr, nullptr, _IOLBF, 0);
++
++    // Fonts and GTK's shared files: the application's, as riscos-gtk's
++    // riscos_gtk_app_init gives the program that started us (where they
++    // aren't set already; WebKit$Dir is the application folder).
++    if (g_getenv("WebKit$Dir")) {
++        g_setenv("FONTCONFIG_FILE", "/<WebKit$Dir>/fonts/fonts.conf", FALSE);
++        g_setenv("XDG_DATA_DIRS", "/<WebKit$Dir>/share", FALSE);
++    }
 +
 +    // A Wimp task of its own, with riscos-gtk's main loop (Wimp_PollIdle),
 +    // but no icon bar icon and none of riscos-gtk's one-copy rule.
@@ -1141,4 +1165,37 @@ diff -ruN orig/webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake webkitgtk-2.44
 +if ((WTF_CPU_ARM OR WTF_CPU_MIPS) AND NOT CMAKE_SYSTEM_NAME STREQUAL "RISCOS")
      SET_AND_EXPOSE_TO_BUILD(USE_CAPSTONE TRUE)
  endif ()
+ 
+diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c
+--- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2024-03-16 06:45:51.328670000 +0000
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2026-10-22 20:14:15.346268185 +0100
+@@ -972,8 +972,17 @@
+     gtk_widget_show(GTK_WIDGET(mainWindow));
+ }
+ 
++#ifdef __riscos__
++/* riscos: settings, fonts, the Log and file names as riscos-gtk programs
++   have them (<MiniBrowser$Dir> is set by !Run) */
++#include <riscos-gtk/app.h>
++#endif
++
+ int main(int argc, char *argv[])
+ {
++#ifdef __riscos__
++    riscos_gtk_app_init("MiniBrowser", &argc, &argv);
++#endif
+ #if ENABLE_DEVELOPER_MODE
+     g_setenv("WEBKIT_INJECTED_BUNDLE_PATH", WEBKIT_INJECTED_BUNDLE_PATH, FALSE);
+ #endif
+@@ -997,6 +1006,11 @@
+     webkit_settings_set_enable_developer_extras(webkitSettings, TRUE);
+     webkit_settings_set_enable_webgl(webkitSettings, TRUE);
+     webkit_settings_set_enable_media_stream(webkitSettings, TRUE);
++#ifdef __riscos__
++    /* riscos: pages drawn by the processor into shared memory, for now
++       (no EGL compositing until riscos-mesa's surfaceless display is checked) */
++    webkit_settings_set_hardware_acceleration_policy(webkitSettings, WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER);
++#endif
+     if (!addSettingsGroupToContext(context, webkitSettings))
+         g_clear_object(&webkitSettings);
  
