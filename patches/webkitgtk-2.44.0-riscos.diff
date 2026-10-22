@@ -435,8 +435,24 @@ Binary files orig/webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/mode
 Binary files orig/webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/parser.cpython-313.pyc and webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/parser.cpython-313.pyc differ
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in webkitgtk-2.44.0/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in
 --- orig/webkitgtk-2.44.0/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in	2024-03-16 06:45:50.928670600 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in	2026-10-22 16:04:15.550309089 +0100
-@@ -7741,6 +7741,7 @@
++++ webkitgtk-2.44.0/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in	2026-10-22 16:45:54.566340914 +0100
+@@ -7120,6 +7120,7 @@
+ [Nested] enum class WebCore::FontVisibility : bool;
+ [Nested] enum class WebCore::FontIsOrientationFallback : bool;
+ 
++#if ENABLE(VIDEO)
+ header: <WebCore/CaptionUserPreferences.h>
+ enum class WebCore::CaptionUserPreferencesDisplayMode : uint8_t {
+     Automatic,
+@@ -7127,6 +7128,7 @@
+     AlwaysOn,
+     Manual,
+ };
++#endif
+ 
+ header: <WebCore/InspectorClient.h>
+ enum class WebCore::InspectorClientDeveloperPreference : uint8_t {
+@@ -7741,6 +7743,7 @@
      SourceGraphic
  };
  
@@ -444,7 +460,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/WebCoreArgumentCoders.seria
  class WebCore::SerializedPlatformDataCueValue {
      std::optional<WebCore::SerializedPlatformDataCueValue::Data> data()
  }
-@@ -7754,3 +7755,4 @@
+@@ -7754,3 +7757,4 @@
      std::variant<std::nullptr_t, RetainPtr<NSString>, RetainPtr<NSDate>, RetainPtr<NSNumber>, RetainPtr<NSData>> value;
  #endif
  };
