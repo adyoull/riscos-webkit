@@ -1,6 +1,6 @@
 diff -ruN orig/webkitgtk-2.44.0/Source/JavaScriptCore/heap/BlockDirectory.cpp webkitgtk-2.44.0/Source/JavaScriptCore/heap/BlockDirectory.cpp
 --- orig/webkitgtk-2.44.0/Source/JavaScriptCore/heap/BlockDirectory.cpp	2024-03-16 06:45:47.612676400 +0000
-+++ webkitgtk-2.44.0/Source/JavaScriptCore/heap/BlockDirectory.cpp	2026-10-21 18:42:36.226403826 +0100
++++ webkitgtk-2.44.0/Source/JavaScriptCore/heap/BlockDirectory.cpp	2026-10-21 18:53:05.464328284 +0100
 @@ -62,7 +62,8 @@
      // FIXME: We should figure out a solution for Windows and PlayStation.
      // QNX doesn't have mincore(), though the information can be had. But since all mapped
@@ -39,7 +39,7 @@ Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codeg
 Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/objc_generator_templates.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/objc_generator_templates.cpython-313.pyc differ
 diff -ruN orig/webkitgtk-2.44.0/Source/JavaScriptCore/runtime/MachineContext.h webkitgtk-2.44.0/Source/JavaScriptCore/runtime/MachineContext.h
 --- orig/webkitgtk-2.44.0/Source/JavaScriptCore/runtime/MachineContext.h	2024-03-16 06:45:47.716676200 +0000
-+++ webkitgtk-2.44.0/Source/JavaScriptCore/runtime/MachineContext.h	2026-10-21 18:21:31.346312912 +0100
++++ webkitgtk-2.44.0/Source/JavaScriptCore/runtime/MachineContext.h	2026-10-21 18:53:05.464564603 +0100
 @@ -193,6 +193,15 @@
  #error Unknown Architecture
  #endif
@@ -124,7 +124,7 @@ Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/wasm/__pycache__/genera
 Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/yarr/__pycache__/hasher.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/yarr/__pycache__/hasher.cpython-313.pyc differ
 diff -ruN orig/webkitgtk-2.44.0/Source/WTF/wtf/PlatformHave.h webkitgtk-2.44.0/Source/WTF/wtf/PlatformHave.h
 --- orig/webkitgtk-2.44.0/Source/WTF/wtf/PlatformHave.h	2024-03-16 06:45:49.644672600 +0000
-+++ webkitgtk-2.44.0/Source/WTF/wtf/PlatformHave.h	2026-10-21 18:21:31.345197544 +0100
++++ webkitgtk-2.44.0/Source/WTF/wtf/PlatformHave.h	2026-10-21 18:53:05.464881768 +0100
 @@ -233,6 +233,12 @@
  #define HAVE_MACHINE_CONTEXT 1
  #endif
@@ -140,7 +140,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WTF/wtf/PlatformHave.h webkitgtk-2.44.0/S
  #define HAVE_BACKTRACE_SYMBOLS 1
 diff -ruN orig/webkitgtk-2.44.0/Source/WTF/wtf/PlatformOS.h webkitgtk-2.44.0/Source/WTF/wtf/PlatformOS.h
 --- orig/webkitgtk-2.44.0/Source/WTF/wtf/PlatformOS.h	2024-03-16 06:45:49.644672600 +0000
-+++ webkitgtk-2.44.0/Source/WTF/wtf/PlatformOS.h	2026-10-21 18:15:03.261878371 +0100
++++ webkitgtk-2.44.0/Source/WTF/wtf/PlatformOS.h	2026-10-21 18:53:05.465067343 +0100
 @@ -122,6 +122,11 @@
  #endif
  
@@ -163,7 +163,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WTF/wtf/PlatformOS.h webkitgtk-2.44.0/Sou
      || defined(__unix__)
 diff -ruN orig/webkitgtk-2.44.0/Source/WTF/wtf/PlatformRegisters.h webkitgtk-2.44.0/Source/WTF/wtf/PlatformRegisters.h
 --- orig/webkitgtk-2.44.0/Source/WTF/wtf/PlatformRegisters.h	2024-03-16 06:45:49.644672600 +0000
-+++ webkitgtk-2.44.0/Source/WTF/wtf/PlatformRegisters.h	2026-10-21 18:21:31.345666570 +0100
++++ webkitgtk-2.44.0/Source/WTF/wtf/PlatformRegisters.h	2026-10-21 18:53:05.465184128 +0100
 @@ -38,6 +38,8 @@
  typedef ucontext_t mcontext_t;
  #elif OS(QNX)
@@ -175,7 +175,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WTF/wtf/PlatformRegisters.h webkitgtk-2.4
  #endif
 diff -ruN orig/webkitgtk-2.44.0/Source/WTF/wtf/posix/FileSystemPOSIX.cpp webkitgtk-2.44.0/Source/WTF/wtf/posix/FileSystemPOSIX.cpp
 --- orig/webkitgtk-2.44.0/Source/WTF/wtf/posix/FileSystemPOSIX.cpp	2024-03-16 06:45:49.672672700 +0000
-+++ webkitgtk-2.44.0/Source/WTF/wtf/posix/FileSystemPOSIX.cpp	2026-10-21 18:21:56.099441391 +0100
++++ webkitgtk-2.44.0/Source/WTF/wtf/posix/FileSystemPOSIX.cpp	2026-10-22 11:20:49.495132201 +0100
 @@ -37,7 +37,9 @@
  #include <stdio.h>
  #include <sys/file.h>
@@ -186,7 +186,36 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WTF/wtf/posix/FileSystemPOSIX.cpp webkitg
  #include <sys/types.h>
  #include <unistd.h>
  #include <wtf/EnumTraits.h>
-@@ -224,11 +226,17 @@
+@@ -160,14 +162,28 @@
+     static_assert(LOCK_SH == WTF::enumToUnderlyingType(FileLockMode::Shared), "LockSharedEncoding is as expected");
+     static_assert(LOCK_EX == WTF::enumToUnderlyingType(FileLockMode::Exclusive), "LockExclusiveEncoding is as expected");
+     static_assert(LOCK_NB == WTF::enumToUnderlyingType(FileLockMode::Nonblocking), "LockNonblockingEncoding is as expected");
++#if OS(RISCOS)
++    // riscos: UnixLib has no flock, and RISC OS has no file locks between
++    // programs. All of WebKit runs in one program here (its processes as
++    // threads), whose callers lock in memory too, so this succeeds.
++    UNUSED_PARAM(handle);
++    UNUSED_PARAM(lockMode);
++    return true;
++#else
+     int result = flock(handle, lockMode.toRaw());
+     return (result != -1);
++#endif
+ }
+ 
+ bool unlockFile(PlatformFileHandle handle)
+ {
++#if OS(RISCOS)
++    UNUSED_PARAM(handle);
++    return true;
++#else
+     int result = flock(handle, LOCK_UN);
+     return (result != -1);
++#endif
+ }
+ #endif
+ 
+@@ -224,11 +240,17 @@
  
  std::optional<uint32_t> volumeFileBlockSize(const String& path)
  {
@@ -206,7 +235,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WTF/wtf/posix/FileSystemPOSIX.cpp webkitg
  #if !USE(CF)
 diff -ruN orig/webkitgtk-2.44.0/Source/WTF/wtf/posix/ThreadingPOSIX.cpp webkitgtk-2.44.0/Source/WTF/wtf/posix/ThreadingPOSIX.cpp
 --- orig/webkitgtk-2.44.0/Source/WTF/wtf/posix/ThreadingPOSIX.cpp	2024-03-16 06:45:49.672672700 +0000
-+++ webkitgtk-2.44.0/Source/WTF/wtf/posix/ThreadingPOSIX.cpp	2026-10-21 18:21:49.526226519 +0100
++++ webkitgtk-2.44.0/Source/WTF/wtf/posix/ThreadingPOSIX.cpp	2026-10-21 18:53:05.465472494 +0100
 @@ -192,7 +192,9 @@
      }
      g_wtfConfig.isThreadSuspendResumeSignalConfigured = true;
@@ -268,7 +297,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WTF/wtf/posix/ThreadingPOSIX.cpp webkitgt
      ASSERT(m_platformRegisters);
 diff -ruN orig/webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake
 --- orig/webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake	2024-03-16 06:45:51.284670000 +0000
-+++ webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake	2026-10-21 18:15:23.926370805 +0100
++++ webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake	2026-10-21 18:53:05.465634811 +0100
 @@ -48,7 +48,8 @@
      set(ENABLE_API_TESTS ON)
  endif ()

@@ -19,16 +19,22 @@ if [ ! -d "$SRC" ]; then
   tar xJf "$DL/$WEBKIT_TARBALL" -C "$S"
   patch -d "$SRC" -p1 < patches/webkitgtk-$WEBKIT_VERSION-riscos.diff
 fi
+# Static linking: CMake's Find modules link each library without the
+# libraries it needs itself (GLib without PCRE2, libffi, libintl...), so
+# every library's full --static list goes at the end of every link line.
+PCS="gtk+-3.0 libsoup-3.0 libxml-2.0 sqlite3 libwebp libwebpdemux harfbuzz-icu icu-uc icu-i18n egl glesv2 epoxy libgcrypt libtasn1 libpsl libnghttp2 fontconfig freetype2 libpng libjpeg zlib"
+STATIC_LIBS="$($PKG_CONFIG --libs $PCS | sed "s/ -pthread//g") -lgpg-error $P/lib/libicudata.a -lstdc++ -lm"
 MAP="-fmacro-prefix-map=$SRC=webkit-$WEBKIT_VERSION -fmacro-prefix-map=$B=build -ffile-prefix-map=$SRC=webkit-$WEBKIT_VERSION -ffile-prefix-map=$B=build"
 INC="-isystem $UL_INC"
 
 if [ "$step" = configure ] || [ "$step" = all ]; then
 mkdir -p "$B"
+# A fresh cache each time: given the compiler again, CMake throws an old
+# cache away and configures without the -D options.  Objects are kept.
+rm -f "$B/CMakeCache.txt"
 cmake -G Ninja -S "$SRC" -B "$B" \
-  -DCMAKE_TOOLCHAIN_FILE="$RCD_DIR/cmake/riscos.cmake" -DRISCOS_TOOLCHAIN="$TC" \
+  -DCMAKE_TOOLCHAIN_FILE="$HERE/tools/riscos-webkit.cmake" -DRCD_DIR="$RCD_DIR" -DRISCOS_TOOLCHAIN="$TC" \
   -DRISCOS_DEVKIT="$P" -DCMAKE_FIND_ROOT_PATH="$SYSROOT;$P" \
-  -DCMAKE_C_COMPILER="$HERE/tools/arm-riscos-gnueabihf-gcc" \
-  -DCMAKE_CXX_COMPILER="$HERE/tools/arm-riscos-gnueabihf-g++" \
   -DPKG_CONFIG_EXECUTABLE="$PKG_CONFIG" \
   -DCMAKE_BUILD_TYPE=Release -DPORT=GTK \
   -DUSE_GTK4=OFF -DUSE_SOUP2=OFF \
@@ -48,7 +54,8 @@ cmake -G Ninja -S "$SRC" -B "$B" \
   -DENABLE_API_TESTS=OFF -DDEVELOPER_MODE=OFF \
   -DCMAKE_C_FLAGS="$INC $MAP" -DCMAKE_CXX_FLAGS="$INC $MAP" \
   -DCMAKE_EXE_LINKER_FLAGS="-L$UL_LIB -L$P/lib" \
-  -DCMAKE_CXX_STANDARD_LIBRARIES="$P/lib/libicudata.a" > "$B/../webkit-configure.log" 2>&1 || {
+  -DCMAKE_CXX_STANDARD_LIBRARIES="$STATIC_LIBS" -DCMAKE_C_STANDARD_LIBRARIES="$STATIC_LIBS" \
+  > "$B/../webkit-configure.log" 2>&1 || {
     grep -B2 -A8 "CMake Error" "$B/../webkit-configure.log" | head -60; exit 1; }
 grep -A200 "Enabled features" "$B/../webkit-configure.log" | head -120
 fi
