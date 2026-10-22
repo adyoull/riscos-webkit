@@ -295,6 +295,19 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WTF/wtf/posix/ThreadingPOSIX.cpp webkitgt
  #else
      ASSERT_WITH_MESSAGE(m_suspendCount, "We can get registers only if the thread is suspended.");
      ASSERT(m_platformRegisters);
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/dom/FullscreenManager.h webkitgtk-2.44.0/Source/WebCore/dom/FullscreenManager.h
+--- orig/webkitgtk-2.44.0/Source/WebCore/dom/FullscreenManager.h	2024-03-16 06:45:50.144672000 +0000
++++ webkitgtk-2.44.0/Source/WebCore/dom/FullscreenManager.h	2026-10-22 11:50:12.484823923 +0100
+@@ -31,6 +31,9 @@
+ #include "FrameDestructionObserverInlines.h"
+ #include "GCReachableRef.h"
+ #include "HTMLMediaElement.h"
++// riscos: HTMLMediaElement.h is empty without ENABLE(VIDEO); the enums
++// used below are not.
++#include "HTMLMediaElementEnums.h"
+ #include "LayoutRect.h"
+ #include "Page.h"
+ #include <wtf/Deque.h>
 diff -ruN orig/webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake
 --- orig/webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake	2024-03-16 06:45:51.284670000 +0000
 +++ webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake	2026-10-21 18:53:05.465634811 +0100
