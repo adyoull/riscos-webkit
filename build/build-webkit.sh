@@ -19,6 +19,11 @@ if [ ! -d "$SRC" ]; then
   tar xJf "$DL/$WEBKIT_TARBALL" -C "$S"
   patch -d "$SRC" -p1 < patches/webkitgtk-$WEBKIT_VERSION-riscos.diff
 fi
+# -u eglGetProcAddress: link riscos-mesa's EGL (and with it every core
+# EGL function) into the programs. WebKit calls EGL only through libepoxy,
+# which finds the functions at run time, so nothing else would pull Mesa
+# in (riscos-gtk's devkit asks the same of GL programs). Without it,
+# eglQueryString wasn't found on the Pi and the browser stopped.
 # Static linking: CMake's Find modules link each library without the
 # libraries it needs itself (GLib without PCRE2, libffi, libintl...), so
 # every library's full --static list goes at the end of every link line.
@@ -53,7 +58,7 @@ cmake -G Ninja -S "$SRC" -B "$B" \
   -DENABLE_WEBASSEMBLY=OFF -DENABLE_SAMPLING_PROFILER=OFF -DUSE_SYSTEM_MALLOC=ON \
   -DENABLE_API_TESTS=OFF -DDEVELOPER_MODE=OFF \
   -DCMAKE_C_FLAGS="$INC $MAP" -DCMAKE_CXX_FLAGS="$INC $MAP" \
-  -DCMAKE_EXE_LINKER_FLAGS="-L$UL_LIB -L$P/lib" \
+  -DCMAKE_EXE_LINKER_FLAGS="-L$UL_LIB -L$P/lib -Wl,-u,eglGetProcAddress" \
   -DCMAKE_CXX_STANDARD_LIBRARIES="$STATIC_LIBS" -DCMAKE_C_STANDARD_LIBRARIES="$STATIC_LIBS" \
   > "$B/../webkit-configure.log" 2>&1 || {
     grep -B2 -A8 "CMake Error" "$B/../webkit-configure.log" | head -60; exit 1; }

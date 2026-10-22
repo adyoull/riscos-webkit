@@ -1142,6 +1142,21 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/WebFullScreenManagerProx
  #include <wtf/CompletionHandler.h>
  #include <wtf/RefCounted.h>
  #include <wtf/RefPtr.h>
+diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/gtk/AcceleratedBackingStoreDMABuf.cpp webkitgtk-2.44.0/Source/WebKit/UIProcess/gtk/AcceleratedBackingStoreDMABuf.cpp
+--- orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/gtk/AcceleratedBackingStoreDMABuf.cpp	2024-03-16 06:45:51.064670300 +0000
++++ webkitgtk-2.44.0/Source/WebKit/UIProcess/gtk/AcceleratedBackingStoreDMABuf.cpp	2026-10-22 22:14:26.037094270 +0100
+@@ -63,6 +63,11 @@
+     static OptionSet<DMABufRendererBufferMode> mode;
+     static std::once_flag onceFlag;
+     std::call_once(onceFlag, [] {
++#if OS(RISCOS)
++        // riscos: no DMABuf renderer (no GBM; riscos-mesa's surfaceless EGL
++        // is untested): pages are drawn by the processor into shared memory.
++        return;
++#endif
+         const char* disableDMABuf = getenv("WEBKIT_DISABLE_DMABUF_RENDERER");
+         if (disableDMABuf && strcmp(disableDMABuf, "0"))
+             return;
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/FullScreen/WebFullScreenManager.h webkitgtk-2.44.0/Source/WebKit/WebProcess/FullScreen/WebFullScreenManager.h
 --- orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/FullScreen/WebFullScreenManager.h	2024-03-16 06:45:51.112670400 +0000
 +++ webkitgtk-2.44.0/Source/WebKit/WebProcess/FullScreen/WebFullScreenManager.h	2026-10-22 15:56:35.482224455 +0100

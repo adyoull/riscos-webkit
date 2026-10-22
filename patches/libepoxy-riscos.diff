@@ -1,7 +1,7 @@
 diff -ruN a/src/dispatch_common.c b/src/dispatch_common.c
 --- a/src/dispatch_common.c	2022-02-17 12:56:12.000000000 +0000
-+++ b/src/dispatch_common.c	2026-10-10 23:50:29.442587940 +0100
-@@ -164,11 +164,30 @@
++++ b/src/dispatch_common.c	2026-10-22 22:08:02.561794895 +0100
+@@ -164,11 +164,60 @@
  #include <windows.h>
  #else
  #include <dlfcn.h>
@@ -24,15 +24,45 @@ diff -ruN a/src/dispatch_common.c b/src/dispatch_common.c
 +   -Wl,-u,eglGetProcAddress to have GL (riscos-gtk's GDK GL context). */
 +extern void *eglGetProcAddress(const char *name) __attribute__((weak));
 +
++/* riscos-webkit: riscos-mesa's eglGetProcAddress finds extension
++   functions only, not EGL 1.4's own (eglQueryString wasn't found on a
++   Pi 4, 2026-10-22, and WebKit stopped). Those come straight from the
++   program, by weak reference (no prototypes: epoxy's headers rename the
++   egl* names). They are all in Mesa's eglapi.c, linked as a whole when
++   eglGetProcAddress is. */
++#define RISCOS_EGL_CORE(X) \
++    X(eglBindAPI) X(eglBindTexImage) X(eglChooseConfig) X(eglCopyBuffers) \
++    X(eglCreateContext) X(eglCreatePbufferFromClientBuffer) \
++    X(eglCreatePbufferSurface) X(eglCreatePixmapSurface) \
++    X(eglCreateWindowSurface) X(eglDestroyContext) X(eglDestroySurface) \
++    X(eglGetConfigAttrib) X(eglGetConfigs) X(eglGetCurrentContext) \
++    X(eglGetCurrentDisplay) X(eglGetCurrentSurface) X(eglGetDisplay) \
++    X(eglGetError) X(eglInitialize) X(eglMakeCurrent) X(eglQueryAPI) \
++    X(eglQueryContext) X(eglQueryString) X(eglQuerySurface) \
++    X(eglReleaseTexImage) X(eglReleaseThread) X(eglSurfaceAttrib) \
++    X(eglSwapBuffers) X(eglSwapInterval) X(eglTerminate) X(eglWaitClient) \
++    X(eglWaitGL) X(eglWaitNative)
++#define RISCOS_EGL_DECLARE(f) extern char riscos_core_##f __asm__(#f) __attribute__((weak));
++RISCOS_EGL_CORE(RISCOS_EGL_DECLARE)
++#define RISCOS_EGL_ENTRY(f) { #f, &riscos_core_##f },
++static const struct { const char *name; void *address; } riscos_egl_core[] = {
++    RISCOS_EGL_CORE(RISCOS_EGL_ENTRY)
++};
++
 +static void *
 +riscos_gl_proc(const char *name)
 +{
++    size_t i;
++
++    for (i = 0; i < sizeof(riscos_egl_core) / sizeof(riscos_egl_core[0]); i++)
++        if (riscos_egl_core[i].address && !strcmp(name, riscos_egl_core[i].name))
++            return riscos_egl_core[i].address;
 +    return eglGetProcAddress ? eglGetProcAddress(name) : NULL;
 +}
  #include <stdio.h>
  
  #include "dispatch_common.h"
-@@ -295,6 +314,12 @@
+@@ -295,6 +344,12 @@
      if (*handle)
          return true;
  
@@ -45,7 +75,7 @@ diff -ruN a/src/dispatch_common.c b/src/dispatch_common.c
      if (!library_initialized) {
          fputs("Attempting to dlopen() while in the dynamic linker.\n", stderr);
          abort();
-@@ -334,9 +359,15 @@
+@@ -334,9 +389,15 @@
  #ifdef _WIN32
      result = GetProcAddress(*handle, name);
  #else
@@ -64,7 +94,7 @@ diff -ruN a/src/dispatch_common.c b/src/dispatch_common.c
  #endif
      if (!result && exit_on_fail) {
          fprintf(stderr, "%s() not found: %s\n", name, error);
-@@ -847,6 +878,9 @@
+@@ -847,6 +908,9 @@
  void *
  epoxy_get_proc_address(const char *name)
  {
