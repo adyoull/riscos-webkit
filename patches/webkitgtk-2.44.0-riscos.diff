@@ -341,6 +341,23 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/WebGPU/GPUDevice.h webkit
      bool m_waitingForDeviceLostPromise { false };
  };
  
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/css/SelectorCheckerTestFunctions.h webkitgtk-2.44.0/Source/WebCore/css/SelectorCheckerTestFunctions.h
+--- orig/webkitgtk-2.44.0/Source/WebCore/css/SelectorCheckerTestFunctions.h	2024-03-16 06:45:50.096671800 +0000
++++ webkitgtk-2.44.0/Source/WebCore/css/SelectorCheckerTestFunctions.h	2026-10-22 12:50:25.617987813 +0100
+@@ -437,8 +437,13 @@
+     if (&element != element.document().fullscreenManager().currentFullscreenElement())
+         return false;
+ 
++#if ENABLE(VIDEO)
+     auto* mediaElement = dynamicDowncast<HTMLMediaElement>(element);
+     return mediaElement && mediaElement->fullscreenMode() == HTMLMediaElementEnums::VideoFullscreenModeInWindow;
++#else
++    // riscos: no media elements without ENABLE(VIDEO).
++    return false;
++#endif
+ }
+ 
+ #endif
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/dom/FullscreenManager.h webkitgtk-2.44.0/Source/WebCore/dom/FullscreenManager.h
 --- orig/webkitgtk-2.44.0/Source/WebCore/dom/FullscreenManager.h	2024-03-16 06:45:50.144672000 +0000
 +++ webkitgtk-2.44.0/Source/WebCore/dom/FullscreenManager.h	2026-10-22 11:50:12.484823923 +0100
