@@ -1,0 +1,23 @@
+| !Run for !MiniBrowser: WebKitGTK @WEBKIT_VERSION@ for RISC OS, test build
+| GTK's MiniBrowser on riscos-gtk. One program is all of WebKit's
+| processes: the browser, and (each a Wimp task of its own, started by
+| the browser) the web content and network processes.
+Set MiniBrowser$Dir <Obey$Dir>
+| WebKit finds its other processes, fonts and files here
+Set WebKit$Dir <Obey$Dir>
+IconSprites <MiniBrowser$Dir>.!Sprites
+RMEnsure SharedUnixLibrary 1.16 IfThere System:Modules.SharedULib Then RMLoad System:Modules.SharedULib
+RMEnsure SharedUnixLibrary 1.16 Error MiniBrowser needs SharedUnixLibrary 1.16 or later. Install it with PackMan.
+RMEnsure ARMEABISupport 0 IfThere System:Modules.ARMEABISupport Then RMLoad System:Modules.ARMEABISupport
+RMEnsure ARMEABISupport 0 Error MiniBrowser needs the ARMEABISupport module. Install it with PackMan.
+| The thread ticker built with this program's UnixLib (interface 2)
+RMEnsure PThreadTicker 0.03 RMLoad <MiniBrowser$Dir>.PThrTicker
+RMEnsure PThreadTicker 0.03 Error MiniBrowser needs PThreadTicker 0.03 or later.
+| Random numbers for libgcrypt (/dev/urandom)
+RMEnsure CryptRandom 0 IfThere System:Modules.CryptRand Then RMLoad System:Modules.CryptRand
+RMEnsure CryptRandom 0 Error MiniBrowser needs the CryptRandom module. Install it with PackMan.
+| The Log, each process's output and the font cache go in the scrap directory
+CDir <Wimp$ScrapDir>.MiniBrowser
+CDir <Wimp$ScrapDir>.MiniBrowser.fontcache
+WimpSlot -min @SLOT@K -max @SLOT@K
+Run <MiniBrowser$Dir>.MiniBrowser %*0

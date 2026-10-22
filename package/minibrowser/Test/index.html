@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>WebKit on RISC OS</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>WebKit on RISC OS</h1>
+  <p class="sub">If you can read this, WebKit's three tasks are talking to each other.</p>
+</header>
+
+<main>
+<section class="cards">
+  <div class="card c1"><h2>Layout</h2><p>Flexbox cards with rounded corners, shadows and gradients.</p></div>
+  <div class="card c2"><h2>Text</h2><p>Bold, <em>italic</em>, <code>code</code>, accents: café, naïve, Zürich; Greek: αβγ; arrows: ← → ↑ ↓</p></div>
+  <div class="card c3"><h2>Grid</h2><div class="grid"><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span></div></div>
+</section>
+
+<section>
+  <h2>JavaScript</h2>
+  <table id="js">
+    <tr><th>Check</th><th>Result</th></tr>
+  </table>
+</section>
+
+<section>
+  <h2>Canvas</h2>
+  <canvas id="canvas" width="360" height="160"></canvas>
+</section>
+
+<section>
+  <h2>A form</h2>
+  <form onsubmit="document.getElementById('said').textContent = 'You typed: ' + this.what.value; return false;">
+    <input name="what" placeholder="Type something" size="30">
+    <button>Show it</button>
+    <span id="said"></span>
+  </form>
+</section>
+
+<section>
+  <h2>Other pages</h2>
+  <ul>
+    <li><a href="page2.html">A second page in the application</a> (and the Back button)</li>
+    <li><a href="http://example.com/">http://example.com/</a>: the network process (plain HTTP)</li>
+    <li><a href="http://info.cern.ch/">http://info.cern.ch/</a>: the first web site</li>
+    <li><a href="http://neverssl.com/">http://neverssl.com/</a>: a page that is never HTTPS</li>
+  </ul>
+  <p class="note">HTTPS pages won't load in this build.</p>
+</section>
+</main>
+
+<footer id="ua"></footer>
+<script src="tests.js"></script>
+</body>
+</html>

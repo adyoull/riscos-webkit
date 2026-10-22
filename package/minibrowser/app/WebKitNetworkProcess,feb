@@ -1,0 +1,4 @@
+| WebKit's network process: MiniBrowser itself, as a Wimp task of its
+| own. Started by the browser (%0 its id, %1 its socket), not by hand.
+WimpSlot -min @SLOT@K -max @SLOT@K
+Run <WebKit$Dir>.MiniBrowser --webkit-process network %*0

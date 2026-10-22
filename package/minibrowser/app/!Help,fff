@@ -1,0 +1,30 @@
+MiniBrowser @VERSION@: WebKitGTK @WEBKIT_VERSION@ for RISC OS (test build)
+=========================================================================
+
+A first test of the WebKit browser engine on RISC OS. MiniBrowser is
+WebKit's own small test browser for GTK, running on riscos-gtk. It isn't
+the finished browser: that will have a native RISC OS front end.
+
+Double-click !MiniBrowser. It opens a test page from inside the
+application. The browser starts two more tasks, which the Task Manager
+lists as "WebKit web content" and "WebKit network": they are parts of
+the browser and end with it.
+
+What to expect in this build:
+ - JavaScript is interpreted (no JIT yet): pages run, slowly.
+ - No HTTPS yet: http:// pages only. The test page has a few to try.
+ - No video or audio yet.
+ - Pages are drawn by the processor (no OpenGL).
+ - Each of the three tasks loads the whole program (about 115 MB), so it
+   needs about 400 MB of free memory.
+
+If it goes wrong, these files say what happened (please send them):
+ <Wimp$ScrapDir>.MiniBrowser.Log    the browser
+ <Wimp$ScrapDir>.WebKitWeb...      the web content process(es)
+ <Wimp$ScrapDir>.WebKitNet...      the network process
+
+Needs: RISC OS 5 on ARMv7 (Pi 2 and later), a 16 or 32 bpp screen mode,
+and from PackMan: SharedUnixLibrary, ARMEABISupport, CryptRandom.
+
+Licences: see the Licences folder. WebKit is LGPL 2.1 and BSD; GTK and
+its libraries are LGPL 2.1; ICU is the Unicode licence.

@@ -1,0 +1,94 @@
+#!/bin/sh -e
+# !MiniBrowser: WebKitGTK's MiniBrowser as a RISC OS application, for
+# testing the engine on the Pi.
+#
+#   build/package-minibrowser.sh [version]   (default: the git description)
+#
+# Makes build/out/!MiniBrowser and build/out/MiniBrowser-<version>.zip
+# (RISC OS file types kept). Needs build/build-webkit.sh first.
+#
+# One program is all of WebKit's processes (riscos_webkit_process_main):
+# the WebKitWebProcess and WebKitNetworkProcess Obey files run it as the
+# web and network processes, each a Wimp task of its own. As
+# riscos-gtk-package, with riscos-gtk's fonts, theme, icons and settings
+# from the SDK, but with riscos-unixlib-web's elf2aif (the toolchain's
+# can't convert a program this big) and its PThreadTicker.
+cd "$(dirname "$0")/.."
+. build/env.sh
+HERE=$(pwd)
+VERSION=${1:-$(git --no-optional-locks describe --tags --always 2>/dev/null || echo test)}
+B=$WORK/webkit-build
+D=$GTK_SDK/share/riscos-gtk
+ELF2AIF=$UNIXLIB_WEB/tools/elf2aif/elf2aif
+PTHTICKER=$UNIXLIB_WEB/build/work/build/pthticker
+OUT=$HERE/build/out
+A=$OUT/!MiniBrowser
+
+[ -f "$B/bin/MiniBrowser" ] || { echo "run build/build-webkit.sh first" >&2; exit 1; }
+[ -x "$ELF2AIF" ] || make -C "$UNIXLIB_WEB/tools/elf2aif" >/dev/null
+[ -f "$PTHTICKER" ] || { echo "no PThreadTicker in $UNIXLIB_WEB (build riscos-unixlib-web)" >&2; exit 1; }
+
+rm -rf "$A"
+mkdir -p "$A/fonts" "$A/share/themes/RISCOS" "$A/share/glib-2.0/schemas" "$A/Test" "$A/Licences"
+
+# The program: stripped, Absolute (AIF)
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+"$TC/bin/arm-riscos-gnueabihf-strip" -o "$T/MiniBrowser" "$B/bin/MiniBrowser"
+if strings "$T/MiniBrowser" | grep -q -e "$HERE" -e /build/riscos-; then
+  echo "build paths in the program" >&2; exit 1
+fi
+"$ELF2AIF" -e "$T/MiniBrowser" "$A/MiniBrowser,ff8" > /dev/null
+size=$(stat -c %s "$A/MiniBrowser,ff8")
+# The program and 32 MB to start with; the C heap grows as needed
+slot=$(( (size + 32 * 1024 * 1024 + 1023) / 1024 ))
+
+# The application's own files (@SLOT@, @VERSION@, @WEBKIT_VERSION@ filled in)
+for f in package/minibrowser/app/*; do
+  sed -e "s/@SLOT@/$slot/g" -e "s/@VERSION@/$VERSION/g" -e "s/@WEBKIT_VERSION@/$WEBKIT_VERSION/g" \
+      "$f" > "$A/$(basename "$f")"
+done
+cp "$GTK_SDK/template/app/!Sprites,ff9" "$GTK_SDK/template/app/!Sprites11,ff9" "$A/"
+cp package/minibrowser/Test/* "$A/Test/"
+for f in "$A"/Test/*; do mv "$f" "$f,faf"; done
+mv "$A/Test/style.css,faf" "$A/Test/style.css,f79"
+mv "$A/Test/tests.js,faf" "$A/Test/tests.js,f81"
+cp "$PTHTICKER" "$A/PThrTicker,ffa"
+
+# riscos-gtk's run-time files, as riscos-gtk-package gives them
+for f in DejaVuSans.ttf DejaVuSans-Bold.ttf DejaVuSans-Oblique.ttf; do cp "$D/fonts/$f" "$A/fonts/"; done
+cp "$D/fonts/Licence,fff" "$A/fonts/"
+"$D/mkfontsconf.sh" "/<MiniBrowser\$Dir>/fonts" "/<Wimp\$ScrapDir>/MiniBrowser/fontcache" > "$A/fonts/fonts.conf"
+cp -r "$D/theme/gtk-3.0" "$A/share/themes/RISCOS/"
+cp -r "$D/icons" "$D/mime" "$A/share/"
+cp "$D/schemas/gschemas.compiled" "$A/share/glib-2.0/schemas/"
+
+# Licences
+S=$WORK/webkit/webkitgtk-$WEBKIT_VERSION/Source
+cp "$S/WebCore/LICENSE-LGPL-2.1" "$A/Licences/WebKitLGPL,fff"
+cp "$S/WebCore/LICENSE-APPLE" "$A/Licences/WebKitBSD,fff"
+cp licences/ICU "$A/Licences/ICU,fff"
+cp "$D/licences/LGPL-2.1.txt" "$A/Licences/GTK-LGPL,fff"
+[ -f "$MESA_DEVKIT/LICENCES.txt" ] && cp "$MESA_DEVKIT/LICENCES.txt" "$A/Licences/Mesa,fff"
+cat > "$A/Licences/ReadMe,fff" <<EOT
+MiniBrowser $VERSION for RISC OS: what's in it, and its licences
+================================================================
+
+WebKitGTK $WEBKIT_VERSION (WebKit, WebCore, JavaScriptCore, MiniBrowser):
+  LGPL 2.1 (WebKitLGPL) and BSD (WebKitBSD), as each file says.
+GTK 3, GLib, pango, cairo, pixman, gdk-pixbuf, ATK, HarfBuzz, fontconfig,
+  FreeType, libepoxy (riscos-gtk): LGPL 2.1 (GTK-LGPL) or MIT/FreeType
+  licences.
+ICU $ICU_VERSION: the Unicode licence (ICU).
+libsoup 3 (LGPL 2.1), libxml2 (MIT), SQLite (public domain), libwebp
+  (BSD), libgcrypt and libgpg-error (LGPL 2.1), libtasn1 (LGPL 2.1),
+  nghttp2 (MIT), libpsl (MIT), riscos-mesa (MIT; Mesa).
+UnixLib (riscos-unixlib-web): the UnixLib licences.
+
+The LGPL libraries are linked statically. The source and the build
+scripts to relink are available from the author on request.
+EOT
+
+rm -f "$OUT/MiniBrowser-$VERSION.zip"
+python3 "$RCD_DIR/package/rozip.py" "$OUT/MiniBrowser-$VERSION.zip" -C "$OUT" "!MiniBrowser"
+ls -l "$OUT/MiniBrowser-$VERSION.zip"
+echo "WimpSlot ${slot}K for each of the three tasks"

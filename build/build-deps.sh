@@ -13,7 +13,8 @@ D=$WORK/deps
 mkdir -p "$D"
 export PKG_CONFIG=$HERE/tools/arm-riscos-gnueabihf-pkg-config
 
-CPPFLAGS_RO="-isystem $UL_INC -I$P/include"
+# -fmacro-prefix-map: no build paths in the programs (assert's __FILE__)
+CPPFLAGS_RO="-isystem $UL_INC -I$P/include -fmacro-prefix-map=$D=deps"
 LDFLAGS_RO="-static -L$UL_LIB -L$P/lib"
 HOSTARGS="--host=arm-riscos-gnueabihf --build=x86_64-pc-linux-gnu --prefix=$PREFIX --enable-static --disable-shared"
 
@@ -176,8 +177,12 @@ b_nghttp2 () {
 b_libpsl () {
   d=$(unpack libpsl)
   ps=$(unpack publicsuffix)
-  meson_build "$d" -Druntime=libicu -Dbuiltin=true \
-    -Dpsl_file="$ps/public_suffix_list.dat" -Ddocs=false
+  # The list's name is built into the library: just its leaf name.
+  cp "$ps/public_suffix_list.dat" "$d/list/public_suffix_list.dat"
+  sed -i 's/bytes(psl_input_file, \*\*codecs)/bytes(os.path.basename(psl_input_file), **codecs)/' \
+    "$d/src/psl-make-dafsa"
+  grep -q 'basename(psl_input_file)' "$d/src/psl-make-dafsa"
+  meson_build "$d" -Druntime=libicu -Dbuiltin=true -Ddocs=false
 }
 
 b_mesa () {

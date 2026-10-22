@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Page 2</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<header><h1>Page 2</h1><p class="sub">A link followed inside the application.</p></header>
+<main><section>
+<p>Now try the Back button. This page counts how long it has been open:
+<strong id="t">0</strong> s (a JavaScript timer).</p>
+<p><a href="index.html">Back to the test page</a></p>
+</section></main>
+<script>
+var s = 0;
+setInterval(function () { document.getElementById('t').textContent = ++s; }, 1000);
+</script>
+</body>
+</html>
