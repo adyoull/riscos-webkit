@@ -148,17 +148,20 @@ b_libtasn1 () {
   autotools "$d" --disable-doc --disable-valgrind-tests
 }
 
-b_harfbuzz_icu () {
-  # Only HarfBuzz's ICU part (libharfbuzz-icu): the SDK has HarfBuzz
-  # 8.3.0 itself, built without ICU; WebKitGTK asks for both.
+b_harfbuzz () {
+  # HarfBuzz 8.3.0, the SDK's version, again with FreeType and ICU: the
+  # SDK's is built without either, and WebKit's font code needs hb-ft
+  # (hb_ft_face_create_cached...) and libharfbuzz-icu.  Ours replaces the
+  # SDK's libharfbuzz.a in the merged sysroot only (a superset: the SDK's
+  # has no GLib or other optional parts either); the SDK itself is untouched.
   d=$(unpack harfbuzz)
-  meson_build "$d" -Dicu=enabled -Dglib=disabled -Dgobject=disabled \
-    -Dcairo=disabled -Dfreetype=disabled -Dtests=disabled -Ddocs=disabled \
+  meson_build "$d" -Dicu=enabled -Dfreetype=enabled -Dglib=disabled \
+    -Dgobject=disabled -Dcairo=disabled -Dtests=disabled -Ddocs=disabled \
     -Dintrospection=disabled -Dutilities=disabled -Dbenchmark=disabled
-  # Keep the SDK's HarfBuzz: install only the ICU library, header and .pc.
-  rm -f "$P/lib/libharfbuzz-icu.a" "$P/lib/pkgconfig/harfbuzz-icu.pc"
-  cp "$d/_build/src/libharfbuzz-icu.a" "$P/lib/"
-  cp "$d/src/hb-icu.h" "$P/include/harfbuzz/"
+  # meson_build installed everything; keep the SDK's other headers and
+  # .pc files as they were, and replace only the libraries and our .pc's.
+  sed "s|^prefix=.*|prefix=$PREFIX|" "$d/_build/meson-private/harfbuzz.pc" \
+    > "$P/lib/pkgconfig/harfbuzz.pc"
   sed "s|^prefix=.*|prefix=$PREFIX|" "$d/_build/meson-private/harfbuzz-icu.pc" \
     > "$P/lib/pkgconfig/harfbuzz-icu.pc"
 }
@@ -207,7 +210,7 @@ b_libsoup () {
     -Dpkcs11_tests=disabled
 }
 
-ALL="libxml2 sqlite3 libwebp libgpg_error libgcrypt libtasn1 harfbuzz_icu nghttp2 libpsl libsoup mesa libepoxy"
+ALL="libxml2 sqlite3 libwebp libgpg_error libgcrypt libtasn1 harfbuzz nghttp2 libpsl libsoup mesa libepoxy"
 for n in ${*:-$ALL}; do
   echo "== $n"
   "b_$n"

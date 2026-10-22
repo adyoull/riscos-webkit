@@ -122,6 +122,20 @@ diff -ruN orig/webkitgtk-2.44.0/Source/JavaScriptCore/runtime/MachineContext.h w
  
 Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/wasm/__pycache__/generateWasm.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/wasm/__pycache__/generateWasm.cpython-313.pyc differ
 Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/yarr/__pycache__/hasher.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/yarr/__pycache__/hasher.cpython-313.pyc differ
+diff -ruN orig/webkitgtk-2.44.0/Source/ThirdParty/xdgmime/src/xdgmime.h webkitgtk-2.44.0/Source/ThirdParty/xdgmime/src/xdgmime.h
+--- orig/webkitgtk-2.44.0/Source/ThirdParty/xdgmime/src/xdgmime.h	2024-03-16 06:45:49.588672900 +0000
++++ webkitgtk-2.44.0/Source/ThirdParty/xdgmime/src/xdgmime.h	2026-10-22 17:40:43.892248327 +0100
+@@ -77,6 +77,10 @@
+ #define _xdg_mime_mime_type_equal             XDG_RESERVED_ENTRY(mime_type_equal)
+ #define _xdg_mime_mime_type_subclass          XDG_RESERVED_ENTRY(mime_type_subclass)
+ #define _xdg_mime_unalias_mime_type           XDG_RESERVED_ENTRY(unalias_mime_type)  
++/* riscos: two more internal globals, prefixed so a static link with
++   GLib's GIO (which has its own copy of xdgmime) doesn't clash.  */
++#define _caches                               XDG_RESERVED_ENTRY(caches)
++#define _xdg_binary_or_text_fallback          XDG_RESERVED_ENTRY(binary_or_text_fallback)
+ #endif
+ 
+ extern const char xdg_mime_type_unknown[];
 diff -ruN orig/webkitgtk-2.44.0/Source/WTF/wtf/PlatformHave.h webkitgtk-2.44.0/Source/WTF/wtf/PlatformHave.h
 --- orig/webkitgtk-2.44.0/Source/WTF/wtf/PlatformHave.h	2024-03-16 06:45:49.644672600 +0000
 +++ webkitgtk-2.44.0/Source/WTF/wtf/PlatformHave.h	2026-10-21 18:53:05.464881768 +0100
