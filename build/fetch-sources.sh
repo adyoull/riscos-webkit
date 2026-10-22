@@ -11,3 +11,7 @@ get () {
 }
 get "$WEBKIT_TARBALL" "$WEBKIT_URL" "$WEBKIT_SHA256"
 get "$ICU_TARBALL" "$ICU_URL" "$ICU_SHA256"
+echo "$DEPS" | while read pool f sum; do
+  [ -n "$f" ] || continue
+  get "$f" "https://archive.ubuntu.com/ubuntu/pool/main/$pool/$f" "$sum"
+done

@@ -16,15 +16,20 @@ AR=arm-riscos-gnueabihf-ar RANLIB=arm-riscos-gnueabihf-ranlib \
 CFLAGS="$RO_CFLAGS" CXXFLAGS="$RO_CFLAGS" CPPFLAGS="-isystem $UL_INC" \
 LDFLAGS="-static -L$UL_LIB" \
 ../icu/source/configure --host=arm-riscos-gnueabihf --build=x86_64-pc-linux-gnu \
-  --prefix="$SYSROOT" --with-cross-build="$S/host" \
+  --prefix="$PREFIX" --with-cross-build="$S/host" \
   --enable-static --disable-shared --disable-dyload --disable-tools \
   --disable-tests --disable-samples --disable-extras --disable-layoutex \
   --with-data-packaging=static >/dev/null
 make -j$J >/dev/null
 # 'make install' stops at the end on a LICENSE file missing from the
 # orig tarball, after the libraries, headers and .pc files are in place.
-make install >/dev/null 2>&1 || true
-for l in icudata icui18n icuuc; do [ -f "$SYSROOT/lib/lib$l.a" ] || { echo "ICU: no lib$l.a" >&2; exit 1; }; done
-# Static programs have no dynamic loader: an empty libdl.a satisfies -ldl.
-arm-riscos-gnueabihf-ar rcs "$SYSROOT/lib/libdl.a"
-echo "ICU $ICU_VERSION installed in $SYSROOT"
+make install DESTDIR="$SYSROOT" >/dev/null 2>&1 || true
+for l in icudata icui18n icuuc; do [ -f "$P/lib/lib$l.a" ] || { echo "ICU: no lib$l.a" >&2; exit 1; }; done
+# Static programs have no dynamic loader: an empty libdl.a satisfies -ldl
+# (the GTK SDK has one too).
+[ -f "$P/lib/libdl.a" ] || arm-riscos-gnueabihf-ar rcs "$P/lib/libdl.a"
+# ICU is C++: a C program linking it statically needs the C++ runtime
+# too, which ICU's .pc files don't say.
+sed -i '/^Libs.private:/ s/$/ -lstdc++/' "$P/lib/pkgconfig/icu-uc.pc"
+grep -q '^Libs.private:' "$P/lib/pkgconfig/icu-uc.pc" || echo 'Libs.private: -lstdc++' >> "$P/lib/pkgconfig/icu-uc.pc"
+echo "ICU $ICU_VERSION installed in $P"

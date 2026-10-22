@@ -1,0 +1,5 @@
+#!/bin/sh
+# pkg-config for RISC OS: everything is linked statically, so --libs must
+# include each library's own dependencies (--static).  build/env.sh sets
+# PKG_CONFIG_LIBDIR and PKG_CONFIG_SYSROOT_DIR to the merged sysroot's.
+exec pkg-config --static "$@"

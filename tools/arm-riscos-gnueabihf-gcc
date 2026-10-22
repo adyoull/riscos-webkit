@@ -1,0 +1,5 @@
+#!/bin/sh
+# GCCSDK's driver rejects -pthread (threads come with UnixLib anyway):
+# drop it, then run the toolchain's gcc.  TC is set by build/env.sh.
+for a; do shift; [ "$a" = -pthread ] || set -- "$@" "$a"; done
+exec "$TC/bin/arm-riscos-gnueabihf-gcc" "$@"

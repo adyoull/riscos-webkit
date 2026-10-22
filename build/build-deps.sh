@@ -1,0 +1,193 @@
+#!/bin/sh -e
+# The libraries WebKitGTK needs that the riscos-gtk SDK doesn't have,
+# built static for RISC OS into the merged sysroot ($SYSROOT, prefix
+# /riscos-gtk).  Each is compiled with riscos-unixlib-web's headers.
+#
+#   build/build-deps.sh [name ...]   (default: all, in order)
+#
+# Needs build/build-icu.sh first (HarfBuzz's ICU part, libpsl use ICU).
+cd "$(dirname "$0")/.."
+. build/env.sh
+J=${JOBS:-$(nproc)}
+D=$WORK/deps
+mkdir -p "$D"
+export PKG_CONFIG=$HERE/tools/arm-riscos-gnueabihf-pkg-config
+
+CPPFLAGS_RO="-isystem $UL_INC -I$P/include"
+LDFLAGS_RO="-static -L$UL_LIB -L$P/lib"
+HOSTARGS="--host=arm-riscos-gnueabihf --build=x86_64-pc-linux-gnu --prefix=$PREFIX --enable-static --disable-shared"
+
+tarball () { echo "$DEPS" | awk -v n="$1" '$2 ~ "^"n"_" {print $2}'; }
+
+# Unpack $1 (the tarball's name stem, as in sources.conf) into $D; print
+# the directory.
+unpack () {
+  f=$(tarball "$1")
+  [ -n "$f" ] || { echo "no tarball for $1" >&2; exit 1; }
+  top=$(tar tf "$DL/$f" | head -1 | cut -d/ -f1)
+  rm -rf "$D/$top"
+  tar xf "$DL/$f" -C "$D"
+  if [ -f "patches/$1-riscos.diff" ]; then
+    patch -d "$D/$top" -p1 < "patches/$1-riscos.diff" >&2
+  fi
+  echo "$D/$top"
+}
+
+autotools () {   # dir, configure args...
+  dir=$1; shift
+  (cd "$dir" &&
+   CC=arm-riscos-gnueabihf-gcc CXX=arm-riscos-gnueabihf-g++ \
+   AR=arm-riscos-gnueabihf-ar RANLIB=arm-riscos-gnueabihf-ranlib \
+   CFLAGS="$RO_CFLAGS" CXXFLAGS="$RO_CFLAGS" CPPFLAGS="$CPPFLAGS_RO" \
+   LDFLAGS="$LDFLAGS_RO" \
+   ./configure $HOSTARGS "$@" > configure.out 2>&1 || { tail -30 configure.out; exit 1; }
+   make -j$J > make.out 2>&1 || { grep -E "error|Error" make.out | head -30; exit 1; }
+   make install DESTDIR="$SYSROOT" > install.out 2>&1 || { tail -20 install.out; exit 1; })
+}
+
+cross_file () {
+  q () { printf "'%s'" "$1"; }
+  args=$(for f in $RO_CFLAGS $CPPFLAGS_RO; do printf "'%s', " "$f"; done)
+  largs=$(for f in $LDFLAGS_RO; do printf "'%s', " "$f"; done)
+  cat > "$WORK/meson-cross.txt" <<EOT
+[binaries]
+c = $(q "$HERE/tools/arm-riscos-gnueabihf-gcc")
+cpp = $(q "$HERE/tools/arm-riscos-gnueabihf-g++")
+ar = $(q "$TC/bin/arm-riscos-gnueabihf-ar")
+strip = $(q "$TC/bin/arm-riscos-gnueabihf-strip")
+pkg-config = $(q "$HERE/tools/arm-riscos-gnueabihf-pkg-config")
+
+[properties]
+pkg_config_libdir = $(q "$PKG_CONFIG_LIBDIR")
+sys_root = $(q "$SYSROOT")
+needs_exe_wrapper = true
+
+[built-in options]
+c_args = [${args%, }]
+cpp_args = [${args%, }]
+c_link_args = [${largs%, }]
+cpp_link_args = [${largs%, }]
+default_library = 'static'
+prefer_static = true
+
+[host_machine]
+system = 'riscos'
+cpu_family = 'arm'
+cpu = 'cortex-a8'
+endian = 'little'
+EOT
+}
+
+meson_build () {   # dir, meson options...
+  dir=$1; shift
+  [ -f "$WORK/meson-cross.txt" ] || cross_file
+  (cd "$dir" &&
+   meson setup _build --cross-file "$WORK/meson-cross.txt" --prefix=$PREFIX \
+     --buildtype=release "$@" > meson.out 2>&1 || { tail -40 meson.out; exit 1; }
+   ninja -C _build -j$J > ninja.out 2>&1 || { grep -E "error|FAILED" ninja.out | head -30; exit 1; }
+   DESTDIR="$SYSROOT" ninja -C _build install > install.out 2>&1 || { tail -20 install.out; exit 1; })
+}
+
+cmake_build () {   # dir, cmake options...
+  dir=$1; shift
+  (cd "$dir" &&
+   cmake -G Ninja -S . -B _build \
+     -DCMAKE_TOOLCHAIN_FILE="$RCD_DIR/cmake/riscos.cmake" -DRISCOS_TOOLCHAIN="$TC" \
+     -DRISCOS_DEVKIT="$P" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$PREFIX \
+     -DCMAKE_C_FLAGS="$CPPFLAGS_RO" -DCMAKE_CXX_FLAGS="$CPPFLAGS_RO" \
+     -DCMAKE_EXE_LINKER_FLAGS="$LDFLAGS_RO" "$@" > cmake.out 2>&1 || { tail -40 cmake.out; exit 1; }
+   ninja -C _build -j$J > ninja.out 2>&1 || { grep -E "error|FAILED" ninja.out | head -30; exit 1; }
+   DESTDIR="$SYSROOT" ninja -C _build install > install.out 2>&1 || { tail -20 install.out; exit 1; })
+}
+
+b_libxml2 () {
+  d=$(unpack libxml2)
+  autotools "$d" --without-python --without-lzma --without-iconv --with-zlib \
+    --without-http --without-ftp --without-debug
+}
+
+b_sqlite3 () {
+  d=$(unpack sqlite3)
+  # The full source tree: its amalgamation is made with the host's tclsh.
+  autotools "$d" --disable-tcl --disable-readline --disable-editline \
+    --enable-threadsafe --disable-load-extension TCLSH_CMD=tclsh
+}
+
+b_libwebp () {
+  d=$(unpack libwebp)
+  autotools "$d" --enable-libwebpdemux --enable-libwebpmux \
+    --disable-gl --disable-sdl --disable-png --disable-jpeg --disable-tiff \
+    --disable-gif --disable-wic --disable-neon-rtcd
+}
+
+b_libgpg_error () {
+  d=$(unpack libgpg-error)
+  # configure names RISC OS's lock header after the host's last part.
+  "$HERE/tools/gen-gpgrt-lock-obj.sh" "$UL_INC" > "$d/src/syscfg/lock-obj-pub.gnueabihf.h"
+  autotools "$d" --disable-nls --disable-doc --disable-tests --disable-languages
+}
+
+b_libgcrypt () {
+  d=$(unpack libgcrypt20)
+  # gpg-error-config for the sysroot's libgpg-error (libgcrypt's configure
+  # would otherwise look in /riscos-gtk on the build machine).
+  cat > "$WORK/gpg-error-config" <<EOW
+#!/bin/sh
+case "\$1" in --version) set -- --modversion;; esac
+exec "$P/bin/gpgrt-config" --libdir="$P/lib" gpg-error "\$@"
+EOW
+  chmod +x "$WORK/gpg-error-config"
+  autotools "$d" --disable-doc \
+    --disable-asm --disable-jent-support --disable-padlock-support \
+    --disable-drng-support --disable-neon-support --disable-arm-crypto-support \
+    GPGRT_CONFIG=no GPG_ERROR_CONFIG="$WORK/gpg-error-config"
+}
+
+b_libtasn1 () {
+  d=$(unpack libtasn1-6)
+  autotools "$d" --disable-doc --disable-valgrind-tests
+}
+
+b_harfbuzz_icu () {
+  # Only HarfBuzz's ICU part (libharfbuzz-icu): the SDK has HarfBuzz
+  # 8.3.0 itself, built without ICU; WebKitGTK asks for both.
+  d=$(unpack harfbuzz)
+  meson_build "$d" -Dicu=enabled -Dglib=disabled -Dgobject=disabled \
+    -Dcairo=disabled -Dfreetype=disabled -Dtests=disabled -Ddocs=disabled \
+    -Dintrospection=disabled -Dutilities=disabled -Dbenchmark=disabled
+  # Keep the SDK's HarfBuzz: install only the ICU library, header and .pc.
+  rm -f "$P/lib/libharfbuzz-icu.a" "$P/lib/pkgconfig/harfbuzz-icu.pc"
+  cp "$d/_build/src/libharfbuzz-icu.a" "$P/lib/"
+  cp "$d/src/hb-icu.h" "$P/include/harfbuzz/"
+  sed "s|^prefix=.*|prefix=$PREFIX|" "$d/_build/meson-private/harfbuzz-icu.pc" \
+    > "$P/lib/pkgconfig/harfbuzz-icu.pc"
+}
+
+b_nghttp2 () {
+  d=$(unpack nghttp2)
+  # The orig tarball is a git snapshot: CMake, not configure.
+  cmake_build "$d" -DENABLE_LIB_ONLY=ON -DENABLE_SHARED_LIB=OFF \
+    -DENABLE_STATIC_LIB=ON -DBUILD_TESTING=OFF -DENABLE_DOC=OFF
+}
+
+b_libpsl () {
+  d=$(unpack libpsl)
+  ps=$(unpack publicsuffix)
+  meson_build "$d" -Druntime=libicu -Dbuiltin=true \
+    -Dpsl_file="$ps/public_suffix_list.dat" -Ddocs=false
+}
+
+b_libsoup () {
+  d=$(unpack libsoup3)
+  meson_build "$d" -Dtests=false -Ddocs=disabled -Dintrospection=disabled \
+    -Dvapi=disabled -Dgssapi=disabled -Dntlm=disabled -Dbrotli=disabled \
+    -Dtls_check=false -Dsysprof=disabled -Dautobahn=disabled \
+    -Dpkcs11_tests=disabled
+}
+
+ALL="libxml2 sqlite3 libwebp libgpg_error libgcrypt libtasn1 harfbuzz_icu nghttp2 libpsl libsoup"
+for n in ${*:-$ALL}; do
+  echo "== $n"
+  "b_$n"
+done
+echo "deps installed in $P"

@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 . build/env.sh
 S=$WORK/webkit
 B=$WORK/jsc-build
-[ -f "$SYSROOT/lib/libicuuc.a" ] || { echo "run build/build-icu.sh first" >&2; exit 1; }
+[ -f "$P/lib/libicuuc.a" ] || { echo "run build/build-icu.sh first" >&2; exit 1; }
 if [ ! -d "$S/webkitgtk-$WEBKIT_VERSION" ]; then
   mkdir -p "$S"
   tar xJf "$DL/$WEBKIT_TARBALL" -C "$S"
@@ -18,15 +18,15 @@ SRC=$S/webkitgtk-$WEBKIT_VERSION
 MAP="-fmacro-prefix-map=$SRC=webkit-$WEBKIT_VERSION -fmacro-prefix-map=$B=build -ffile-prefix-map=$SRC=webkit-$WEBKIT_VERSION -ffile-prefix-map=$B=build"
 mkdir -p "$B"
 cmake -G Ninja -S "$SRC" -B "$B" \
-  -DCMAKE_TOOLCHAIN_FILE="$RCD_DIR/cmake/riscos.cmake" -DRISCOS_TOOLCHAIN="$TC" -DRISCOS_DEVKIT="$SYSROOT" \
+  -DCMAKE_TOOLCHAIN_FILE="$RCD_DIR/cmake/riscos.cmake" -DRISCOS_TOOLCHAIN="$TC" -DRISCOS_DEVKIT="$P" \
   -DCMAKE_BUILD_TYPE=Release -DPORT=JSCOnly -DENABLE_STATIC_JSC=ON \
   -DENABLE_JIT=OFF -DENABLE_C_LOOP=ON -DENABLE_DFG_JIT=OFF -DENABLE_FTL_JIT=OFF \
   -DENABLE_WEBASSEMBLY=OFF -DENABLE_SAMPLING_PROFILER=OFF -DUSE_SYSTEM_MALLOC=ON \
   -DENABLE_API_TESTS=OFF -DDEVELOPER_MODE=OFF -DENABLE_REMOTE_INSPECTOR=OFF \
   -DENABLE_RESOURCE_USAGE=OFF -DENABLE_DISASSEMBLER=OFF \
   -DCMAKE_C_FLAGS="-isystem $UL_INC $MAP" -DCMAKE_CXX_FLAGS="-isystem $UL_INC $MAP" \
-  -DCMAKE_EXE_LINKER_FLAGS="-L$UL_LIB -L$SYSROOT/lib" \
-  -DCMAKE_CXX_STANDARD_LIBRARIES="$SYSROOT/lib/libicudata.a" >/dev/null
+  -DCMAKE_EXE_LINKER_FLAGS="-L$UL_LIB -L$P/lib" \
+  -DCMAKE_CXX_STANDARD_LIBRARIES="$P/lib/libicudata.a" >/dev/null
 ninja -C "$B" jsc
 # Linked with riscos-unixlib-web's library, not the toolchain's.
 arm-riscos-gnueabihf-nm "$B/bin/jsc" | grep -q " T __unixlib_commit_range" || \
