@@ -968,12 +968,14 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/glib/ProcessExecutablePathG
      if (execDirectory) {
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2024-03-16 06:45:50.948670600 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2026-10-22 20:14:15.349560231 +0100
-@@ -36,6 +36,12 @@
++++ webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2026-10-22 20:16:28.781703584 +0100
+@@ -36,6 +36,14 @@
  #include "unix/BreakpadExceptionHandler.h"
  #endif
  
 +#if OS(RISCOS)
++#include "NetworkProcessMain.h"
++#include "WebProcessMain.h"
 +#include <gtk/gtk.h>
 +#include <stdio.h>
 +#include <unixlib/local.h>
@@ -982,7 +984,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
  namespace WebKit {
  
  AuxiliaryProcessMainCommon::AuxiliaryProcessMainCommon()
-@@ -52,7 +58,15 @@
+@@ -52,7 +60,15 @@
          return false;
  
      m_parameters.processIdentifier = ObjectIdentifier<WebCore::ProcessIdentifierType>(atoll(argv[1]));
@@ -998,7 +1000,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
  #if ENABLE(DEVELOPER_MODE)
      if (argc > 3 && argv[3] && !strcmp(argv[3], "--configure-jsc-for-testing"))
          JSC::Config::configureForTesting();
-@@ -60,6 +74,35 @@
+@@ -60,6 +76,55 @@
      return true;
  }
  
@@ -1028,6 +1030,26 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +    g_setenv("RISCOS_GTK_ICONBAR", "0", TRUE);
 +    g_set_application_name(taskName);
 +    gtk_init(nullptr, nullptr);
++}
++#endif
++
++#if OS(RISCOS)
++// riscos: one program is all of WebKit's processes (each a Wimp task
++// loading its own copy, but one file on disc): the browser's main() calls
++// this first. "--webkit-process web|network ID SOCKET" runs as that
++// process (the WebKitWebProcess and WebKitNetworkProcess Obey files give
++// it); otherwise -1, and the browser carries on.
++extern "C" WK_EXPORT int riscos_webkit_process_main(int argc, char** argv)
++{
++    if (argc < 3 || strcmp(argv[1], "--webkit-process"))
++        return -1;
++    const char* kind = argv[2];
++    argv[2] = argv[0];
++    if (!strcmp(kind, "web"))
++        return WebProcessMain(argc - 2, argv + 2);
++    if (!strcmp(kind, "network"))
++        return NetworkProcessMain(argc - 2, argv + 2);
++    return EXIT_FAILURE;
 +}
 +#endif
 +
@@ -1166,10 +1188,27 @@ diff -ruN orig/webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake webkitgtk-2.44
      SET_AND_EXPOSE_TO_BUILD(USE_CAPSTONE TRUE)
  endif ()
  
+diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.h webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.h
+--- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.h	2024-03-16 06:45:51.328670000 +0000
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.h	2026-10-22 20:17:24.417016041 +0100
+@@ -42,7 +42,13 @@
+ #define BROWSER_IS_WINDOW(obj)         (G_TYPE_CHECK_INSTANCE_TYPE((obj), BROWSER_TYPE_WINDOW))
+ #define BROWSER_IS_WINDOW_CLASS(klass) (G_TYPE_CHECK_CLASS_TYPE((klass),  BROWSER_TYPE_WINDOW))
+ #define BROWSER_WINDOW_GET_CLASS(obj)  (G_TYPE_INSTANCE_GET_CLASS((obj),  BROWSER_TYPE_WINDOW, BrowserWindowClass))
++#ifdef __riscos__
++/* riscos: the test page in the application (no HTTPS yet); '<' and '>'
++   of <MiniBrowser$Dir> escaped, as in any file: URL */
++#define BROWSER_DEFAULT_URL            "file:///%3CMiniBrowser$Dir%3E/Test/index.html"
++#else
+ #define BROWSER_DEFAULT_URL            "http://www.webkitgtk.org/"
++#endif
+ #define BROWSER_ABOUT_SCHEME           "minibrowser-about"
+ 
+ typedef struct _BrowserWindow        BrowserWindow;
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2024-03-16 06:45:51.328670000 +0000
-+++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2026-10-22 20:14:15.346268185 +0100
-@@ -972,8 +972,17 @@
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2026-10-22 20:16:28.782418067 +0100
+@@ -972,8 +972,23 @@
      gtk_widget_show(GTK_WIDGET(mainWindow));
  }
  
@@ -1177,17 +1216,23 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
 +/* riscos: settings, fonts, the Log and file names as riscos-gtk programs
 +   have them (<MiniBrowser$Dir> is set by !Run) */
 +#include <riscos-gtk/app.h>
++/* WebKit (AuxiliaryProcessMain.cpp): this program is WebKit's web and
++   network processes too */
++int riscos_webkit_process_main(int argc, char **argv);
 +#endif
 +
  int main(int argc, char *argv[])
  {
 +#ifdef __riscos__
++    int helper = riscos_webkit_process_main(argc, argv);
++    if (helper != -1)
++        return helper;
 +    riscos_gtk_app_init("MiniBrowser", &argc, &argv);
 +#endif
  #if ENABLE_DEVELOPER_MODE
      g_setenv("WEBKIT_INJECTED_BUNDLE_PATH", WEBKIT_INJECTED_BUNDLE_PATH, FALSE);
  #endif
-@@ -997,6 +1006,11 @@
+@@ -997,6 +1012,11 @@
      webkit_settings_set_enable_developer_extras(webkitSettings, TRUE);
      webkit_settings_set_enable_webgl(webkitSettings, TRUE);
      webkit_settings_set_enable_media_stream(webkitSettings, TRUE);
