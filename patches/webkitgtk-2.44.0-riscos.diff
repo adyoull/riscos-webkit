@@ -295,6 +295,52 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WTF/wtf/posix/ThreadingPOSIX.cpp webkitgt
  #else
      ASSERT_WITH_MESSAGE(m_suspendCount, "We can get registers only if the thread is suspended.");
      ASSERT(m_platformRegisters);
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/WebGPU/GPUDevice.cpp webkitgtk-2.44.0/Source/WebCore/Modules/WebGPU/GPUDevice.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/Modules/WebGPU/GPUDevice.cpp	2024-03-16 06:45:49.700672600 +0000
++++ webkitgtk-2.44.0/Source/WebCore/Modules/WebGPU/GPUDevice.cpp	2026-10-22 12:29:18.221943987 +0100
+@@ -270,6 +270,7 @@
+     return GPUSampler::create(m_backing->createSampler(convertToBacking(samplerDescriptor)));
+ }
+ 
++#if ENABLE(VIDEO)
+ GPUExternalTexture* GPUDevice::externalTextureForDescriptor(const GPUExternalTextureDescriptor& descriptor)
+ {
+     m_videoElementToExternalTextureMap.removeNullReferences();
+@@ -319,8 +320,11 @@
+     WeakHashMap<HTMLVideoElement, WeakPtr<GPUExternalTexture>, WeakPtrImplWithEventTargetData> &m_weakMap;
+ };
+ 
++#endif // ENABLE(VIDEO)
++
+ Ref<GPUExternalTexture> GPUDevice::importExternalTexture(const GPUExternalTextureDescriptor& externalTextureDescriptor)
+ {
++#if ENABLE(VIDEO)
+     if (auto* externalTexture = externalTextureForDescriptor(externalTextureDescriptor)) {
+         externalTexture->undestroy();
+ #if ENABLE(WEB_CODECS)
+@@ -331,6 +335,7 @@
+         m_videoElementToExternalTextureMap.remove(*videoElement.get());
+         return *externalTexture;
+     }
++#endif
+     auto externalTexture = GPUExternalTexture::create(m_backing->importExternalTexture(externalTextureDescriptor.convertToBacking()));
+ #if ENABLE(VIDEO)
+ #if ENABLE(WEB_CODECS)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/WebGPU/GPUDevice.h webkitgtk-2.44.0/Source/WebCore/Modules/WebGPU/GPUDevice.h
+--- orig/webkitgtk-2.44.0/Source/WebCore/Modules/WebGPU/GPUDevice.h	2024-03-16 06:45:49.700672600 +0000
++++ webkitgtk-2.44.0/Source/WebCore/Modules/WebGPU/GPUDevice.h	2026-10-22 12:29:18.217979137 +0100
+@@ -157,9 +157,11 @@
+     Ref<GPUQueue> m_queue;
+     Ref<GPUPipelineLayout> m_autoPipelineLayout;
+     HashSet<GPUBuffer*> m_buffersToUnmap;
++#if ENABLE(VIDEO)
+     GPUExternalTexture* externalTextureForDescriptor(const GPUExternalTextureDescriptor&);
+ 
+     WeakHashMap<HTMLVideoElement, WeakPtr<GPUExternalTexture>, WeakPtrImplWithEventTargetData> m_videoElementToExternalTextureMap;
++#endif
+     bool m_waitingForDeviceLostPromise { false };
+ };
+ 
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/dom/FullscreenManager.h webkitgtk-2.44.0/Source/WebCore/dom/FullscreenManager.h
 --- orig/webkitgtk-2.44.0/Source/WebCore/dom/FullscreenManager.h	2024-03-16 06:45:50.144672000 +0000
 +++ webkitgtk-2.44.0/Source/WebCore/dom/FullscreenManager.h	2026-10-22 11:50:12.484823923 +0100
