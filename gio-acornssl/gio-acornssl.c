@@ -1,0 +1,799 @@
+/*
+ * gio-acornssl.c - GIO's TLS (GTlsBackend) on RISC OS's AcornSSL module.
+ *
+ * libsoup (and anything else using GIO) makes TLS connections with
+ * g_tls_client_connection_new(): GIO asks its TLS backend for a
+ * GTlsClientConnection type. On Linux that's glib-networking (GnuTLS or
+ * OpenSSL); here it's this file, which hands the connection's socket to
+ * AcornSSL (acornssl.h).
+ *
+ * What it provides:
+ *   - GioAcornsslBackend: the GTlsBackend; client connections only.
+ *   - GioAcornsslConnection: a GTlsClientConnection (a GIOStream) over a
+ *     connected GSocketConnection. The handshake is AcornSSL's; reads and
+ *     writes go through AcornSSL_Recv / _Send on the socket.
+ *   - GioAcornsslInputStream / GioAcornsslOutputStream: the connection's
+ *     streams, pollable (non-blocking reads and writes, and GSources that
+ *     say when to try again), as libsoup needs.
+ *
+ * What AcornSSL does itself, so GIO's settings for it are kept but have
+ * no effect: checking the server's certificate (against AcornSSL's own
+ * list of authorities; it asks the user, in its own window, about a
+ * certificate it can't verify), choosing the TLS version and ciphers.
+ * It doesn't give the certificate out, so a connection's peer-certificate
+ * is NULL and peer-certificate-errors is 0 once the handshake succeeds.
+ * No ALPN (HTTP/1.1 only), no client certificates, no server side, no
+ * DTLS.
+ *
+ * Copyright (c) 2026 Andrew Youll. LGPL-2.1-or-later, as WebKitGTK.
+ */
+#include "gio-acornssl.h"
+
+#include "acornssl.h"
+#include <gio/gio.h>
+#include <string.h>
+
+/* How long a handshake may take, including the user answering AcornSSL's
+   question about a certificate. */
+#define HANDSHAKE_TIMEOUT_SECONDS 180
+/* How often an asynchronous handshake is taken a step further. */
+#define HANDSHAKE_STEP_MS 10
+
+/* ===================================================================== */
+/* The connection                                                         */
+/* ===================================================================== */
+
+#define GIO_ACORNSSL_TYPE_CONNECTION (gio_acornssl_connection_get_type())
+G_DECLARE_FINAL_TYPE(GioAcornsslConnection, gio_acornssl_connection, GIO_ACORNSSL, CONNECTION, GTlsConnection)
+
+struct _GioAcornsslConnection {
+    GTlsConnection parent;
+
+    GIOStream* baseIOStream;      /* the plain connection (a GSocketConnection) */
+    GInputStream* input;          /* ours: reads through AcornSSL */
+    GOutputStream* output;        /* ours: writes through AcornSSL */
+    int session;                  /* AcornSSL's handle; 0 before the handshake starts */
+    gboolean handshakeDone;
+    char message[ACORNSSL_MESSAGE_SIZE]; /* AcornSSL's last error */
+
+    /* GIO's settings, kept and reported (see the top of the file) */
+    GSocketConnectable* serverIdentity;
+    GTlsCertificateFlags validationFlags;
+    gboolean requireCloseNotify;
+    int rehandshakeMode;          /* a GTlsRehandshakeMode (deprecated in GIO) */
+    gboolean useSystemCertdb;
+    gboolean useSSL3;
+    GTlsDatabase* database;
+    GTlsInteraction* interaction;
+    GTlsCertificate* certificate;
+    char** advertisedProtocols;
+};
+
+static void gio_acornssl_connection_client_iface_init(GTlsClientConnectionInterface*);
+static void gio_acornssl_connection_initable_iface_init(GInitableIface*);
+
+G_DEFINE_TYPE_WITH_CODE(GioAcornsslConnection, gio_acornssl_connection, G_TYPE_TLS_CONNECTION,
+    G_IMPLEMENT_INTERFACE(G_TYPE_TLS_CLIENT_CONNECTION, gio_acornssl_connection_client_iface_init)
+    G_IMPLEMENT_INTERFACE(G_TYPE_INITABLE, gio_acornssl_connection_initable_iface_init))
+
+/* The plain socket under the connection, or NULL. */
+static GSocket* connection_socket(GioAcornsslConnection* self)
+{
+    if (!G_IS_SOCKET_CONNECTION(self->baseIOStream))
+        return NULL;
+    return g_socket_connection_get_socket(G_SOCKET_CONNECTION(self->baseIOStream));
+}
+
+/* The name to check the server's certificate against (and send as SNI):
+   the host of server-identity, if it has one that isn't an IP address. */
+static char* server_name(GioAcornsslConnection* self)
+{
+    const char* host = NULL;
+    if (G_IS_NETWORK_ADDRESS(self->serverIdentity))
+        host = g_network_address_get_hostname(G_NETWORK_ADDRESS(self->serverIdentity));
+    else if (G_IS_NETWORK_SERVICE(self->serverIdentity))
+        host = g_network_service_get_domain(G_NETWORK_SERVICE(self->serverIdentity));
+    if (!host || g_hostname_is_ip_address(host))
+        return NULL;
+    return g_strdup(host);
+}
+
+/* A GError for an AcornSSL status that isn't OK. */
+static void set_error(GioAcornsslConnection* self, AcornsslStatus status, GError** error)
+{
+    switch (status) {
+    case ACORNSSL_WOULD_BLOCK:
+    case ACORNSSL_HANDSHAKING:
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_WOULD_BLOCK, "Operation would block");
+        break;
+    case ACORNSSL_CLOSED:
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_CONNECTION_CLOSED, self->message);
+        break;
+    default:
+        g_set_error_literal(error, G_TLS_ERROR, G_TLS_ERROR_MISC, self->message);
+        break;
+    }
+}
+
+/* Start the AcornSSL session, if it hasn't been. */
+static gboolean start_session(GioAcornsslConnection* self, GError** error)
+{
+    if (self->session)
+        return TRUE;
+
+    GSocket* socket = connection_socket(self);
+    if (!socket) {
+        g_set_error_literal(error, G_TLS_ERROR, G_TLS_ERROR_MISC,
+            "AcornSSL: TLS needs a socket connection underneath");
+        return FALSE;
+    }
+    char* hostname = server_name(self);
+    int handle = acornssl_socket_handle(g_socket_get_fd(socket));
+    AcornsslStatus status = acornssl_open(handle, hostname, &self->session, self->message);
+    g_free(hostname);
+    if (status != ACORNSSL_OK) {
+        g_set_error_literal(error, G_TLS_ERROR, G_TLS_ERROR_UNAVAILABLE, self->message);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/* One step of the handshake: TRUE and *finished when it's over; FALSE
+   with error if it failed. AcornSSL takes the handshake a step further
+   on each call; a 1-byte peek is the simplest call that does nothing
+   else. */
+static gboolean handshake_step(GioAcornsslConnection* self, gboolean* finished, GError** error)
+{
+    unsigned char byte;
+    size_t got;
+
+    *finished = FALSE;
+    if (!start_session(self, error))
+        return FALSE;
+    AcornsslStatus status = acornssl_receive(self->session, &byte, 1, TRUE, &got, self->message);
+    switch (status) {
+    case ACORNSSL_OK:          /* data waiting, or the server closed: either way, over */
+    case ACORNSSL_WOULD_BLOCK: /* nothing to read yet: over */
+        self->handshakeDone = TRUE;
+        *finished = TRUE;
+        g_object_notify(G_OBJECT(self), "peer-certificate-errors");
+        return TRUE;
+    case ACORNSSL_HANDSHAKING:
+        return TRUE;
+    default:
+        g_set_error(error, G_TLS_ERROR, G_TLS_ERROR_HANDSHAKE, "TLS handshake: %s", self->message);
+        return FALSE;
+    }
+}
+
+/* ---- GTlsConnection's handshake ---- */
+
+static gboolean connection_handshake(GTlsConnection* connection, GCancellable* cancellable, GError** error)
+{
+    GioAcornsslConnection* self = GIO_ACORNSSL_CONNECTION(connection);
+    gint64 deadline = g_get_monotonic_time() + (gint64)HANDSHAKE_TIMEOUT_SECONDS * G_USEC_PER_SEC;
+
+    /* A blocking handshake stops this thread until it's over; on RISC OS's
+       main thread that stops the desktop, and with it AcornSSL's question
+       about a certificate. libsoup uses the asynchronous one. */
+    while (!self->handshakeDone) {
+        gboolean finished;
+        if (g_cancellable_set_error_if_cancelled(cancellable, error))
+            return FALSE;
+        if (!handshake_step(self, &finished, error))
+            return FALSE;
+        if (finished)
+            break;
+        if (g_get_monotonic_time() > deadline) {
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT, "TLS handshake: timed out");
+            return FALSE;
+        }
+        g_usleep(HANDSHAKE_STEP_MS * 1000);
+    }
+    return TRUE;
+}
+
+/* The asynchronous handshake: a step every HANDSHAKE_STEP_MS from the
+   caller's main context, so the program (and the desktop) keeps going. */
+typedef struct {
+    gint64 deadline;
+    GSource* timer;
+} HandshakeData;
+
+static void handshake_data_free(HandshakeData* data)
+{
+    if (data->timer) {
+        g_source_destroy(data->timer);
+        g_source_unref(data->timer);
+    }
+    g_free(data);
+}
+
+static gboolean handshake_timer(gpointer userData)
+{
+    GTask* task = G_TASK(userData);
+    GioAcornsslConnection* self = GIO_ACORNSSL_CONNECTION(g_task_get_source_object(task));
+    HandshakeData* data = g_task_get_task_data(task);
+    GError* error = NULL;
+    gboolean finished;
+
+    if (g_task_return_error_if_cancelled(task))
+        return G_SOURCE_REMOVE;
+    if (!handshake_step(self, &finished, &error)) {
+        g_task_return_error(task, error);
+        return G_SOURCE_REMOVE;
+    }
+    if (finished) {
+        g_task_return_boolean(task, TRUE);
+        return G_SOURCE_REMOVE;
+    }
+    if (g_get_monotonic_time() > data->deadline) {
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_TIMED_OUT, "TLS handshake: timed out");
+        return G_SOURCE_REMOVE;
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+static void connection_handshake_async(GTlsConnection* connection, int priority, GCancellable* cancellable,
+    GAsyncReadyCallback callback, gpointer userData)
+{
+    GTask* task = g_task_new(connection, cancellable, callback, userData);
+    g_task_set_source_tag(task, connection_handshake_async);
+    g_task_set_priority(task, priority);
+
+    HandshakeData* data = g_new0(HandshakeData, 1);
+    data->deadline = g_get_monotonic_time() + (gint64)HANDSHAKE_TIMEOUT_SECONDS * G_USEC_PER_SEC;
+    data->timer = g_timeout_source_new(HANDSHAKE_STEP_MS);
+    g_source_set_priority(data->timer, priority);
+    /* the task (and so the connection) lives until the timer is gone */
+    g_source_set_callback(data->timer, handshake_timer, g_object_ref(task), g_object_unref);
+    g_task_set_task_data(task, data, (GDestroyNotify)handshake_data_free);
+    g_source_attach(data->timer, g_task_get_context(task));
+    g_object_unref(task);
+}
+
+static gboolean connection_handshake_finish(GTlsConnection* connection, GAsyncResult* result, GError** error)
+{
+    g_return_val_if_fail(g_task_is_valid(result, connection), FALSE);
+    return g_task_propagate_boolean(G_TASK(result), error);
+}
+
+/* ---- reading and writing (used by the streams below) ---- */
+
+/* Read without waiting: bytes read, 0 at the end, or -1 with error
+   (G_IO_ERROR_WOULD_BLOCK: nothing yet). */
+static gssize connection_receive(GioAcornsslConnection* self, void* buffer, gsize size, gboolean peek, GError** error)
+{
+    size_t got;
+    if (!self->handshakeDone) {
+        /* (libsoup always handshakes first; a read before that just
+           takes the handshake a step further) */
+        gboolean finished;
+        if (!handshake_step(self, &finished, error))
+            return -1;
+        if (!finished) {
+            set_error(self, ACORNSSL_HANDSHAKING, error);
+            return -1;
+        }
+    }
+    AcornsslStatus status = acornssl_receive(self->session, buffer, size, peek, &got, self->message);
+    if (status != ACORNSSL_OK) {
+        set_error(self, status, error);
+        return -1;
+    }
+    return got;
+}
+
+/* Write without waiting: bytes written, or -1 with error. */
+static gssize connection_send(GioAcornsslConnection* self, const void* buffer, gsize size, GError** error)
+{
+    size_t done;
+    if (!self->handshakeDone) {
+        gboolean finished;
+        if (!handshake_step(self, &finished, error))
+            return -1;
+        if (!finished) {
+            set_error(self, ACORNSSL_HANDSHAKING, error);
+            return -1;
+        }
+    }
+    AcornsslStatus status = acornssl_send(self->session, buffer, size, &done, self->message);
+    if (status != ACORNSSL_OK) {
+        set_error(self, status, error);
+        return -1;
+    }
+    return done;
+}
+
+/* Wait until the socket may be readable (or writable), or cancelled. */
+static gboolean connection_wait(GioAcornsslConnection* self, GIOCondition condition, GCancellable* cancellable, GError** error)
+{
+    GSocket* socket = connection_socket(self);
+    if (!socket) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_CONNECTED, "Not connected");
+        return FALSE;
+    }
+    if (!self->handshakeDone) {
+        /* the handshake goes on at its own pace (see connection_handshake) */
+        g_usleep(HANDSHAKE_STEP_MS * 1000);
+        return !g_cancellable_set_error_if_cancelled(cancellable, error);
+    }
+    return g_socket_condition_wait(socket, condition, cancellable, error);
+}
+
+/* ===================================================================== */
+/* The streams                                                            */
+/* ===================================================================== */
+
+/* Each stream refers to its connection weakly: the connection owns the
+   streams, and a stream outliving it just reports "closed". */
+
+#define GIO_ACORNSSL_TYPE_INPUT_STREAM (gio_acornssl_input_stream_get_type())
+G_DECLARE_FINAL_TYPE(GioAcornsslInputStream, gio_acornssl_input_stream, GIO_ACORNSSL, INPUT_STREAM, GInputStream)
+
+struct _GioAcornsslInputStream {
+    GInputStream parent;
+    GWeakRef connection;
+};
+
+static void gio_acornssl_input_stream_pollable_iface_init(GPollableInputStreamInterface*);
+
+G_DEFINE_TYPE_WITH_CODE(GioAcornsslInputStream, gio_acornssl_input_stream, G_TYPE_INPUT_STREAM,
+    G_IMPLEMENT_INTERFACE(G_TYPE_POLLABLE_INPUT_STREAM, gio_acornssl_input_stream_pollable_iface_init))
+
+/* The stream's connection (a new reference), or NULL with error. */
+static GioAcornsslConnection* stream_connection(GWeakRef* ref, GError** error)
+{
+    GioAcornsslConnection* connection = g_weak_ref_get(ref);
+    if (!connection)
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_CLOSED, "Connection is closed");
+    return connection;
+}
+
+static gssize input_stream_read(GInputStream* stream, void* buffer, gsize count, GCancellable* cancellable, GError** error)
+{
+    GioAcornsslInputStream* self = GIO_ACORNSSL_INPUT_STREAM(stream);
+    GioAcornsslConnection* connection = stream_connection(&self->connection, error);
+    gssize result = -1;
+    if (!connection)
+        return -1;
+    for (;;) {
+        GError* local = NULL;
+        result = connection_receive(connection, buffer, count, FALSE, &local);
+        if (result >= 0 || !g_error_matches(local, G_IO_ERROR, G_IO_ERROR_WOULD_BLOCK)) {
+            if (local)
+                g_propagate_error(error, local);
+            break;
+        }
+        g_error_free(local);
+        if (!connection_wait(connection, G_IO_IN, cancellable, error))
+            break;
+    }
+    g_object_unref(connection);
+    return result;
+}
+
+static gboolean input_stream_close(GInputStream* stream, GCancellable* cancellable, GError** error)
+{
+    return TRUE; /* closing the connection (the GIOStream) closes the socket */
+}
+
+static gboolean input_stream_is_readable(GPollableInputStream* stream)
+{
+    GioAcornsslInputStream* self = GIO_ACORNSSL_INPUT_STREAM(stream);
+    GioAcornsslConnection* connection = g_weak_ref_get(&self->connection);
+    if (!connection)
+        return TRUE; /* a read will say why */
+    unsigned char byte;
+    GError* error = NULL;
+    gssize got = connection_receive(connection, &byte, 1, TRUE, &error);
+    /* readable if there's data, the end, or an error to report */
+    gboolean readable = got >= 0 || !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_WOULD_BLOCK);
+    g_clear_error(&error);
+    g_object_unref(connection);
+    return readable;
+}
+
+/* Data AcornSSL has already taken from the socket would never wake a
+   socket source; but AcornSSL only returns "would block" when it has no
+   complete TLS record, so the rest of one is still to come on the socket. */
+static GSource* input_stream_create_source(GPollableInputStream* stream, GCancellable* cancellable)
+{
+    GioAcornsslInputStream* self = GIO_ACORNSSL_INPUT_STREAM(stream);
+    GioAcornsslConnection* connection = g_weak_ref_get(&self->connection);
+    GSource* child;
+    if (connection && connection->handshakeDone && connection_socket(connection))
+        child = g_socket_create_source(connection_socket(connection), G_IO_IN, NULL);
+    else
+        child = g_timeout_source_new(HANDSHAKE_STEP_MS); /* handshaking, or closed: try again soon */
+    g_clear_object(&connection);
+    GSource* source = g_pollable_source_new_full(stream, child, cancellable);
+    g_source_unref(child);
+    return source;
+}
+
+static gssize input_stream_read_nonblocking(GPollableInputStream* stream, void* buffer, gsize count, GError** error)
+{
+    GioAcornsslInputStream* self = GIO_ACORNSSL_INPUT_STREAM(stream);
+    GioAcornsslConnection* connection = stream_connection(&self->connection, error);
+    if (!connection)
+        return -1;
+    gssize result = connection_receive(connection, buffer, count, FALSE, error);
+    g_object_unref(connection);
+    return result;
+}
+
+static void gio_acornssl_input_stream_finalize(GObject* object)
+{
+    g_weak_ref_clear(&GIO_ACORNSSL_INPUT_STREAM(object)->connection);
+    G_OBJECT_CLASS(gio_acornssl_input_stream_parent_class)->finalize(object);
+}
+
+static void gio_acornssl_input_stream_class_init(GioAcornsslInputStreamClass* klass)
+{
+    G_OBJECT_CLASS(klass)->finalize = gio_acornssl_input_stream_finalize;
+    G_INPUT_STREAM_CLASS(klass)->read_fn = input_stream_read;
+    G_INPUT_STREAM_CLASS(klass)->close_fn = input_stream_close;
+}
+
+static void gio_acornssl_input_stream_pollable_iface_init(GPollableInputStreamInterface* iface)
+{
+    iface->is_readable = input_stream_is_readable;
+    iface->create_source = input_stream_create_source;
+    iface->read_nonblocking = input_stream_read_nonblocking;
+}
+
+static void gio_acornssl_input_stream_init(GioAcornsslInputStream* self)
+{
+}
+
+#define GIO_ACORNSSL_TYPE_OUTPUT_STREAM (gio_acornssl_output_stream_get_type())
+G_DECLARE_FINAL_TYPE(GioAcornsslOutputStream, gio_acornssl_output_stream, GIO_ACORNSSL, OUTPUT_STREAM, GOutputStream)
+
+struct _GioAcornsslOutputStream {
+    GOutputStream parent;
+    GWeakRef connection;
+};
+
+static void gio_acornssl_output_stream_pollable_iface_init(GPollableOutputStreamInterface*);
+
+G_DEFINE_TYPE_WITH_CODE(GioAcornsslOutputStream, gio_acornssl_output_stream, G_TYPE_OUTPUT_STREAM,
+    G_IMPLEMENT_INTERFACE(G_TYPE_POLLABLE_OUTPUT_STREAM, gio_acornssl_output_stream_pollable_iface_init))
+
+static gssize output_stream_write(GOutputStream* stream, const void* buffer, gsize count, GCancellable* cancellable, GError** error)
+{
+    GioAcornsslOutputStream* self = GIO_ACORNSSL_OUTPUT_STREAM(stream);
+    GioAcornsslConnection* connection = stream_connection(&self->connection, error);
+    gssize result = -1;
+    if (!connection)
+        return -1;
+    for (;;) {
+        GError* local = NULL;
+        result = connection_send(connection, buffer, count, &local);
+        if (result >= 0 || !g_error_matches(local, G_IO_ERROR, G_IO_ERROR_WOULD_BLOCK)) {
+            if (local)
+                g_propagate_error(error, local);
+            break;
+        }
+        g_error_free(local);
+        if (!connection_wait(connection, G_IO_OUT, cancellable, error))
+            break;
+    }
+    g_object_unref(connection);
+    return result;
+}
+
+static gboolean output_stream_close(GOutputStream* stream, GCancellable* cancellable, GError** error)
+{
+    return TRUE; /* closing the connection (the GIOStream) closes the socket */
+}
+
+static gboolean output_stream_is_writable(GPollableOutputStream* stream)
+{
+    GioAcornsslOutputStream* self = GIO_ACORNSSL_OUTPUT_STREAM(stream);
+    GioAcornsslConnection* connection = g_weak_ref_get(&self->connection);
+    if (!connection)
+        return TRUE; /* a write will say why */
+    GSocket* socket = connection_socket(connection);
+    gboolean writable = connection->handshakeDone && socket && (g_socket_condition_check(socket, G_IO_OUT) & G_IO_OUT);
+    g_object_unref(connection);
+    return writable;
+}
+
+static GSource* output_stream_create_source(GPollableOutputStream* stream, GCancellable* cancellable)
+{
+    GioAcornsslOutputStream* self = GIO_ACORNSSL_OUTPUT_STREAM(stream);
+    GioAcornsslConnection* connection = g_weak_ref_get(&self->connection);
+    GSource* child;
+    if (connection && connection->handshakeDone && connection_socket(connection))
+        child = g_socket_create_source(connection_socket(connection), G_IO_OUT, NULL);
+    else
+        child = g_timeout_source_new(HANDSHAKE_STEP_MS);
+    g_clear_object(&connection);
+    GSource* source = g_pollable_source_new_full(stream, child, cancellable);
+    g_source_unref(child);
+    return source;
+}
+
+static gssize output_stream_write_nonblocking(GPollableOutputStream* stream, const void* buffer, gsize count, GError** error)
+{
+    GioAcornsslOutputStream* self = GIO_ACORNSSL_OUTPUT_STREAM(stream);
+    GioAcornsslConnection* connection = stream_connection(&self->connection, error);
+    if (!connection)
+        return -1;
+    gssize result = connection_send(connection, buffer, count, error);
+    g_object_unref(connection);
+    return result;
+}
+
+static void gio_acornssl_output_stream_finalize(GObject* object)
+{
+    g_weak_ref_clear(&GIO_ACORNSSL_OUTPUT_STREAM(object)->connection);
+    G_OBJECT_CLASS(gio_acornssl_output_stream_parent_class)->finalize(object);
+}
+
+static void gio_acornssl_output_stream_class_init(GioAcornsslOutputStreamClass* klass)
+{
+    G_OBJECT_CLASS(klass)->finalize = gio_acornssl_output_stream_finalize;
+    G_OUTPUT_STREAM_CLASS(klass)->write_fn = output_stream_write;
+    G_OUTPUT_STREAM_CLASS(klass)->close_fn = output_stream_close;
+}
+
+static void gio_acornssl_output_stream_pollable_iface_init(GPollableOutputStreamInterface* iface)
+{
+    iface->is_writable = output_stream_is_writable;
+    iface->create_source = output_stream_create_source;
+    iface->write_nonblocking = output_stream_write_nonblocking;
+}
+
+static void gio_acornssl_output_stream_init(GioAcornsslOutputStream* self)
+{
+}
+
+/* ===================================================================== */
+/* The connection as a GIOStream, and its properties                      */
+/* ===================================================================== */
+
+static GInputStream* connection_get_input_stream(GIOStream* stream)
+{
+    return GIO_ACORNSSL_CONNECTION(stream)->input;
+}
+
+static GOutputStream* connection_get_output_stream(GIOStream* stream)
+{
+    return GIO_ACORNSSL_CONNECTION(stream)->output;
+}
+
+static gboolean connection_close(GIOStream* stream, GCancellable* cancellable, GError** error)
+{
+    GioAcornsslConnection* self = GIO_ACORNSSL_CONNECTION(stream);
+    if (self->session) {
+        acornssl_close(self->session);
+        self->session = 0;
+    }
+    return g_io_stream_close(self->baseIOStream, cancellable, error);
+}
+
+enum {
+    PROP_0,
+    /* GTlsConnection's */
+    PROP_BASE_IO_STREAM,
+    PROP_REQUIRE_CLOSE_NOTIFY,
+    PROP_REHANDSHAKE_MODE,
+    PROP_USE_SYSTEM_CERTDB,
+    PROP_DATABASE,
+    PROP_INTERACTION,
+    PROP_CERTIFICATE,
+    PROP_PEER_CERTIFICATE,
+    PROP_PEER_CERTIFICATE_ERRORS,
+    PROP_ADVERTISED_PROTOCOLS,
+    PROP_NEGOTIATED_PROTOCOL,
+    PROP_PROTOCOL_VERSION,
+    PROP_CIPHERSUITE_NAME,
+    /* GTlsClientConnection's */
+    PROP_VALIDATION_FLAGS,
+    PROP_SERVER_IDENTITY,
+    PROP_USE_SSL3,
+    PROP_ACCEPTED_CAS,
+};
+
+static void connection_get_property(GObject* object, guint id, GValue* value, GParamSpec* pspec)
+{
+    GioAcornsslConnection* self = GIO_ACORNSSL_CONNECTION(object);
+    switch (id) {
+    case PROP_BASE_IO_STREAM: g_value_set_object(value, self->baseIOStream); break;
+    case PROP_REQUIRE_CLOSE_NOTIFY: g_value_set_boolean(value, self->requireCloseNotify); break;
+    case PROP_REHANDSHAKE_MODE: g_value_set_enum(value, self->rehandshakeMode); break;
+    case PROP_USE_SYSTEM_CERTDB: g_value_set_boolean(value, self->useSystemCertdb); break;
+    case PROP_DATABASE: g_value_set_object(value, self->database); break;
+    case PROP_INTERACTION: g_value_set_object(value, self->interaction); break;
+    case PROP_CERTIFICATE: g_value_set_object(value, self->certificate); break;
+    case PROP_PEER_CERTIFICATE: g_value_set_object(value, NULL); break; /* AcornSSL keeps it */
+    case PROP_PEER_CERTIFICATE_ERRORS: g_value_set_flags(value, 0); break; /* AcornSSL checked it */
+    case PROP_ADVERTISED_PROTOCOLS: g_value_set_boxed(value, self->advertisedProtocols); break;
+    case PROP_NEGOTIATED_PROTOCOL: g_value_set_string(value, NULL); break; /* no ALPN */
+    case PROP_PROTOCOL_VERSION: g_value_set_enum(value, G_TLS_PROTOCOL_VERSION_UNKNOWN); break;
+    case PROP_CIPHERSUITE_NAME: g_value_set_string(value, NULL); break;
+    case PROP_VALIDATION_FLAGS: g_value_set_flags(value, self->validationFlags); break;
+    case PROP_SERVER_IDENTITY: g_value_set_object(value, self->serverIdentity); break;
+    case PROP_USE_SSL3: g_value_set_boolean(value, self->useSSL3); break;
+    case PROP_ACCEPTED_CAS: g_value_set_pointer(value, NULL); break;
+    default: G_OBJECT_WARN_INVALID_PROPERTY_ID(object, id, pspec); break;
+    }
+}
+
+static void connection_set_property(GObject* object, guint id, const GValue* value, GParamSpec* pspec)
+{
+    GioAcornsslConnection* self = GIO_ACORNSSL_CONNECTION(object);
+    switch (id) {
+    case PROP_BASE_IO_STREAM: g_set_object(&self->baseIOStream, g_value_get_object(value)); break;
+    case PROP_REQUIRE_CLOSE_NOTIFY: self->requireCloseNotify = g_value_get_boolean(value); break;
+    case PROP_REHANDSHAKE_MODE: self->rehandshakeMode = g_value_get_enum(value); break;
+    case PROP_USE_SYSTEM_CERTDB: self->useSystemCertdb = g_value_get_boolean(value); break;
+    case PROP_DATABASE: g_set_object(&self->database, g_value_get_object(value)); break;
+    case PROP_INTERACTION: g_set_object(&self->interaction, g_value_get_object(value)); break;
+    case PROP_CERTIFICATE: g_set_object(&self->certificate, g_value_get_object(value)); break;
+    case PROP_ADVERTISED_PROTOCOLS:
+        g_strfreev(self->advertisedProtocols);
+        self->advertisedProtocols = g_value_dup_boxed(value);
+        break;
+    case PROP_VALIDATION_FLAGS: self->validationFlags = g_value_get_flags(value); break;
+    case PROP_SERVER_IDENTITY: g_set_object(&self->serverIdentity, g_value_get_object(value)); break;
+    case PROP_USE_SSL3: self->useSSL3 = g_value_get_boolean(value); break;
+    default: G_OBJECT_WARN_INVALID_PROPERTY_ID(object, id, pspec); break;
+    }
+}
+
+static gboolean connection_initable_init(GInitable* initable, GCancellable* cancellable, GError** error)
+{
+    GioAcornsslConnection* self = GIO_ACORNSSL_CONNECTION(initable);
+    if (!connection_socket(self)) {
+        g_set_error_literal(error, G_TLS_ERROR, G_TLS_ERROR_UNAVAILABLE,
+            "AcornSSL: TLS needs a socket connection underneath");
+        return FALSE;
+    }
+    GioAcornsslInputStream* input = g_object_new(GIO_ACORNSSL_TYPE_INPUT_STREAM, NULL);
+    g_weak_ref_init(&input->connection, self);
+    self->input = G_INPUT_STREAM(input);
+    GioAcornsslOutputStream* output = g_object_new(GIO_ACORNSSL_TYPE_OUTPUT_STREAM, NULL);
+    g_weak_ref_init(&output->connection, self);
+    self->output = G_OUTPUT_STREAM(output);
+    return TRUE;
+}
+
+static void connection_copy_session_state(GTlsClientConnection* connection, GTlsClientConnection* source)
+{
+    /* AcornSSL doesn't resume sessions */
+}
+
+static void connection_finalize(GObject* object)
+{
+    GioAcornsslConnection* self = GIO_ACORNSSL_CONNECTION(object);
+    if (self->session)
+        acornssl_close(self->session);
+    g_clear_object(&self->input);
+    g_clear_object(&self->output);
+    g_clear_object(&self->baseIOStream);
+    g_clear_object(&self->serverIdentity);
+    g_clear_object(&self->database);
+    g_clear_object(&self->interaction);
+    g_clear_object(&self->certificate);
+    g_strfreev(self->advertisedProtocols);
+    G_OBJECT_CLASS(gio_acornssl_connection_parent_class)->finalize(object);
+}
+
+static void gio_acornssl_connection_class_init(GioAcornsslConnectionClass* klass)
+{
+    GObjectClass* objectClass = G_OBJECT_CLASS(klass);
+    GIOStreamClass* streamClass = G_IO_STREAM_CLASS(klass);
+    GTlsConnectionClass* tlsClass = G_TLS_CONNECTION_CLASS(klass);
+
+    objectClass->get_property = connection_get_property;
+    objectClass->set_property = connection_set_property;
+    objectClass->finalize = connection_finalize;
+
+    streamClass->get_input_stream = connection_get_input_stream;
+    streamClass->get_output_stream = connection_get_output_stream;
+    streamClass->close_fn = connection_close;
+
+    tlsClass->handshake = connection_handshake;
+    tlsClass->handshake_async = connection_handshake_async;
+    tlsClass->handshake_finish = connection_handshake_finish;
+
+    g_object_class_override_property(objectClass, PROP_BASE_IO_STREAM, "base-io-stream");
+    g_object_class_override_property(objectClass, PROP_REQUIRE_CLOSE_NOTIFY, "require-close-notify");
+    g_object_class_override_property(objectClass, PROP_REHANDSHAKE_MODE, "rehandshake-mode");
+    g_object_class_override_property(objectClass, PROP_USE_SYSTEM_CERTDB, "use-system-certdb");
+    g_object_class_override_property(objectClass, PROP_DATABASE, "database");
+    g_object_class_override_property(objectClass, PROP_INTERACTION, "interaction");
+    g_object_class_override_property(objectClass, PROP_CERTIFICATE, "certificate");
+    g_object_class_override_property(objectClass, PROP_PEER_CERTIFICATE, "peer-certificate");
+    g_object_class_override_property(objectClass, PROP_PEER_CERTIFICATE_ERRORS, "peer-certificate-errors");
+    g_object_class_override_property(objectClass, PROP_ADVERTISED_PROTOCOLS, "advertised-protocols");
+    g_object_class_override_property(objectClass, PROP_NEGOTIATED_PROTOCOL, "negotiated-protocol");
+    g_object_class_override_property(objectClass, PROP_PROTOCOL_VERSION, "protocol-version");
+    g_object_class_override_property(objectClass, PROP_CIPHERSUITE_NAME, "ciphersuite-name");
+    g_object_class_override_property(objectClass, PROP_VALIDATION_FLAGS, "validation-flags");
+    g_object_class_override_property(objectClass, PROP_SERVER_IDENTITY, "server-identity");
+    g_object_class_override_property(objectClass, PROP_USE_SSL3, "use-ssl3");
+    g_object_class_override_property(objectClass, PROP_ACCEPTED_CAS, "accepted-cas");
+}
+
+static void gio_acornssl_connection_client_iface_init(GTlsClientConnectionInterface* iface)
+{
+    iface->copy_session_state = connection_copy_session_state;
+}
+
+static void gio_acornssl_connection_initable_iface_init(GInitableIface* iface)
+{
+    iface->init = connection_initable_init;
+}
+
+static void gio_acornssl_connection_init(GioAcornsslConnection* self)
+{
+    self->requireCloseNotify = TRUE;
+    self->useSystemCertdb = TRUE;
+    self->validationFlags = G_TLS_CERTIFICATE_VALIDATE_ALL;
+}
+
+/* ===================================================================== */
+/* The backend                                                            */
+/* ===================================================================== */
+
+#define GIO_ACORNSSL_TYPE_BACKEND (gio_acornssl_backend_get_type())
+G_DECLARE_FINAL_TYPE(GioAcornsslBackend, gio_acornssl_backend, GIO_ACORNSSL, BACKEND, GObject)
+
+struct _GioAcornsslBackend {
+    GObject parent;
+};
+
+static void gio_acornssl_backend_iface_init(GTlsBackendInterface*);
+
+G_DEFINE_TYPE_WITH_CODE(GioAcornsslBackend, gio_acornssl_backend, G_TYPE_OBJECT,
+    G_IMPLEMENT_INTERFACE(G_TYPE_TLS_BACKEND, gio_acornssl_backend_iface_init))
+
+static gboolean backend_supports_tls(GTlsBackend* backend)
+{
+    return TRUE;
+}
+
+static GType backend_get_client_connection_type(void)
+{
+    return GIO_ACORNSSL_TYPE_CONNECTION;
+}
+
+/* Certificate objects, servers and certificate databases aren't available
+   (AcornSSL keeps certificates to itself, and is a client only). Nothing
+   in the browser makes them; GIO's constructors for them would fail with
+   a critical warning. */
+static GType backend_get_unavailable_type(void)
+{
+    return G_TYPE_INVALID;
+}
+
+static void gio_acornssl_backend_class_init(GioAcornsslBackendClass* klass)
+{
+}
+
+static void gio_acornssl_backend_iface_init(GTlsBackendInterface* iface)
+{
+    iface->supports_tls = backend_supports_tls;
+    iface->get_client_connection_type = backend_get_client_connection_type;
+    iface->get_certificate_type = backend_get_unavailable_type;
+    iface->get_server_connection_type = backend_get_unavailable_type;
+    iface->get_file_database_type = backend_get_unavailable_type;
+}
+
+static void gio_acornssl_backend_init(GioAcornsslBackend* self)
+{
+}
+
+void gio_acornssl_register(void)
+{
+    /* GIO registers its extension points when it first needs one; this
+       may be sooner, so make sure the TLS backend's exists (registering
+       it again just returns it). */
+    GIOExtensionPoint* point = g_io_extension_point_register(G_TLS_BACKEND_EXTENSION_POINT_NAME);
+    g_io_extension_point_set_required_type(point, G_TYPE_TLS_BACKEND);
+    g_io_extension_point_implement(G_TLS_BACKEND_EXTENSION_POINT_NAME, GIO_ACORNSSL_TYPE_BACKEND, "acornssl", 100);
+}

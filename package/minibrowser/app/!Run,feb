@@ -16,6 +16,9 @@ RMEnsure PThreadTicker 0.03 Error MiniBrowser needs PThreadTicker 0.03 or later.
 | Random numbers for libgcrypt (/dev/urandom)
 RMEnsure CryptRandom 0 IfThere System:Modules.CryptRand Then RMLoad System:Modules.CryptRand
 RMEnsure CryptRandom 0 Error MiniBrowser needs the CryptRandom module. Install it with PackMan.
+| Secure (https) connections: RISC OS's AcornSSL module (5.28 and later).
+| Without it, plain http still works and https pages say why they can't load.
+RMEnsure AcornSSL 0 IfThere System:Modules.Network.URL.AcornSSL Then RMLoad System:Modules.Network.URL.AcornSSL
 | The Log, each process's output and the font cache go in the scrap directory
 CDir <Wimp$ScrapDir>.MiniBrowser
 CDir <Wimp$ScrapDir>.MiniBrowser.fontcache

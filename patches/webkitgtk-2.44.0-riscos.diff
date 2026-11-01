@@ -424,6 +424,32 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/inspector/agents/InspectorDOMAgen
  }
  
  } // namespace WebCore
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/PlatformDisplay.cpp webkitgtk-2.44.0/Source/WebCore/platform/graphics/PlatformDisplay.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/PlatformDisplay.cpp	2024-03-16 06:45:50.436671500 +0000
++++ webkitgtk-2.44.0/Source/WebCore/platform/graphics/PlatformDisplay.cpp	2026-11-01 07:30:36.607276695 +0000
+@@ -55,6 +55,10 @@
+ #include "GtkVersioning.h"
+ #endif
+ 
++#if OS(RISCOS) && PLATFORM(GTK) && USE(EGL)
++#include "riscos/PlatformDisplayRISCOS.h"
++#endif
++
+ #if PLATFORM(GTK) && PLATFORM(X11)
+ #if USE(GTK4)
+ #include <gdk/x11/gdkx.h>
+@@ -171,6 +175,11 @@
+     }
+ #endif
+ 
++#if OS(RISCOS) && PLATFORM(GTK) && USE(EGL)
++    // RISC OS: no X11 or Wayland, and no OpenGL (riscos/PlatformDisplayRISCOS.h)
++    return PlatformDisplayRISCOS::create();
++#endif
++
+ #if USE(WPE_RENDERER)
+     return PlatformDisplayLibWPE::create();
+ #elif PLATFORM(WIN)
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/egl/PlatformDisplaySurfaceless.cpp webkitgtk-2.44.0/Source/WebCore/platform/graphics/egl/PlatformDisplaySurfaceless.cpp
 --- orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/egl/PlatformDisplaySurfaceless.cpp	2024-03-16 06:45:50.472671300 +0000
 +++ webkitgtk-2.44.0/Source/WebCore/platform/graphics/egl/PlatformDisplaySurfaceless.cpp	2026-10-22 13:26:00.417933259 +0100
@@ -443,9 +469,58 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/egl/PlatformDis
  
      PlatformDisplay::initializeEGLDisplay();
  
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h webkitgtk-2.44.0/Source/WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h	2026-11-01 07:30:36.588670445 +0000
+@@ -0,0 +1,45 @@
++/*
++ * The platform display for RISC OS (riscos-webkit).
++ *
++ * WebKitGTK needs a PlatformDisplay. On Linux it wraps the X11 or Wayland
++ * display; RISC OS has neither (riscos-gtk's GDK draws in the Wimp). This
++ * browser draws in software, as Iris does: hardware acceleration is off
++ * and there's no WebGL. So this display deliberately has no EGL display:
++ * WebKitGTK 2.44 can't be built without EGL, but nothing here starts it,
++ * and it works the same on RISC OS on a Pi and on RISC OS on Linux.
++ *
++ * Anything that asks for EGL (eglDisplay(), sharingGLContext()) gets
++ * EGL_NO_DISPLAY / no context, which WebKit treats as "no OpenGL".
++ */
++#pragma once
++
++#if OS(RISCOS) && PLATFORM(GTK) && USE(EGL)
++
++#include "PlatformDisplay.h"
++#include <gtk/gtk.h>
++
++namespace WebCore {
++
++class PlatformDisplayRISCOS final : public PlatformDisplay {
++public:
++    static std::unique_ptr<PlatformDisplay> create()
++    {
++        return std::unique_ptr<PlatformDisplay>(new PlatformDisplayRISCOS(gdk_display_get_default()));
++    }
++
++private:
++    explicit PlatformDisplayRISCOS(GdkDisplay* display)
++        : PlatformDisplay(display)
++    {
++    }
++
++    // No native window system: the nearest of WebKit's display types.
++    Type type() const override { return Type::Surfaceless; }
++
++    // Never start EGL (see above): m_eglDisplay stays EGL_NO_DISPLAY.
++    void initializeEGLDisplay() override { }
++};
++
++} // namespace WebCore
++
++#endif
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/unix/SharedMemoryUnix.cpp webkitgtk-2.44.0/Source/WebCore/platform/unix/SharedMemoryUnix.cpp
 --- orig/webkitgtk-2.44.0/Source/WebCore/platform/unix/SharedMemoryUnix.cpp	2024-03-16 06:45:50.572671200 +0000
-+++ webkitgtk-2.44.0/Source/WebCore/platform/unix/SharedMemoryUnix.cpp	2026-10-23 10:51:17.984583581 +0100
++++ webkitgtk-2.44.0/Source/WebCore/platform/unix/SharedMemoryUnix.cpp	2026-11-01 07:49:34.089433300 +0000
 @@ -106,9 +106,17 @@
          } while (fileDescriptor == -1 && errno == EINTR);
      }
@@ -464,6 +539,39 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/unix/SharedMemoryUnix.cp
  
      return UnixFileDescriptor { fileDescriptor, UnixFileDescriptor::Adopt };
  }
+@@ -140,8 +148,14 @@
+ RefPtr<SharedMemory> SharedMemory::map(Handle&& handle, Protection protection)
+ {
+     void* data = mmap(0, handle.size(), accessModeMMap(protection), MAP_SHARED, handle.m_handle.value(), 0);
+-    if (data == MAP_FAILED)
++    if (data == MAP_FAILED) {
++#if OS(RISCOS)
++        // riscos: say why, as shared memory from another task (opened by
++        // name, ConnectionUnix.cpp) is the likely place for this to fail.
++        WTFLogAlways("SharedMemory: can't map %zu bytes of handle %#x: %s", handle.size(), handle.m_handle.value(), safeStrerror(errno).data());
++#endif
+         return nullptr;
++    }
+ 
+     RefPtr<SharedMemory> instance = adoptRef(new SharedMemory());
+     instance->m_data = data;
+diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp webkitgtk-2.44.0/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp
+--- orig/webkitgtk-2.44.0/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp	2024-03-16 06:45:50.848670700 +0000
++++ webkitgtk-2.44.0/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp	2026-11-01 08:52:36.267955213 +0000
+@@ -1101,6 +1101,13 @@
+     wasServiceWorkerLoad = !!m_serviceWorkerFetchTask;
+     LOADER_RELEASE_LOG_ERROR("didFailLoading: (wasServiceWorkerLoad=%d, isTimeout=%d, isCancellation=%d, isAccessControl=%d, errorCode=%d)", wasServiceWorkerLoad, error.isTimeout(), error.isCancellation(), error.isAccessControl(), error.errorCode());
+     UNUSED_VARIABLE(wasServiceWorkerLoad);
++#if OS(RISCOS)
++    // riscos: WebKit's own logging is compiled out (ENABLE_RELEASE_LOG is
++    // off); *Set WEBKIT_LOG_FAILED_LOADS 1 lists failed loads and why in
++    // the network task's output (<Wimp$ScrapDir>.WebKitNet<n>).
++    if (getenv("WEBKIT_LOG_FAILED_LOADS") && !error.isCancellation())
++        WTFLogAlways("Load failed: %s: %s (%s %d)", error.failingURL().string().utf8().data(), error.localizedDescription().utf8().data(), error.domain().utf8().data(), error.errorCode());
++#endif
+ 
+     if (shouldCaptureExtraNetworkLoadMetrics())
+         m_connection->removeNetworkLoadInformation(coreIdentifier());
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/NetworkProcess/soup/NetworkProcessMainSoup.cpp webkitgtk-2.44.0/Source/WebKit/NetworkProcess/soup/NetworkProcessMainSoup.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/NetworkProcess/soup/NetworkProcessMainSoup.cpp	2024-03-16 06:45:50.860670800 +0000
 +++ webkitgtk-2.44.0/Source/WebKit/NetworkProcess/soup/NetworkProcessMainSoup.cpp	2026-10-22 20:08:04.887567136 +0100
@@ -596,7 +704,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp webkit
              return makeUnexpected(Error::Timeout);
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp	2024-03-16 06:45:50.872670700 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp	2026-10-23 10:51:18.296414767 +0100
++++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp	2026-11-01 08:46:47.445585331 +0000
 @@ -46,6 +46,26 @@
  #include <gio/gio.h>
  #endif
@@ -624,7 +732,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  #if OS(DARWIN)
  #define MSG_NOSIGNAL 0
  #endif
-@@ -89,11 +109,153 @@
+@@ -89,11 +109,170 @@
      void setNull() { m_isNull = true; }
      bool isNull() const { return m_isNull; }
  
@@ -650,6 +758,22 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  
 +#if OS(RISCOS)
 +enum : uint8_t { RISCOSNoHandle = 0, RISCOSSharedMemory = 1, RISCOSSocket = 2 };
++
++// A trace of every IPC message, for finding where the tasks' conversation
++// stops: *Set WEBKIT_IPC_TRACE 1 before starting the browser. Each task
++// writes it to its own output (the browser's Log, and the WebKitWeb<n>
++// and WebKitNet<n> files in the scrap directory).
++static bool riscosIPCTraceOn()
++{
++    static const bool on = getenv("WEBKIT_IPC_TRACE");
++    return on;
++}
++
++static void riscosIPCTrace(const Connection* connection, const char* direction, MessageName name, size_t size)
++{
++    if (riscosIPCTraceOn())
++        WTFLogAlways("IPC %p %s %s (%zu bytes)", connection, direction, description(name), size);
++}
 +
 +static bool isRISCOSSharedMemory(int fd)
 +{
@@ -680,6 +804,10 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +            // gives: the sender may close its own at once. Let go of it
 +            // once the receiver has surely opened the object itself.
 +            int inFlight = shm_open(name, O_RDWR, 0600);
++            if (inFlight == -1)
++                WTFLogAlways("IPC: can't hold shared memory %s for the receiver: %s", name, safeStrerror(errno).data());
++            else if (riscosIPCTraceOn())
++                WTFLogAlways("IPC: shared memory %s (descriptor %#x) sent", name, fd);
 +            if (inFlight != -1) {
 +                RunLoop::main().dispatchAfter(10_s, [inFlight] {
 +                    close(inFlight);
@@ -702,43 +830,40 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +    }
 +}
 +
-+// sendmsg on a stream: if only part of the message went, send the rest
-+// now (waiting for room), so messages never interleave. -1 only if nothing
-+// was sent (errno as sendmsg's), or on an error part way (ECONNRESET:
-+// the stream is broken, so the connection is treated as closed).
++// Send one whole IPC message on the stream socket.
++//
++// RISC OS has no SCM_RIGHTS: attachments travel inside the message (see
++// riscosExportAttachments), so sendmsg() has nothing to offer here. The
++// message's parts are copied into one buffer and sent with send(), which
++// is Socket_Send, a call every RISC OS network stack has. (sendmsg() would
++// be Socket_Sendmsg_1, which RISC OS on Linux 5.31-5 lacks.) No flags:
++// the stack doesn't know MSG_NOSIGNAL, and UnixLib's send() never raises
++// SIGPIPE anyway.
++//
++// If only part of the message goes, the rest is sent now, waiting for
++// room, so that two messages never interleave. Returns the message's
++// length, or -1 with errno: send()'s if nothing was sent (EAGAIN: the
++// caller tries again when there's room), or ECONNRESET if it failed part
++// way (the stream is broken, so the connection is treated as closed).
 +static ssize_t riscosSendMessage(int fd, const struct msghdr* message)
 +{
-+    ssize_t sent = sendmsg(fd, message, MSG_NOSIGNAL);
-+    if (sent < 0)
-+        return sent;
-+    size_t total = 0;
-+    for (size_t i = 0; i < message->msg_iovlen; ++i)
-+        total += message->msg_iov[i].iov_len;
-+    if (static_cast<size_t>(sent) == total)
-+        return sent;
-+
-+    Vector<uint8_t> rest;
-+    rest.reserveInitialCapacity(total - sent);
-+    size_t skip = sent;
++    Vector<uint8_t> bytes;
 +    for (size_t i = 0; i < message->msg_iovlen; ++i) {
-+        auto* base = static_cast<const uint8_t*>(message->msg_iov[i].iov_base);
-+        size_t length = message->msg_iov[i].iov_len;
-+        if (skip >= length) {
-+            skip -= length;
-+            continue;
-+        }
-+        rest.append(std::span<const uint8_t> { base + skip, length - skip });
-+        skip = 0;
++        auto* part = static_cast<const uint8_t*>(message->msg_iov[i].iov_base);
++        bytes.append(std::span<const uint8_t> { part, message->msg_iov[i].iov_len });
 +    }
++
 +    size_t done = 0;
-+    while (done < rest.size()) {
-+        ssize_t n = send(fd, rest.data() + done, rest.size() - done, MSG_NOSIGNAL);
-+        if (n >= 0) {
-+            done += n;
++    while (done < bytes.size()) {
++        ssize_t sent = send(fd, bytes.data() + done, bytes.size() - done, 0);
++        if (sent >= 0) {
++            done += sent;
 +            continue;
 +        }
 +        if (errno == EINTR)
 +            continue;
++        if (!done)
++            return -1;
 +        if (errno == EAGAIN || errno == EWOULDBLOCK) {
 +            struct pollfd pollfd = { fd, POLLOUT, 0 };
 +            poll(&pollfd, 1, 100);
@@ -747,7 +872,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +        errno = ECONNRESET;
 +        return -1;
 +    }
-+    return total;
++    return done;
 +}
 +
 +// The receiving side: a descriptor of ours for a handle, or -1.
@@ -778,7 +903,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  static_assert(sizeof(MessageInfo) + sizeof(AttachmentInfo) * attachmentMaxAmount <= messageMaxSize, "messageMaxSize is too small.");
  
  void Connection::platformInitialize(Identifier identifier)
-@@ -174,11 +336,18 @@
+@@ -174,11 +353,18 @@
      Vector<Attachment> attachments(attachmentCount);
      RefPtr<WebCore::SharedMemory> oolMessageBody;
  
@@ -797,7 +922,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  
      if (messageInfo.isBodyOutOfLine()) {
          ASSERT(messageInfo.bodySize());
-@@ -188,7 +357,11 @@
+@@ -188,7 +374,11 @@
              return false;
          }
  
@@ -809,7 +934,17 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
          if (!fd) {
              ASSERT_NOT_REACHED();
              return false;
-@@ -235,6 +408,23 @@
+@@ -213,6 +403,9 @@
+     if (!decoder)
+         return false;
+ 
++#if OS(RISCOS)
++    riscosIPCTrace(this, "received", decoder->messageName(), messageInfo.bodySize());
++#endif
+     processIncomingMessage(makeUniqueRefFromNonNullUniquePtr(WTFMove(decoder)));
+ 
+     if (m_readBuffer.size() > messageLength) {
+@@ -235,6 +428,23 @@
  
  static ssize_t readBytesFromSocket(int socketDescriptor, Vector<uint8_t>& buffer, Vector<int>& fileDescriptors)
  {
@@ -833,7 +968,21 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      struct msghdr message;
      memset(&message, 0, sizeof(message));
  
-@@ -298,6 +488,7 @@
+@@ -255,7 +465,13 @@
+     message.msg_iovlen = 1;
+ 
+     while (true) {
++#if OS(RISCOS)
++        // No flags: RISC OS's stacks don't know MSG_NOSIGNAL (and receiving
++        // never raises SIGPIPE).
++        ssize_t bytesRead = recvmsg(socketDescriptor, &message, 0);
++#else
+         ssize_t bytesRead = recvmsg(socketDescriptor, &message, MSG_NOSIGNAL);
++#endif
+ 
+         if (bytesRead < 0) {
+             if (errno == EINTR)
+@@ -298,6 +514,7 @@
      }
  
      return -1;
@@ -841,17 +990,18 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  }
  
  void Connection::readyReadHandler()
-@@ -423,6 +614,9 @@
+@@ -423,6 +640,10 @@
          outputMessage.appendAttachment(handle->releaseHandle());
      }
  
 +#if OS(RISCOS)
 +    riscosExportAttachments(outputMessage);
++    riscosIPCTrace(this, "send", encoder->messageName(), outputMessage.bodySize());
 +#endif
      return sendOutputMessage(outputMessage);
  }
  
-@@ -447,6 +641,17 @@
+@@ -447,6 +668,17 @@
      MallocPtr<char> attachmentFDBuffer;
  
      auto& attachments = outputMessage.attachments();
@@ -869,7 +1019,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      if (!attachments.isEmpty()) {
          int* fdPtr = 0;
  
-@@ -484,6 +689,7 @@
+@@ -484,6 +716,7 @@
          iov[iovLength].iov_len = sizeof(AttachmentInfo) * attachments.size();
          ++iovLength;
      }
@@ -877,7 +1027,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  
      if (!messageInfo.isBodyOutOfLine() && outputMessage.bodySize()) {
          iov[iovLength].iov_base = reinterpret_cast<void*>(outputMessage.body());
-@@ -493,7 +699,11 @@
+@@ -493,7 +726,11 @@
  
      message.msg_iovlen = iovLength;
  
@@ -889,7 +1039,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
          if (errno == EINTR)
              continue;
          if (errno == EAGAIN || errno == EWOULDBLOCK) {
-@@ -548,7 +758,20 @@
+@@ -548,7 +785,20 @@
  SocketPair createPlatformConnection(unsigned options)
  {
      int sockets[2];
@@ -951,8 +1101,8 @@ Binary files orig/webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/mode
 Binary files orig/webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/parser.cpython-313.pyc and webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/parser.cpython-313.pyc differ
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/AuxiliaryProcessMain.h webkitgtk-2.44.0/Source/WebKit/Shared/AuxiliaryProcessMain.h
 --- orig/webkitgtk-2.44.0/Source/WebKit/Shared/AuxiliaryProcessMain.h	2024-03-16 06:45:50.904670700 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/Shared/AuxiliaryProcessMain.h	2026-10-22 20:08:04.886789415 +0100
-@@ -35,6 +35,12 @@
++++ webkitgtk-2.44.0/Source/WebKit/Shared/AuxiliaryProcessMain.h	2026-11-01 08:03:50.358573370 +0000
+@@ -35,6 +35,17 @@
  
  namespace WebKit {
  
@@ -960,6 +1110,11 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/AuxiliaryProcessMain.h webk
 +// riscos: start as a Wimp task (output to <Wimp$ScrapDir>.WebKit<kind><id>),
 +// before anything else in a web or network process's main.
 +void riscosStartTask(const char* kind, const char* taskName, int argc, char** argv);
++
++// riscos: let this task's other threads (IPC, timers, the network) run
++// each time its main thread waits for the Wimp. Call once GTK is set up,
++// in every one of WebKit's tasks (AuxiliaryProcessMain.cpp says why).
++void riscosLetThreadsRunWhileWaiting();
 +#endif
 +
  class AuxiliaryProcessMainCommon {
@@ -1015,8 +1170,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/glib/ProcessExecutablePathG
      if (execDirectory) {
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2024-03-16 06:45:50.948670600 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2026-10-22 20:16:28.781703584 +0100
-@@ -36,6 +36,14 @@
++++ webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2026-11-01 08:03:50.359218286 +0000
+@@ -36,6 +36,15 @@
  #include "unix/BreakpadExceptionHandler.h"
  #endif
  
@@ -1024,6 +1179,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +#include "NetworkProcessMain.h"
 +#include "WebProcessMain.h"
 +#include <gtk/gtk.h>
++#include <sched.h>
 +#include <stdio.h>
 +#include <unixlib/local.h>
 +#endif
@@ -1031,7 +1187,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
  namespace WebKit {
  
  AuxiliaryProcessMainCommon::AuxiliaryProcessMainCommon()
-@@ -52,7 +60,15 @@
+@@ -52,7 +61,15 @@
          return false;
  
      m_parameters.processIdentifier = ObjectIdentifier<WebCore::ProcessIdentifierType>(atoll(argv[1]));
@@ -1047,7 +1203,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
  #if ENABLE(DEVELOPER_MODE)
      if (argc > 3 && argv[3] && !strcmp(argv[3], "--configure-jsc-for-testing"))
          JSC::Config::configureForTesting();
-@@ -60,6 +76,55 @@
+@@ -60,6 +77,88 @@
      return true;
  }
  
@@ -1077,6 +1233,39 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +    g_setenv("RISCOS_GTK_ICONBAR", "0", TRUE);
 +    g_set_application_name(taskName);
 +    gtk_init(nullptr, nullptr);
++    riscosLetThreadsRunWhileWaiting();
++}
++
++// A Wimp task's threads only run while the task itself is running: while
++// its main thread waits in Wimp_PollIdle, they are stopped too. WebKit
++// does much of its work in other threads: each IPC connection is read by
++// a thread of its own, which hands the messages to the main thread. With
++// riscos-gtk's main loop alone, the main thread is back in the Wimp
++// within moments of each wake-up (every 2 cs), so those threads hardly
++// ever get a turn: messages took seconds, timers fired late, and the
++// browser gave up on its network task as unresponsive.
++//
++// So GLib's poll function for the main loop is wrapped: before each wait,
++// the main thread gives way to the task's other threads (sched_yield),
++// and it waits for at most 2 cs at a time, then returns to GLib (which
++// just calls it again if nothing is due). riscos-gtk's own poll function
++// does the waiting.
++static GPollFunc riscosGtkPoll;
++
++static gint riscosPollLettingThreadsRun(GPollFD* fds, guint numberOfFds, gint timeout)
++{
++    const gint slice = 20; // ms: riscos-gtk's own interval for checking descriptors
++    sched_yield();
++    return riscosGtkPoll(fds, numberOfFds, (timeout < 0 || timeout > slice) ? slice : timeout);
++}
++
++void riscosLetThreadsRunWhileWaiting()
++{
++    GPollFunc current = g_main_context_get_poll_func(nullptr);
++    if (current == riscosPollLettingThreadsRun)
++        return; // already done
++    riscosGtkPoll = current;
++    g_main_context_set_poll_func(nullptr, riscosPollLettingThreadsRun);
 +}
 +#endif
 +
@@ -1105,8 +1294,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
      struct sigaction signalAction;
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp	2024-03-16 06:45:51.040670400 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp	2026-10-22 21:57:59.054938861 +0100
-@@ -47,6 +47,16 @@
++++ webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp	2026-11-01 08:03:50.359773418 +0000
+@@ -47,6 +47,17 @@
  #include "ProcessProviderLibWPE.h"
  #endif
  
@@ -1116,6 +1305,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLau
 +// inherit descriptors: the child's end of the connection goes as the
 +// socket's handle on its command line (riscos-unixlib-web W7), and the
 +// child adopts it (AuxiliaryProcessMain.cpp).
++#include "AuxiliaryProcessMain.h"
 +#include <gdk/gdkriscos.h>
 +#include <unixlib/local.h>
 +#endif
@@ -1123,11 +1313,14 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLau
  #if !USE(SYSTEM_MALLOC) && OS(LINUX)
  #include <bmalloc/valgrind.h>
  #endif
-@@ -122,7 +132,16 @@
+@@ -122,7 +133,19 @@
      IPC::SocketPair socketPair = IPC::createPlatformConnection(connectionOptions());
  
      GUniquePtr<gchar> processIdentifier(g_strdup_printf("%" PRIu64, m_launchOptions.processIdentifier.toUInt64()));
 +#if OS(RISCOS)
++    // The browser's own task talks to the new one through a thread too.
++    riscosLetThreadsRunWhileWaiting();
++
 +    int clientSocketHandle = __unixlib_socket_release(socketPair.client);
 +    if (clientSocketHandle == -1) {
 +        g_error("Can't release socket %d for the new task: %s", socketPair.client, g_strerror(errno));
@@ -1140,7 +1333,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLau
  
  #if USE(LIBWPE) && !ENABLE(BUBBLEWRAP_SANDBOX)
      if (ProcessProviderLibWPE::singleton().isEnabled()) {
-@@ -208,6 +227,20 @@
+@@ -208,6 +231,20 @@
      // must not use a child setup fuction.
      //
      // Please keep this comment in sync with the duplicate comment in XDGDBusProxy::launch.
@@ -1161,7 +1354,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLau
      GRefPtr<GSubprocessLauncher> launcher = adoptGRef(g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_INHERIT_FDS));
      g_subprocess_launcher_take_fd(launcher.get(), socketPair.client, socketPair.client);
  
-@@ -255,7 +288,9 @@
+@@ -255,7 +292,9 @@
      if (!m_processID)
          return;
  
@@ -1272,8 +1465,8 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.h webkitgtk-
  typedef struct _BrowserWindow        BrowserWindow;
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2024-03-16 06:45:51.328670000 +0000
-+++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2026-10-22 20:16:28.782418067 +0100
-@@ -972,8 +972,23 @@
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2026-11-01 08:22:38.739179109 +0000
+@@ -972,8 +972,50 @@
      gtk_widget_show(GTK_WIDGET(mainWindow));
  }
  
@@ -1281,23 +1474,50 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
 +/* riscos: settings, fonts, the Log and file names as riscos-gtk programs
 +   have them (<MiniBrowser$Dir> is set by !Run) */
 +#include <riscos-gtk/app.h>
++/* GIO's TLS (https) through RISC OS's AcornSSL module (riscos-webkit's
++   gio-acornssl) */
++#include <gio-acornssl.h>
 +/* WebKit (AuxiliaryProcessMain.cpp): this program is WebKit's web and
 +   network processes too */
 +int riscos_webkit_process_main(int argc, char **argv);
++
++/* riscos_gtk_app_init turns RISC OS file names in the arguments into Unix
++   ones, and takes a web address for one ("http:" looks like a filing
++   system): http://example.org/ became /http:..example/org. So addresses
++   (anything with "://") are put back as they were given. */
++static void riscos_app_init_keeping_uris(int *argc, char ***argv)
++{
++    int count = *argc;
++    char **given = g_new0(char *, count);
++    for (int i = 1; i < count; i++)
++        if (strstr((*argv)[i], "://"))
++            given[i] = g_strdup((*argv)[i]);
++
++    riscos_gtk_app_init("MiniBrowser", argc, argv);
++
++    for (int i = 1; i < count; i++) {
++        if (given[i] && *argc == count)
++            (*argv)[i] = given[i]; /* kept for the program's life, as argv is */
++        else
++            g_free(given[i]);
++    }
++    g_free(given);
++}
 +#endif
 +
  int main(int argc, char *argv[])
  {
 +#ifdef __riscos__
++    gio_acornssl_register();
 +    int helper = riscos_webkit_process_main(argc, argv);
 +    if (helper != -1)
 +        return helper;
-+    riscos_gtk_app_init("MiniBrowser", &argc, &argv);
++    riscos_app_init_keeping_uris(&argc, &argv);
 +#endif
  #if ENABLE_DEVELOPER_MODE
      g_setenv("WEBKIT_INJECTED_BUNDLE_PATH", WEBKIT_INJECTED_BUNDLE_PATH, FALSE);
  #endif
-@@ -997,6 +1012,11 @@
+@@ -997,6 +1039,11 @@
      webkit_settings_set_enable_developer_extras(webkitSettings, TRUE);
      webkit_settings_set_enable_webgl(webkitSettings, TRUE);
      webkit_settings_set_enable_media_stream(webkitSettings, TRUE);

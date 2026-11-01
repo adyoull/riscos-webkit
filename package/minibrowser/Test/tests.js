@@ -60,12 +60,25 @@
     tr.appendChild(a); tr.appendChild(b); table.appendChild(tr);
     return function (ok, detail) { b.textContent = (ok ? 'PASS' : 'FAIL') + ': ' + detail; b.className = ok ? 'pass' : 'fail'; };
   };
-  var timer = asyncRow('Timer (setTimeout 200 ms)');
-  var t0 = performance.now();
-  setTimeout(function () {
-    var ms = Math.round(performance.now() - t0);
-    timer(ms >= 190 && ms < 2000, 'after ' + ms + ' ms');
-  }, 200);
+  // Timers: once the page has loaded (so loading doesn't hold them up),
+  // five 200 ms timers one after another. Each should fire after 200 ms
+  // plus the time the task takes to wake (a few cs): the slowest is shown.
+  var timer = asyncRow('Timer (setTimeout 200 ms, 5 times after loading)');
+  window.addEventListener('load', function () {
+    var slowest = 0, fastest = Infinity, left = 5;
+    function next() {
+      var t0 = performance.now();
+      setTimeout(function () {
+        var ms = Math.round(performance.now() - t0);
+        slowest = Math.max(slowest, ms);
+        fastest = Math.min(fastest, ms);
+        if (--left > 0)
+          return next();
+        timer(fastest >= 190 && slowest < 400, fastest + ' to ' + slowest + ' ms');
+      }, 200);
+    }
+    next();
+  });
   var promise = asyncRow('Promises and async functions');
   (async function () { var v = await new Promise(r => setTimeout(() => r(7), 10)); return v * 6; })()
     .then(v => promise(v === 42, 'got ' + v), e => promise(false, String(e)));

@@ -1,44 +1,79 @@
 # riscos-webkit
 
-WebKit for RISC OS: the start of a web browser port. Built with
-riscos-crossdev (GCCSDK GCC 10.2, `arm-riscos-gnueabihf`, static) and
-riscos-unixlib-web (an experimental UnixLib for this port only).
+WebKit for RISC OS: a web browser port. WebKitGTK 2.44.0 on riscos-gtk
+(GTK 3), built with riscos-crossdev (GCCSDK GCC 10.2,
+`arm-riscos-gnueabihf`, static) and riscos-unixlib-web (an experimental
+UnixLib for this port only). The program is GTK's MiniBrowser, packaged as
+`!MiniBrowser`.
 
 **Private, work in progress.** AI (Anthropic's Claude) has been used as a
 coding assistant on this port.
 
-## Now: JavaScriptCore on its own
+## What works (RISC OS 5.31 on Linux test bed, November 2026)
 
-WebKitGTK 2.44.0's JSCOnly port: the `jsc` shell, interpreter only
-(CLoop: no JIT, no WebAssembly), static, system malloc, ICU 74.2 linked
-in. 2.44 is the newest WebKit that builds with GCC 10.2 (2.46 needs GCC
-12.2 and C++23) and the last that draws with Cairo.
+- WebKit's three processes run as three Wimp tasks (the browser, web
+  content, network), talking over loopback sockets, with shared memory
+  passed by name.
+- Pages are drawn in software into shared memory and shown by GTK.
+- HTML, CSS (flexbox, grid, gradients, shadows), web fonts, JavaScript
+  (interpreter, no JIT), Intl, canvas, SVG; PNG, JPEG, GIF and WebP
+  pictures; forms and typing; links, Back.
+- http and https; https through RISC OS's AcornSSL module (`gio-acornssl/`).
+
+Not yet: video and audio (Reel), JIT, a native RISC OS front end, the Web
+Inspector, shared libraries (each task loads its own 120 MB copy).
+
+## Building
 
 ```sh
-build/fetch-sources.sh     # WebKitGTK and ICU from Ubuntu's archive, checked
-build/build-icu.sh         # ICU: host tools, then static RISC OS libraries
-build/build-jsc.sh         # jsc -> build/work/jsc,ff8
-build/package-jsctest.sh   # out/JSCTest.zip for the Pi
+build/fetch-sources.sh        # WebKitGTK, ICU and the libraries, from Ubuntu's archive (checked)
+build/build-icu.sh            # ICU: host tools, then static RISC OS libraries
+build/build-deps.sh           # libxml2, sqlite, libwebp, libsoup 3, HarfBuzz... into the sysroot
+build/build-gio-acornssl.sh   # GIO's TLS on AcornSSL, into the sysroot
+build/build-webkit.sh         # WebKitGTK and MiniBrowser (hours; a 4 GB swap file helps)
+build/package-minibrowser.sh  # build/out/!MiniBrowser and MiniBrowser-<commit>.zip
 ```
 
 Settings in `build/env.sh`: `RCD_DIR` (riscos-crossdev with its
-toolchain), `UNIXLIB_WEB` (riscos-unixlib-web, `make lib` done).
+toolchain), `UNIXLIB_WEB` (riscos-unixlib-web, `make lib` done),
+`GTK_SDK`, `MESA_DEVKIT`. After changing WebKit's sources in
+`build/work/webkit`, `ninja MiniBrowser` in `build/work/webkit-build`
+rebuilds; regenerate the patch with
+`cd build/work/webkit && diff -ruN orig/webkitgtk-2.44.0 webkitgtk-2.44.0`.
 
-## Patches
+## The parts
 
-- `patches/webkitgtk-2.44.0-riscos.diff`: `OS(RISCOS)` (a Unix-like
-  system without `__unix__`); no Capstone disassembler; machine context
-  from UnixLib's `mcontext_t` (`gregs[16]`); threads suspended for the
-  garbage collector through UnixLib's `pthread_suspend_thread` /
-  `pthread_get_thread_registers` (not signals); no `statvfs`, no
-  `mincore`.
-- `patches/icu-74.2-riscos.diff`: `config/mh-unknown` from `mh-linux`.
+- `patches/webkitgtk-2.44.0-riscos.diff`: WebKit for RISC OS. Every change
+  is under `OS(RISCOS)` (or `__riscos__`) and says why. The main ones:
+  - processes as Wimp tasks (`ProcessLauncherGLib.cpp`,
+    `AuxiliaryProcessMain.cpp`): one program is all three; started with
+    Wimp_StartTask through riscos-gtk's `g_spawn`; the socket's handle on
+    the command line; each task's main thread gives way to its other
+    threads before it waits for the Wimp (`riscosLetThreadsRunWhileWaiting`);
+  - IPC (`ConnectionUnix.cpp`): attachments as handles in the message
+    (sockets released and adopted, shared memory by name), messages sent
+    whole with `send()`; `*Set WEBKIT_IPC_TRACE 1` logs every message;
+  - `platform/graphics/riscos/PlatformDisplayRISCOS.h`: a display with
+    no EGL (drawing is in software);
+  - `*Set WEBKIT_LOG_FAILED_LOADS 1` logs failed loads and why
+    (`NetworkResourceLoader.cpp`);
+  - MiniBrowser: riscos-gtk's start-up, keeping web addresses given as
+    arguments, AcornSSL registered first.
+- `gio-acornssl/`: GIO's TLS backend on AcornSSL (see the top of
+  `gio-acornssl.c`). AcornSSL checks certificates itself and asks the
+  user about ones it can't verify.
+- `patches/libepoxy-riscos.diff`, `patches/icu-74.2-riscos.diff`.
+- `package/minibrowser/`: the application's !Run etc. and the test page
+  (`Test/`).
 
-Needs riscos-unixlib-web with W3 (suspend really suspends) and W5
-(`mkdtemp`).
+Each task's output goes to `<Wimp$ScrapDir>.MiniBrowser.Log`,
+`<Wimp$ScrapDir>.WebKitWeb<n>` and `<Wimp$ScrapDir>.WebKitNet<n>`.
 
 ## Tests
 
-`tests/riscos/`: JavaScript tests (basics and ICU, garbage collection,
-async and timers, threads with Atomics, timings) and Obey files, packed
-into JSCTest.zip.
+- `tests/host/gio-acornssl/run.sh`: gio-acornssl on Linux, with a stand-in
+  for AcornSSL, blocking and asynchronous, against a local web server.
+- `tests/riscos/`: JavaScript tests (JSCTest.zip, `build/build-jsc.sh`,
+  `build/package-jsctest.sh`).
+- `package/minibrowser/Test/index.html`: the browser's own start page
+  (layout, text, JavaScript checks, canvas, a form).

@@ -14,6 +14,7 @@ B=$WORK/webkit-build
 SRC=$S/webkitgtk-$WEBKIT_VERSION
 step=${1:-all}
 [ -f "$P/lib/libsoup-3.0.a" ] || { echo "run build/build-deps.sh first" >&2; exit 1; }
+[ -f "$P/lib/libgio-acornssl.a" ] || { echo "run build/build-gio-acornssl.sh first" >&2; exit 1; }
 if [ ! -d "$SRC" ]; then
   mkdir -p "$S"
   tar xJf "$DL/$WEBKIT_TARBALL" -C "$S"
@@ -24,11 +25,19 @@ fi
 # which finds the functions at run time, so nothing else would pull Mesa
 # in (riscos-gtk's devkit asks the same of GL programs). Without it,
 # eglQueryString wasn't found on the Pi and the browser stopped.
+# -u WebKitResourcesGResourceBundle_get_resource: WebKit's built-in files
+# (the missing-image picture, the text area's resize corner...) are a
+# GResource bundle that registers itself from a constructor. Nothing calls
+# into that object, so a static link left it out, and the web process
+# reported "g_bytes_get_data: assertion 'bytes != NULL'" on bbc.co.uk.
+# (The Web Inspector's bundle, InspectorGResourceBundle, is left out: no
+# inspector yet, and it's several MB.)
 # Static linking: CMake's Find modules link each library without the
 # libraries it needs itself (GLib without PCRE2, libffi, libintl...), so
 # every library's full --static list goes at the end of every link line.
 PCS="gtk+-3.0 libsoup-3.0 libxml-2.0 sqlite3 libwebp libwebpdemux harfbuzz-icu icu-uc icu-i18n egl glesv2 epoxy libgcrypt libtasn1 libpsl libnghttp2 fontconfig freetype2 libpng libjpeg zlib"
-STATIC_LIBS="$($PKG_CONFIG --libs $PCS | sed "s/ -pthread//g") -lgpg-error $P/lib/libicudata.a -lstdc++ -lm"
+# gio-acornssl (build/build-gio-acornssl.sh) first: it needs GIO.
+STATIC_LIBS="-lgio-acornssl $($PKG_CONFIG --libs $PCS | sed "s/ -pthread//g") -lgpg-error $P/lib/libicudata.a -lstdc++ -lm"
 MAP="-fmacro-prefix-map=$SRC=webkit-$WEBKIT_VERSION -fmacro-prefix-map=$B=build -ffile-prefix-map=$SRC=webkit-$WEBKIT_VERSION -ffile-prefix-map=$B=build"
 INC="-isystem $UL_INC"
 
@@ -58,7 +67,7 @@ cmake -G Ninja -S "$SRC" -B "$B" \
   -DENABLE_WEBASSEMBLY=OFF -DENABLE_SAMPLING_PROFILER=OFF -DUSE_SYSTEM_MALLOC=ON \
   -DENABLE_API_TESTS=OFF -DDEVELOPER_MODE=OFF \
   -DCMAKE_C_FLAGS="$INC $MAP" -DCMAKE_CXX_FLAGS="$INC $MAP" \
-  -DCMAKE_EXE_LINKER_FLAGS="-L$UL_LIB -L$P/lib -Wl,-u,eglGetProcAddress" \
+  -DCMAKE_EXE_LINKER_FLAGS="-L$UL_LIB -L$P/lib -Wl,-u,eglGetProcAddress -Wl,-u,WebKitResourcesGResourceBundle_get_resource" \
   -DCMAKE_CXX_STANDARD_LIBRARIES="$STATIC_LIBS" -DCMAKE_C_STANDARD_LIBRARIES="$STATIC_LIBS" \
   > "$B/../webkit-configure.log" 2>&1 || {
     grep -B2 -A8 "CMake Error" "$B/../webkit-configure.log" | head -60; exit 1; }
