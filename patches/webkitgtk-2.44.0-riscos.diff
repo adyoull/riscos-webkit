@@ -587,21 +587,19 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/NetworkProcess/soup/NetworkProcess
  
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp	2024-03-16 06:45:50.868670700 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp	2026-10-22 20:10:03.240382759 +0100
-@@ -44,6 +44,12 @@
++++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp	2026-11-01 09:42:56.878771004 +0000
+@@ -44,6 +44,10 @@
  #include <wtf/text/WTFString.h>
  #include <wtf/threads/BinarySemaphore.h>
  
 +#if OS(RISCOS)
-+#include <gdk/gdk.h>
-+#include <kernel.h>
-+#include <swis.h>
++#include "RISCOSWimp.h"
 +#endif
 +
  #if PLATFORM(COCOA)
  #include "MachMessage.h"
  #endif
-@@ -86,6 +92,34 @@
+@@ -86,6 +90,24 @@
      std::unique_ptr<Decoder> decoder;
  };
  
@@ -614,29 +612,19 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp webkit
 +// it next polls; messages sent to this task in between are missed). Other
 +// threads may wait as they like: the main loop polls meanwhile.
 +static constexpr Seconds riscosWaitSlice { 20_ms };
++using WebKit::riscosLetOtherTasksRun; // (RISCOSWimp.h)
 +
 +static ApproximateTime riscosSliceEnd(ApproximateTime deadline)
 +{
 +    return std::min(deadline, ApproximateTime::now() + riscosWaitSlice);
 +}
 +
-+static void riscosLetOtherTasksRun()
-+{
-+    // A Wimp task exists once GDK has a display (riscos-gtk's Wimp_Initialise).
-+    if (!isMainThread() || !gdk_display_get_default())
-+        return;
-+    static int block[64];
-+    int reason;
-+    // Wimp_Poll (PRM): mask bits 1-12, 13 (poll word) and 17-19 (messages)
-+    // set: only a null event comes back, once the other tasks have run.
-+    _swix(Wimp_Poll, _INR(0, 1) | _OUT(0), 0x3FFE | (7 << 17), block, &reason);
-+}
 +#endif
 +
  class Connection::SyncMessageState {
  public:
      static std::unique_ptr<SyncMessageState, SyncMessageStateRelease> get(SerialFunctionDispatcher&);
-@@ -98,7 +132,18 @@
+@@ -98,7 +120,18 @@
  
      bool wait(Timeout timeout)
      {
@@ -655,7 +643,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp webkit
      }
  
      // Returns true if this message will be handled on a client thread that is currently
-@@ -481,7 +526,14 @@
+@@ -481,7 +514,14 @@
              return Error::InvalidConnection;
          if (m_outgoingMessages.isEmpty())
              return Error::NoError;
@@ -670,7 +658,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp webkit
      } while (!timeout.didTimeOut());
      return Error::Timeout;
  }
-@@ -695,7 +747,14 @@
+@@ -695,7 +735,14 @@
      }
  
      // Now wait for it to be set.
@@ -685,7 +673,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp webkit
          // Handle any messages that are blocked on a response from us.
          bool wasMessageToWaitForAlreadyDispatched = false;
          m_syncState->dispatchMessages([&](auto nameOfMessageToDispatch, uint64_t destinationOfMessageToDispatch) {
-@@ -726,7 +785,16 @@
+@@ -726,7 +773,16 @@
              return makeUnexpected(Error::InvalidConnection);
          }
  
@@ -1120,6 +1108,83 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/AuxiliaryProcessMain.h webk
  class AuxiliaryProcessMainCommon {
  public:
      AuxiliaryProcessMainCommon();
+diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h
+--- orig/webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h	2026-11-01 10:00:05.146194137 +0000
+@@ -0,0 +1,73 @@
++/*
++ * RISCOSWimp.h - riscos-webkit: letting the other Wimp tasks run.
++ *
++ * RISC OS's desktop is co-operative: while one task runs, no other task
++ * does, until it calls Wimp_Poll. WebKit's tasks sometimes run for long
++ * stretches (waiting for a reply from another task, or a page's
++ * JavaScript), and the other tasks, including WebKit's own, must get a
++ * turn meanwhile.
++ *
++ * Copyright (c) 2026 Andrew Youll. LGPL-2.1-or-later, as WebKitGTK.
++ */
++#pragma once
++
++#if OS(RISCOS)
++
++#include <gdk/gdk.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <kernel.h>
++#include <swis.h>
++#include <wtf/MainThread.h>
++
++namespace WebKit {
++
++// One Wimp_Poll that comes back with nothing but a null event, once the
++// other tasks have had their turn. Every event except the null event is
++// masked (PRM: bits 1-12, 13 the poll word, 17-19 messages), so nothing
++// arrives that this task's GTK main loop would have to handle here, in
++// the middle of something else (a message sent to this task meanwhile is
++// missed, so keep these calls to times when the task is busy anyway).
++// Only the main thread polls the Wimp, and
++// only once riscos-gtk has made this program a Wimp task.
++inline void riscosLetOtherTasksRun();
++
++// *Set WEBKIT_LOG_BUSY 1: each task logs when it has kept the processor
++// for more than half a second between Wimp polls (to its output: the
++// browser's Log, WebKitWeb<n>, WebKitNet<n>), and where it then polled.
++// Call riscosBusyCheck() just before a Wimp poll and riscosBusyStart()
++// just after.
++inline double& riscosBusySince()
++{
++    static double since; // seconds; one for the whole program (an inline function's static)
++    return since;
++}
++
++inline void riscosBusyStart()
++{
++    riscosBusySince() = g_get_monotonic_time() / 1e6;
++}
++
++inline void riscosBusyCheck(const char* where)
++{
++    static const bool logging = getenv("WEBKIT_LOG_BUSY");
++    double since = riscosBusySince();
++    double now = g_get_monotonic_time() / 1e6;
++    if (logging && since && now - since > 0.5)
++        fprintf(stderr, "Busy for %.2f s, then polled the Wimp from %s\n", now - since, where);
++}
++
++inline void riscosLetOtherTasksRun()
++{
++    if (!isMainThread() || !gdk_display_get_default())
++        return;
++    static int block[64];
++    int reason;
++    riscosBusyCheck("a wait");
++    _swix(Wimp_Poll, _INR(0, 1) | _OUT(0), 0x3FFE | (7 << 17), block, &reason);
++    riscosBusyStart();
++}
++
++} // namespace WebKit
++
++#endif
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in webkitgtk-2.44.0/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in
 --- orig/webkitgtk-2.44.0/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in	2024-03-16 06:45:50.928670600 +0000
 +++ webkitgtk-2.44.0/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in	2026-10-22 16:45:54.566340914 +0100
@@ -1170,8 +1235,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/glib/ProcessExecutablePathG
      if (execDirectory) {
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2024-03-16 06:45:50.948670600 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2026-11-01 08:03:50.359218286 +0000
-@@ -36,6 +36,15 @@
++++ webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2026-11-01 10:00:05.146884772 +0000
+@@ -36,6 +36,16 @@
  #include "unix/BreakpadExceptionHandler.h"
  #endif
  
@@ -1179,6 +1244,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +#include "NetworkProcessMain.h"
 +#include "WebProcessMain.h"
 +#include <gtk/gtk.h>
++#include "RISCOSWimp.h"
 +#include <sched.h>
 +#include <stdio.h>
 +#include <unixlib/local.h>
@@ -1187,7 +1253,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
  namespace WebKit {
  
  AuxiliaryProcessMainCommon::AuxiliaryProcessMainCommon()
-@@ -52,7 +61,15 @@
+@@ -52,7 +62,15 @@
          return false;
  
      m_parameters.processIdentifier = ObjectIdentifier<WebCore::ProcessIdentifierType>(atoll(argv[1]));
@@ -1203,7 +1269,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
  #if ENABLE(DEVELOPER_MODE)
      if (argc > 3 && argv[3] && !strcmp(argv[3], "--configure-jsc-for-testing"))
          JSC::Config::configureForTesting();
-@@ -60,6 +77,88 @@
+@@ -60,6 +78,91 @@
      return true;
  }
  
@@ -1256,7 +1322,10 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +{
 +    const gint slice = 20; // ms: riscos-gtk's own interval for checking descriptors
 +    sched_yield();
-+    return riscosGtkPoll(fds, numberOfFds, (timeout < 0 || timeout > slice) ? slice : timeout);
++    riscosBusyCheck("the main loop");
++    gint result = riscosGtkPoll(fds, numberOfFds, (timeout < 0 || timeout > slice) ? slice : timeout);
++    riscosBusyStart();
++    return result;
 +}
 +
 +void riscosLetThreadsRunWhileWaiting()
@@ -1421,13 +1490,71 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/InjectedBundle/Injected
  
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp	2024-03-16 06:45:51.188670200 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp	2026-10-22 20:08:04.887095598 +0100
-@@ -87,6 +87,10 @@
++++ webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp	2026-11-01 09:42:56.839110232 +0000
+@@ -40,9 +40,56 @@
+ #include <pal/crypto/gcrypt/Initialization.h>
+ #endif
+ 
++#if OS(RISCOS)
++#include "RISCOSWimp.h"
++#include <JavaScriptCore/JSCConfig.h>
++#include <JavaScriptCore/VM.h>
++#include <WebCore/CommonVM.h>
++#include <pthread.h>
++#include <unistd.h>
++#endif
++
+ namespace WebKit {
+ using namespace WebCore;
+ 
++#if OS(RISCOS)
++// A page's JavaScript can keep the web task busy for seconds, and while it
++// runs no other task does (the desktop is co-operative): the network task
++// then can't fetch what the page asks for (TLS handshakes failed on
++// bbc.com), and the desktop stops. So JavaScript lets the other tasks run
++// every 50 ms (riscosLetOtherTasksRun).
++//
++// It uses JavaScriptCore's own way to interrupt running code: a "trap"
++// fired from another thread is noticed by the running JavaScript at its
++// next loop or call, which then calls g_jscConfig.shellTimeoutCheckCallback
++// (the jsc shell's timeout check uses the same trap).
++static constexpr useconds_t riscosJavaScriptSliceMicroseconds = 50000;
++
++static void riscosJavaScriptTrap(JSC::VM&)
++{
++    riscosLetOtherTasksRun();
++}
++
++static void* riscosJavaScriptTimer(void*)
++{
++    while (true) {
++        usleep(riscosJavaScriptSliceMicroseconds);
++        if (JSC::VM* vm = WebCore::commonVMOrNull())
++            vm->traps().fireTrap(JSC::VMTraps::NeedShellTimeoutCheck);
++    }
++    return nullptr;
++}
++
++// Before JavaScriptCore starts (its settings are read-only after that).
++static void riscosLetOtherTasksRunDuringJavaScript()
++{
++    g_jscConfig.shellTimeoutCheckCallback = riscosJavaScriptTrap; // (a macro for JSC::Config)
++    pthread_t timer;
++    if (!pthread_create(&timer, nullptr, riscosJavaScriptTimer, nullptr))
++        pthread_detach(timer);
++}
++#endif
++
+ class WebProcessMainGtk final: public AuxiliaryProcessMainBase<WebProcess> {
+ public:
+     bool platformInitialize() override
+@@ -87,6 +134,11 @@
      // This call needs to happen before any threads begin execution
      unsetenv("GTK_THEME");
  
 +#if OS(RISCOS)
 +    riscosStartTask("Web", "WebKit web content", argc, argv);
++    riscosLetOtherTasksRunDuringJavaScript();
 +#endif
 +
      return AuxiliaryProcessMain<WebProcessMainGtk>(argc, argv);
@@ -1465,7 +1592,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.h webkitgtk-
  typedef struct _BrowserWindow        BrowserWindow;
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2024-03-16 06:45:51.328670000 +0000
-+++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2026-11-01 08:22:38.739179109 +0000
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2026-11-01 09:21:15.864981607 +0000
 @@ -972,8 +972,50 @@
      gtk_widget_show(GTK_WIDGET(mainWindow));
  }

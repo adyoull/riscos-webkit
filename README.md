@@ -57,10 +57,14 @@ rebuilds; regenerate the patch with
     no EGL (drawing is in software);
   - `*Set WEBKIT_LOG_FAILED_LOADS 1` logs failed loads and why
     (`NetworkResourceLoader.cpp`);
+  - letting other tasks run (`Shared/RISCOSWimp.h`): while waiting for
+    another task, and every 50 ms while JavaScript runs (a JavaScriptCore
+    trap, `WebProcessMainGtk.cpp`); `*Set WEBKIT_LOG_BUSY 1` logs each time
+    a task kept the processor for over half a second;
   - MiniBrowser: riscos-gtk's start-up, keeping web addresses given as
     arguments, AcornSSL registered first.
 - `gio-acornssl/`: GIO's TLS backend on AcornSSL (see the top of
-  `gio-acornssl.c`). AcornSSL checks certificates itself and asks the
+  `gio-acornssl.c`); each turn takes a handshake as far as it gets in 40 ms. AcornSSL checks certificates itself and asks the
   user about ones it can't verify.
 - `patches/libepoxy-riscos.diff`, `patches/icu-74.2-riscos.diff`.
 - `package/minibrowser/`: the application's !Run etc. and the test page
