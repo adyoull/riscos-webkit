@@ -557,16 +557,73 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/unix/SharedMemoryUnix.cp
      instance->m_data = data;
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp webkitgtk-2.44.0/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp	2024-03-16 06:45:50.848670700 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp	2026-11-01 08:52:36.267955213 +0000
-@@ -1101,6 +1101,13 @@
++++ webkitgtk-2.44.0/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp	2026-11-01 10:46:16.702331368 +0000
+@@ -127,6 +127,25 @@
+     data.delayedReply = nullptr;
+ }
+ 
++#if OS(RISCOS)
++// riscos: WebKit's own logging is compiled out (ENABLE_RELEASE_LOG is off).
++// *Set WEBKIT_LOG_LOADS 1 lists every load as it starts ("Load started") and ends
++// ("Load ended", with how), and
++// *Set WEBKIT_LOG_FAILED_LOADS 1 just the failed ones and why, in the
++// network task's output (<Wimp$ScrapDir>.WebKitNet<n>).
++static bool riscosLogLoads()
++{
++    static const bool on = getenv("WEBKIT_LOG_LOADS");
++    return on;
++}
++
++static bool riscosLogFailedLoads()
++{
++    static const bool on = getenv("WEBKIT_LOG_FAILED_LOADS");
++    return on || riscosLogLoads();
++}
++#endif
++
+ NetworkResourceLoader::NetworkResourceLoader(NetworkResourceLoadParameters&& parameters, NetworkConnectionToWebProcess& connection, CompletionHandler<void(const ResourceError&, const ResourceResponse, Vector<uint8_t>&&)>&& synchronousReply)
+     : m_parameters { WTFMove(parameters) }
+     , m_connection { connection }
+@@ -162,6 +181,12 @@
+     }
+     if (synchronousReply)
+         m_synchronousLoadData = makeUnique<SynchronousLoadData>(WTFMove(synchronousReply));
++#if OS(RISCOS)
++    // riscos: here rather than in start(): some loads begin elsewhere
++    // (from the cache, or after a service worker).
++    if (riscosLogLoads())
++        WTFLogAlways("Load started: %s", originalRequest().url().string().utf8().data());
++#endif
+ }
+ 
+ NetworkResourceLoader::~NetworkResourceLoader()
+@@ -206,6 +231,7 @@
+     return !!m_synchronousLoadData;
+ }
+ 
++
+ void NetworkResourceLoader::start()
+ {
+     startRequest(originalRequest());
+@@ -516,6 +542,12 @@
+ {
+     ASSERT(RunLoop::isMain());
+     LOADER_RELEASE_LOG("cleanup: (result=%u)", static_cast<unsigned>(result));
++#if OS(RISCOS)
++    if (riscosLogLoads()) {
++        static const char* const how[] = { "unknown", "success", "failure", "cancelled" };
++        WTFLogAlways("Load ended (%s): %s", how[static_cast<unsigned>(result)], originalRequest().url().string().utf8().data());
++    }
++#endif
+ 
+     NetworkActivityTracker::CompletionCode code { };
+     switch (result) {
+@@ -1101,6 +1133,10 @@
      wasServiceWorkerLoad = !!m_serviceWorkerFetchTask;
      LOADER_RELEASE_LOG_ERROR("didFailLoading: (wasServiceWorkerLoad=%d, isTimeout=%d, isCancellation=%d, isAccessControl=%d, errorCode=%d)", wasServiceWorkerLoad, error.isTimeout(), error.isCancellation(), error.isAccessControl(), error.errorCode());
      UNUSED_VARIABLE(wasServiceWorkerLoad);
 +#if OS(RISCOS)
-+    // riscos: WebKit's own logging is compiled out (ENABLE_RELEASE_LOG is
-+    // off); *Set WEBKIT_LOG_FAILED_LOADS 1 lists failed loads and why in
-+    // the network task's output (<Wimp$ScrapDir>.WebKitNet<n>).
-+    if (getenv("WEBKIT_LOG_FAILED_LOADS") && !error.isCancellation())
++    if (riscosLogFailedLoads() && !error.isCancellation())
 +        WTFLogAlways("Load failed: %s: %s (%s %d)", error.failingURL().string().utf8().data(), error.localizedDescription().utf8().data(), error.domain().utf8().data(), error.errorCode());
 +#endif
  
@@ -587,7 +644,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/NetworkProcess/soup/NetworkProcess
  
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp	2024-03-16 06:45:50.868670700 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp	2026-11-01 09:42:56.878771004 +0000
++++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp	2026-11-01 10:29:30.119185780 +0000
 @@ -44,6 +44,10 @@
  #include <wtf/text/WTFString.h>
  #include <wtf/threads/BinarySemaphore.h>
@@ -607,10 +664,10 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp webkit
 +// riscos: WebKit's processes are separate Wimp tasks, and a task only gets
 +// the processor when the one that has it calls Wimp_Poll. A main thread
 +// waiting for another process must keep calling it, or that process never
-+// runs to answer. Waits are cut into slices; between them, one Wimp_Poll
-+// with only null events enabled (the main loop gets the other events when
-+// it next polls; messages sent to this task in between are missed). Other
-+// threads may wait as they like: the main loop polls meanwhile.
++// runs to answer. Waits are cut into slices; between them, one poll of the
++// Wimp (riscosLetOtherTasksRun, RISCOSWimp.h: events for this task are
++// queued for the main loop). Other threads may wait as they like: the main
++// loop polls meanwhile.
 +static constexpr Seconds riscosWaitSlice { 20_ms };
 +using WebKit::riscosLetOtherTasksRun; // (RISCOSWimp.h)
 +
@@ -1110,8 +1167,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/AuxiliaryProcessMain.h webk
      AuxiliaryProcessMainCommon();
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h
 --- orig/webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h	1970-01-01 01:00:00.000000000 +0100
-+++ webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h	2026-11-01 10:00:05.146194137 +0000
-@@ -0,0 +1,73 @@
++++ webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h	2026-11-01 10:29:19.633718639 +0000
+@@ -0,0 +1,82 @@
 +/*
 + * RISCOSWimp.h - riscos-webkit: letting the other Wimp tasks run.
 + *
@@ -1130,20 +1187,28 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h webkitgtk-2.44
 +#include <gdk/gdk.h>
 +#include <stdio.h>
 +#include <stdlib.h>
-+#include <kernel.h>
-+#include <swis.h>
 +#include <wtf/MainThread.h>
 +
 +namespace WebKit {
 +
-+// One Wimp_Poll that comes back with nothing but a null event, once the
-+// other tasks have had their turn. Every event except the null event is
-+// masked (PRM: bits 1-12, 13 the poll word, 17-19 messages), so nothing
-+// arrives that this task's GTK main loop would have to handle here, in
-+// the middle of something else (a message sent to this task meanwhile is
-+// missed, so keep these calls to times when the task is busy anyway).
-+// Only the main thread polls the Wimp, and
-+// only once riscos-gtk has made this program a Wimp task.
++// riscos-gtk's poll function for GLib's main loop (gdkriscos-server.c's
++// riscos_poll), noted by riscosLetThreadsRunWhileWaiting
++// (AuxiliaryProcessMain.cpp) once GTK is set up.
++inline GPollFunc& riscosGtkPollFunction()
++{
++    static GPollFunc function; // one for the whole program (an inline function's static)
++    return function;
++}
++
++// Let the other tasks have a turn, from the middle of something (a wait
++// for another task, running JavaScript). This calls riscos-gtk's own poll
++// function once with no time to wait: one Wimp_PollIdle, and whatever
++// arrives for this task (a key press, a click, a message) goes into GTK's
++// queue for the main loop to handle afterwards, as usual; redraws are done
++// there and then from GTK's backing images. (A Wimp_Poll with every event
++// but the null event masked, as this used to be, lost key presses typed
++// while the browser waited for the web task.) Only the main thread polls
++// the Wimp, and only once riscos-gtk has made this program a Wimp task.
 +inline void riscosLetOtherTasksRun();
 +
 +// *Set WEBKIT_LOG_BUSY 1: each task logs when it has kept the processor
@@ -1175,10 +1240,11 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h webkitgtk-2.44
 +{
 +    if (!isMainThread() || !gdk_display_get_default())
 +        return;
-+    static int block[64];
-+    int reason;
++    GPollFunc poll = riscosGtkPollFunction();
++    if (!poll)
++        return;
 +    riscosBusyCheck("a wait");
-+    _swix(Wimp_Poll, _INR(0, 1) | _OUT(0), 0x3FFE | (7 << 17), block, &reason);
++    poll(nullptr, 0, 0);
 +    riscosBusyStart();
 +}
 +
@@ -1235,7 +1301,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/glib/ProcessExecutablePathG
      if (execDirectory) {
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2024-03-16 06:45:50.948670600 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2026-11-01 10:00:05.146884772 +0000
++++ webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2026-11-01 10:29:19.636497375 +0000
 @@ -36,6 +36,16 @@
  #include "unix/BreakpadExceptionHandler.h"
  #endif
@@ -1269,7 +1335,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
  #if ENABLE(DEVELOPER_MODE)
      if (argc > 3 && argv[3] && !strcmp(argv[3], "--configure-jsc-for-testing"))
          JSC::Config::configureForTesting();
-@@ -60,6 +78,91 @@
+@@ -60,6 +78,90 @@
      return true;
  }
  
@@ -1316,14 +1382,13 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +// and it waits for at most 2 cs at a time, then returns to GLib (which
 +// just calls it again if nothing is due). riscos-gtk's own poll function
 +// does the waiting.
-+static GPollFunc riscosGtkPoll;
 +
 +static gint riscosPollLettingThreadsRun(GPollFD* fds, guint numberOfFds, gint timeout)
 +{
 +    const gint slice = 20; // ms: riscos-gtk's own interval for checking descriptors
 +    sched_yield();
 +    riscosBusyCheck("the main loop");
-+    gint result = riscosGtkPoll(fds, numberOfFds, (timeout < 0 || timeout > slice) ? slice : timeout);
++    gint result = riscosGtkPollFunction()(fds, numberOfFds, (timeout < 0 || timeout > slice) ? slice : timeout);
 +    riscosBusyStart();
 +    return result;
 +}
@@ -1333,7 +1398,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +    GPollFunc current = g_main_context_get_poll_func(nullptr);
 +    if (current == riscosPollLettingThreadsRun)
 +        return; // already done
-+    riscosGtkPoll = current;
++    riscosGtkPollFunction() = current;
 +    g_main_context_set_poll_func(nullptr, riscosPollLettingThreadsRun);
 +}
 +#endif
@@ -1361,6 +1426,26 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
  void AuxiliaryProcess::platformInitialize(const AuxiliaryProcessInitializationParameters&)
  {
      struct sigaction signalAction;
+diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/API/glib/WebKitWebContext.cpp webkitgtk-2.44.0/Source/WebKit/UIProcess/API/glib/WebKitWebContext.cpp
+--- orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/API/glib/WebKitWebContext.cpp	2024-03-16 06:45:51.008670600 +0000
++++ webkitgtk-2.44.0/Source/WebKit/UIProcess/API/glib/WebKitWebContext.cpp	2026-11-01 10:21:15.024720627 +0000
+@@ -425,7 +425,15 @@
+     API::ProcessPoolConfiguration configuration;
+     configuration.setInjectedBundlePath(FileSystem::stringFromFileSystemRepresentation(bundleFilename.get()));
+     configuration.setUsesWebProcessCache(true);
+-#if PLATFORM(GTK) && !USE(GTK4)
++#if OS(RISCOS)
++    // riscos: each web content task is a copy of the whole program (about
++    // 150 MB to start with), so one task shows every site, as browsers did
++    // before site isolation: no new task for each site visited (process
++    // swap on navigation), and none kept back for going Back to a site.
++    configuration.setUsesWebProcessCache(false);
++    configuration.setProcessSwapsOnNavigation(false);
++    configuration.setUseSystemAppearanceForScrollbars(priv->useSystemAppearanceForScrollbars);
++#elif PLATFORM(GTK) && !USE(GTK4)
+     configuration.setProcessSwapsOnNavigation(priv->psonEnabled);
+     configuration.setUseSystemAppearanceForScrollbars(priv->useSystemAppearanceForScrollbars);
+ #else
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp	2024-03-16 06:45:51.040670400 +0000
 +++ webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp	2026-11-01 08:03:50.359773418 +0000
@@ -1572,6 +1657,81 @@ diff -ruN orig/webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake webkitgtk-2.44
 +if ((WTF_CPU_ARM OR WTF_CPU_MIPS) AND NOT CMAKE_SYSTEM_NAME STREQUAL "RISCOS")
      SET_AND_EXPOSE_TO_BUILD(USE_CAPSTONE TRUE)
  endif ()
+ 
+diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c
+--- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c	2024-03-16 06:45:51.328670000 +0000
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c	2026-11-01 10:17:04.550164880 +0000
+@@ -763,8 +763,70 @@
+             G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY));
+ }
+ 
+-static char *getInternalURI(const char *uri)
++#ifdef __riscos__
++/* riscos: what was typed in the address bar, as an address, the way other
++   browsers take it:
++     - anything with "://", or one of the schemes without it (about:,
++       data:, javascript:, mailto:, ...), as it is;
++     - a file name (starting "/"): that file;
++     - a name with a dot and no spaces (bbc.co.uk, news.bbc.co.uk/sport):
++       https://name; localhost and IP addresses: http://, as local servers
++       seldom have certificates;
++     - anything else (words, a name with spaces): a search, with DuckDuckGo.
++   The returned string is newly allocated. */
++static gboolean isHostWithPort(const char *text, const char *host)
+ {
++    size_t length = strlen(host);
++    return !g_ascii_strncasecmp(text, host, length) && (!text[length] || text[length] == ':' || text[length] == '/');
++}
++
++static gboolean startsWithIPAddress(const char *text)
++{
++    /* the part before the first ':' or '/' */
++    size_t end = strcspn(text, ":/");
++    char *host = g_strndup(text, end);
++    gboolean result = g_hostname_is_ip_address(host);
++    g_free(host);
++    return result;
++}
++
++static char *typedTextToURI(const char *typed)
++{
++    static const char *const schemesWithoutSlashes[] = { "about:", "data:", "javascript:", "mailto:", "view-source:", "webkit:", "file:", NULL };
++    char *text = g_strstrip(g_strdup(typed));
++    char *uri;
++
++    gboolean hasScheme = strstr(text, "://") != NULL;
++    for (int i = 0; !hasScheme && schemesWithoutSlashes[i]; i++)
++        hasScheme = g_str_has_prefix(text, schemesWithoutSlashes[i]);
++
++    if (hasScheme || !*text)
++        uri = g_strdup(text);
++    else if (text[0] == '/')
++        uri = g_filename_to_uri(text, NULL, NULL);
++    else if (isHostWithPort(text, "localhost") || startsWithIPAddress(text))
++        uri = g_strconcat("http://", text, NULL);
++    else if (strchr(text, '.') && !strchr(text, ' '))
++        uri = g_strconcat("https://", text, NULL);
++    else {
++        char *query = g_uri_escape_string(text, NULL, FALSE);
++        uri = g_strconcat("https://duckduckgo.com/?q=", query, NULL);
++        g_free(query);
++    }
++    if (!uri)
++        uri = g_strdup(text);
++    g_free(text);
++    return uri;
++}
++#endif
++
++static char *getInternalURI(const char *typedURI)
++{
++#ifdef __riscos__
++    g_autofree char *uri = typedTextToURI(typedURI);
++#else
++    const char *uri = typedURI;
++#endif
+     if (g_str_equal(uri, "about:gpu"))
+         return g_strdup("webkit://gpu");
  
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.h webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.h
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.h	2024-03-16 06:45:51.328670000 +0000

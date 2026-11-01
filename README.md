@@ -55,20 +55,29 @@ rebuilds; regenerate the patch with
     whole with `send()`; `*Set WEBKIT_IPC_TRACE 1` logs every message;
   - `platform/graphics/riscos/PlatformDisplayRISCOS.h`: a display with
     no EGL (drawing is in software);
-  - `*Set WEBKIT_LOG_FAILED_LOADS 1` logs failed loads and why
+  - `*Set WEBKIT_LOG_LOADS 1` logs every load as it starts and ends,
+    `*Set WEBKIT_LOG_FAILED_LOADS 1` just failed ones and why
     (`NetworkResourceLoader.cpp`);
+  - one web content task for every site (`WebKitWebContext.cpp`: no
+    process swap on navigation, no process cache), since each task is a
+    whole copy of the program;
   - letting other tasks run (`Shared/RISCOSWimp.h`): while waiting for
     another task, and every 50 ms while JavaScript runs (a JavaScriptCore
     trap, `WebProcessMainGtk.cpp`); `*Set WEBKIT_LOG_BUSY 1` logs each time
     a task kept the processor for over half a second;
   - MiniBrowser: riscos-gtk's start-up, keeping web addresses given as
-    arguments, AcornSSL registered first.
+    arguments, AcornSSL registered first; the address bar adds https://
+    (http:// for localhost and IP addresses) to typed names, and sends
+    other words to a search (`BrowserTab.c`, `typedTextToURI`).
 - `gio-acornssl/`: GIO's TLS backend on AcornSSL (see the top of
   `gio-acornssl.c`); each turn takes a handshake as far as it gets in 40 ms. AcornSSL checks certificates itself and asks the
   user about ones it can't verify.
 - `patches/libepoxy-riscos.diff`, `patches/icu-74.2-riscos.diff`.
 - `package/minibrowser/`: the application's !Run etc. and the test page
   (`Test/`).
+
+Tested with ARMEABISupport 1.05 (UnixLib detects 1.05 or 1.08 when it
+runs; 1.05 is what Iris 1.0.29 needs too).
 
 Each task's output goes to `<Wimp$ScrapDir>.MiniBrowser.Log`,
 `<Wimp$ScrapDir>.WebKitWeb<n>` and `<Wimp$ScrapDir>.WebKitNet<n>`.
