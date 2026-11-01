@@ -36,8 +36,15 @@
 /* How long a handshake may take, including the user answering AcornSSL's
    question about a certificate. */
 #define HANDSHAKE_TIMEOUT_SECONDS 180
-/* How often an asynchronous handshake is taken a step further. */
+/* How often an asynchronous handshake is taken further. */
 #define HANDSHAKE_STEP_MS 10
+/* How long each go at the handshake may last. AcornSSL does one stage of
+   the handshake per call, and this task only runs when the other tasks
+   let it (Wimp_Poll): the web task can be busy with a page's JavaScript
+   for a second or more. One stage per go made a handshake take 10-20 s
+   on bbc.co.uk (emulated, on RISC OS on Linux), longer than its servers
+   wait; as many stages as fit in this time take it a turn or two. */
+#define HANDSHAKE_BURST_MS 40
 
 /* ===================================================================== */
 /* The connection                                                         */
@@ -166,6 +173,18 @@ static gboolean handshake_step(GioAcornsslConnection* self, gboolean* finished, 
     }
 }
 
+/* As many handshake steps as fit in HANDSHAKE_BURST_MS (or until it's
+   over, or failed). */
+static gboolean handshake_burst(GioAcornsslConnection* self, gboolean* finished, GError** error)
+{
+    gint64 end = g_get_monotonic_time() + HANDSHAKE_BURST_MS * 1000;
+    do {
+        if (!handshake_step(self, finished, error))
+            return FALSE;
+    } while (!*finished && g_get_monotonic_time() < end);
+    return TRUE;
+}
+
 /* ---- GTlsConnection's handshake ---- */
 
 static gboolean connection_handshake(GTlsConnection* connection, GCancellable* cancellable, GError** error)
@@ -180,7 +199,7 @@ static gboolean connection_handshake(GTlsConnection* connection, GCancellable* c
         gboolean finished;
         if (g_cancellable_set_error_if_cancelled(cancellable, error))
             return FALSE;
-        if (!handshake_step(self, &finished, error))
+        if (!handshake_burst(self, &finished, error))
             return FALSE;
         if (finished)
             break;
@@ -219,7 +238,7 @@ static gboolean handshake_timer(gpointer userData)
 
     if (g_task_return_error_if_cancelled(task))
         return G_SOURCE_REMOVE;
-    if (!handshake_step(self, &finished, &error)) {
+    if (!handshake_burst(self, &finished, &error)) {
         g_task_return_error(task, error);
         return G_SOURCE_REMOVE;
     }
@@ -249,6 +268,10 @@ static void connection_handshake_async(GTlsConnection* connection, int priority,
     g_source_set_callback(data->timer, handshake_timer, g_object_ref(task), g_object_unref);
     g_task_set_task_data(task, data, (GDestroyNotify)handshake_data_free);
     g_source_attach(data->timer, g_task_get_context(task));
+    /* Start at once rather than at the first tick: the server is waiting,
+       and this task may not get another turn for a while. */
+    if (handshake_timer(task) == G_SOURCE_REMOVE)
+        g_source_destroy(data->timer);
     g_object_unref(task);
 }
 
