@@ -1,0 +1,16 @@
+// Octane, one benchmark per jsc: run1 FILE...  (each file loaded after base)
+// Deterministic iteration counts, no warm-up; prints the result or the
+// error (Octane checks every benchmark's output).
+load('base');
+for (var i = 0; i < arguments.length; i++)
+  load(arguments[i]);
+var ok = true;
+BenchmarkSuite.config.doWarmup = false;
+BenchmarkSuite.config.doDeterministic = true;
+var octaneStart = Date.now();
+BenchmarkSuite.RunSuites({
+  NotifyResult: function (name, result) { print('OCTANE ' + name + ': ' + result); },
+  NotifyError: function (name, error) { print('OCTANE ' + name + ' ERROR: ' + error); ok = false; },
+  NotifyScore: function (score) { }
+});
+print('OCTANE ' + (ok ? 'ok' : 'FAILED') + ' in ' + (Date.now() - octaneStart) + ' ms');

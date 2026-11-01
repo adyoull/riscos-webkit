@@ -1,3 +1,75 @@
+diff -ruN orig/webkitgtk-2.44.0/Source/JavaScriptCore/assembler/ARMv7Assembler.h webkitgtk-2.44.0/Source/JavaScriptCore/assembler/ARMv7Assembler.h
+--- orig/webkitgtk-2.44.0/Source/JavaScriptCore/assembler/ARMv7Assembler.h	2024-03-16 06:45:47.480676700 +0000
++++ webkitgtk-2.44.0/Source/JavaScriptCore/assembler/ARMv7Assembler.h	2026-11-01 11:28:35.999187580 +0000
+@@ -34,6 +34,9 @@
+ #include <limits.h>
+ #include <wtf/Assertions.h>
+ #include <wtf/Vector.h>
++#if OS(RISCOS)
++#include <kernel.h> // (not swis.h: its _C, _Z, _N... macros)
++#endif
+ #include <stdint.h>
+ 
+ namespace JSC {
+@@ -1494,7 +1497,7 @@
+         m_formatter.twoWordOp5i6Imm4Reg4EncodedImm(OP_MOV_imm_T3, imm.m_value.imm4, rd, imm);
+     }
+     
+-#if OS(LINUX)
++#if OS(LINUX) || OS(RISCOS) // riscos: as Linux (the other branch is for iOS)
+     static void revertJumpTo_movT3movtcmpT2(void* instructionStart, RegisterID left, RegisterID right, uintptr_t imm)
+     {
+         uint16_t* address = static_cast<uint16_t*>(instructionStart);
+@@ -2754,7 +2757,7 @@
+         ASSERT(!(bitwise_cast<uintptr_t>(instructionStart) & 1));
+         ASSERT(!(bitwise_cast<uintptr_t>(to) & 1));
+ 
+-#if OS(LINUX)
++#if OS(LINUX) || OS(RISCOS) // riscos: as Linux
+         if (canBeJumpT4(reinterpret_cast<uint16_t*>(instructionStart), to)) {
+             uint16_t* ptr = reinterpret_cast<uint16_t*>(instructionStart) + 2;
+             linkJumpT4(ptr, ptr, to, BranchWithLink::No);
+@@ -2779,7 +2782,7 @@
+ 
+     static ptrdiff_t maxJumpReplacementSize()
+     {
+-#if OS(LINUX)
++#if OS(LINUX) || OS(RISCOS) // riscos: as Linux
+         return 10;
+ #else
+         return 4;
+@@ -2832,6 +2835,19 @@
+             linuxPageFlush(current, current + page);
+ 
+         linuxPageFlush(current, end);
++#elif OS(RISCOS)
++        // riscos: OS_SynchroniseCodeAreas (SWI &6E) with R0 bit 0 set
++        // cleans the data cache and invalidates the instruction cache for
++        // R1..R2 (word aligned, R2 inclusive). Through UnixLib's
++        // _kernel_swi (ARM code: RISC OS can't take a SWI from Thumb code).
++        if (!size)
++            return;
++        constexpr int OS_SynchroniseCodeAreas = 0x6E;
++        _kernel_swi_regs regs { };
++        regs.r[0] = 1;
++        regs.r[1] = static_cast<int>(reinterpret_cast<uintptr_t>(code) & ~static_cast<uintptr_t>(3));
++        regs.r[2] = static_cast<int>((reinterpret_cast<uintptr_t>(code) + size - 1) & ~static_cast<uintptr_t>(3));
++        _kernel_swi(OS_SynchroniseCodeAreas, &regs, &regs);
+ #else
+ #error "The cacheFlush support is missing on this platform."
+ #endif
+diff -ruN orig/webkitgtk-2.44.0/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h webkitgtk-2.44.0/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h
+--- orig/webkitgtk-2.44.0/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h	2024-03-16 06:45:47.484676800 +0000
++++ webkitgtk-2.44.0/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h	2026-11-01 11:28:18.317394383 +0000
+@@ -3047,7 +3047,7 @@
+     template<PtrTag tag>
+     static void revertJumpReplacementToBranchPtrWithPatch(CodeLocationLabel<tag> instructionStart, RegisterID rd, void* initialValue)
+     {
+-#if OS(LINUX)
++#if OS(LINUX) || OS(RISCOS) // riscos: as Linux
+         ARMv7Assembler::revertJumpTo_movT3movtcmpT2(instructionStart.dataLocation(), rd, dataTempRegister, reinterpret_cast<uintptr_t>(initialValue));
+ #else
+         UNUSED_PARAM(rd);
 diff -ruN orig/webkitgtk-2.44.0/Source/JavaScriptCore/heap/BlockDirectory.cpp webkitgtk-2.44.0/Source/JavaScriptCore/heap/BlockDirectory.cpp
 --- orig/webkitgtk-2.44.0/Source/JavaScriptCore/heap/BlockDirectory.cpp	2024-03-16 06:45:47.612676400 +0000
 +++ webkitgtk-2.44.0/Source/JavaScriptCore/heap/BlockDirectory.cpp	2026-10-21 18:53:05.464328284 +0100
@@ -37,6 +109,43 @@ Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codeg
 Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/models.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/models.cpython-313.pyc differ
 Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/objc_generator.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/objc_generator.cpython-313.pyc differ
 Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/objc_generator_templates.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/objc_generator_templates.cpython-313.pyc differ
+diff -ruN orig/webkitgtk-2.44.0/Source/JavaScriptCore/jit/ThunkGenerators.cpp webkitgtk-2.44.0/Source/JavaScriptCore/jit/ThunkGenerators.cpp
+--- orig/webkitgtk-2.44.0/Source/JavaScriptCore/jit/ThunkGenerators.cpp	2024-03-16 06:45:47.656676300 +0000
++++ webkitgtk-2.44.0/Source/JavaScriptCore/jit/ThunkGenerators.cpp	2026-11-01 20:42:11.970129687 +0000
+@@ -322,10 +322,14 @@
+ 
+ 
+ #if USE(JSVALUE32_64)
++    // riscos: WebKit's fix for bug 284305 (287565@main, after 2.44): check
++    // the tag (regT1), not the payload. Checking regT0 sent every call
++    // through here to the slow path, which made a new stub each time (on
++    // 32-bit ARM: Octane's Richards ran out of memory in Baseline code).
+     if (isTailCall)
+-        slowCase.append(jit.branchIfNotCell(GPRInfo::regT0, DoNotHaveTagRegisters));
++        slowCase.append(jit.branchIfNotCell(GPRInfo::regT1, DoNotHaveTagRegisters));
+     else
+-        slowCase.append(jit.branchIfNotCell(GPRInfo::regT0));
++        slowCase.append(jit.branchIfNotCell(GPRInfo::regT1));
+ #endif
+ 
+     GPRReg comparisonValueGPR;
+diff -ruN orig/webkitgtk-2.44.0/Source/JavaScriptCore/offlineasm/arm.rb webkitgtk-2.44.0/Source/JavaScriptCore/offlineasm/arm.rb
+--- orig/webkitgtk-2.44.0/Source/JavaScriptCore/offlineasm/arm.rb	2024-03-16 06:45:47.664676400 +0000
++++ webkitgtk-2.44.0/Source/JavaScriptCore/offlineasm/arm.rb	2026-11-01 11:36:40.606239467 +0000
+@@ -968,6 +968,13 @@
+             $asm.puts "add #{dest.armOperand}, pc, #{dest.armOperand}"
+             $asm.puts "ldr #{dest.armOperand}, [#{dest.armOperand}, #{temp.armOperand}]"
+ 
++            # riscos: programs are linked statically at a fixed address (no
++            # GOT; GCCSDK's -fPIC is a different scheme), so the address goes
++            # in directly.
++            $asm.putStr("#elif OS(RISCOS)")
++            $asm.puts "movw #{dest.armOperand}, #:lower16:#{labelRef.asmLabel}"
++            $asm.puts "movt #{dest.armOperand}, #:upper16:#{labelRef.asmLabel}"
++
+             # Throw a compiler error everywhere else.
+             $asm.putStr("#else")
+             $asm.putStr("#error Missing globaladdr implementation")
 diff -ruN orig/webkitgtk-2.44.0/Source/JavaScriptCore/runtime/MachineContext.h webkitgtk-2.44.0/Source/JavaScriptCore/runtime/MachineContext.h
 --- orig/webkitgtk-2.44.0/Source/JavaScriptCore/runtime/MachineContext.h	2024-03-16 06:45:47.716676200 +0000
 +++ webkitgtk-2.44.0/Source/JavaScriptCore/runtime/MachineContext.h	2026-10-21 18:53:05.464564603 +0100
@@ -120,6 +229,29 @@ diff -ruN orig/webkitgtk-2.44.0/Source/JavaScriptCore/runtime/MachineContext.h w
  
  #elif OS(FUCHSIA) || OS(LINUX)
  
+diff -ruN orig/webkitgtk-2.44.0/Source/JavaScriptCore/runtime/Options.cpp webkitgtk-2.44.0/Source/JavaScriptCore/runtime/Options.cpp
+--- orig/webkitgtk-2.44.0/Source/JavaScriptCore/runtime/Options.cpp	2024-03-16 06:47:05.612925000 +0000
++++ webkitgtk-2.44.0/Source/JavaScriptCore/runtime/Options.cpp	2026-11-01 12:18:45.044372598 +0000
+@@ -555,7 +555,18 @@
+     Options::numberOfFTLCompilerThreads() = 3;
+ #endif
+ 
+-#if OS(LINUX) && CPU(ARM)
++#if OS(RISCOS)
++    // riscos: compile on the thread running the JavaScript. In the test bed
++    // the JIT's compiler threads hardly ever got a turn while JavaScript
++    // ran (a task's threads only switch on the ticker's callback), so code
++    // waited in the queue and never reached the optimising JIT (fib(27):
++    // 490 ms, slower than the interpreter's 340 ms; compiling in line,
++    // 230 ms). With one core there's nothing to gain from compiling
++    // alongside anyway.
++    Options::useConcurrentJIT() = false;
++#endif
++
++#if (OS(LINUX) || OS(RISCOS)) && CPU(ARM) // riscos: Linux's tuning for 32-bit ARM
+     Options::maximumFunctionForCallInlineCandidateBytecodeCostForDFG() = 77;
+     Options::maximumOptimizationCandidateBytecodeCost() = 42403;
+     Options::maximumFunctionForClosureCallInlineCandidateBytecodeCostForDFG() = 68;
 Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/wasm/__pycache__/generateWasm.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/wasm/__pycache__/generateWasm.cpython-313.pyc differ
 Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/yarr/__pycache__/hasher.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/yarr/__pycache__/hasher.cpython-313.pyc differ
 diff -ruN orig/webkitgtk-2.44.0/Source/ThirdParty/xdgmime/src/xdgmime.h webkitgtk-2.44.0/Source/ThirdParty/xdgmime/src/xdgmime.h
@@ -136,6 +268,86 @@ diff -ruN orig/webkitgtk-2.44.0/Source/ThirdParty/xdgmime/src/xdgmime.h webkitgt
  #endif
  
  extern const char xdg_mime_type_unknown[];
+diff -ruN orig/webkitgtk-2.44.0/Source/WTF/wtf/FastMalloc.cpp webkitgtk-2.44.0/Source/WTF/wtf/FastMalloc.cpp
+--- orig/webkitgtk-2.44.0/Source/WTF/wtf/FastMalloc.cpp	2024-03-16 06:45:49.628672600 +0000
++++ webkitgtk-2.44.0/Source/WTF/wtf/FastMalloc.cpp	2026-11-01 20:35:22.226567291 +0000
+@@ -26,6 +26,10 @@
+ #include "config.h"
+ #include <wtf/FastMalloc.h>
+ 
++#if OS(RISCOS)
++#include <stdio.h>
++#endif
++
+ #include <string.h>
+ #include <wtf/CheckedArithmetic.h>
+ 
+@@ -235,13 +239,29 @@
+     return malloc(n);
+ }
+ 
++#if OS(RISCOS)
++// riscos: before stopping, say how much was asked for and from where (an
++// address to look up in the unstripped program), since the backtrace
++// UnixLib prints stops at the first Thumb function.
++static NEVER_INLINE NO_RETURN_DUE_TO_CRASH void riscosMallocFailed(size_t n, void* caller)
++{
++    fprintf(stderr, "fastMalloc: no memory for %zu bytes (called from %p)\n", n, caller);
++    CRASH();
++}
++#endif
++
+ void* fastMalloc(size_t n) 
+ {
+     ASSERT_IS_WITHIN_LIMIT(n);
+     ASSERT(!forbidMallocUseScopeCount || disableMallocRestrictionScopeCount);
+     void* result = malloc(n);
+-    if (!result)
++    if (!result) {
++#if OS(RISCOS)
++        riscosMallocFailed(n, __builtin_return_address(0));
++#else
+         CRASH();
++#endif
++    }
+ 
+     return result;
+ }
+diff -ruN orig/webkitgtk-2.44.0/Source/WTF/wtf/InlineASM.h webkitgtk-2.44.0/Source/WTF/wtf/InlineASM.h
+--- orig/webkitgtk-2.44.0/Source/WTF/wtf/InlineASM.h	2024-03-16 06:45:49.632672800 +0000
++++ webkitgtk-2.44.0/Source/WTF/wtf/InlineASM.h	2026-11-01 11:39:24.727036060 +0000
+@@ -71,7 +71,8 @@
+     || OS(OPENBSD)             \
+     || OS(HPUX)                \
+     || OS(NETBSD)              \
+-    || OS(QNX)
++    || OS(QNX)                 \
++    || OS(RISCOS) /* riscos: ELF, with GNU as */
+     // ELF platform
+ #define HIDE_SYMBOL(name) ".hidden " #name
+ #else
+@@ -90,6 +91,7 @@
+     || OS(HURD)                \
+     || OS(NETBSD)              \
+     || OS(QNX)                 \
++    || OS(RISCOS) /* riscos */ \
+     || COMPILER(MINGW)
+     // GNU as-compatible syntax.
+ #define LOCAL_LABEL_STRING(name) ".L" #name
+diff -ruN orig/webkitgtk-2.44.0/Source/WTF/wtf/PlatformEnable.h webkitgtk-2.44.0/Source/WTF/wtf/PlatformEnable.h
+--- orig/webkitgtk-2.44.0/Source/WTF/wtf/PlatformEnable.h	2024-03-16 06:47:05.616925000 +0000
++++ webkitgtk-2.44.0/Source/WTF/wtf/PlatformEnable.h	2026-11-01 11:28:18.312654265 +0000
+@@ -609,8 +609,9 @@
+ #endif
+ 
+ #if USE(JSVALUE32_64)
+-#if CPU(ARM_THUMB2) && CPU(ARM_HARDFP) && OS(LINUX)
++#if CPU(ARM_THUMB2) && CPU(ARM_HARDFP) && (OS(LINUX) || OS(RISCOS))
+ /* On ARMv7 Linux the JIT is enabled unless explicitly disabled. */
++/* riscos: and on RISC OS, when WebKit is built as Thumb-2 (-mthumb). */
+ #if !defined(ENABLE_JIT)
+ #define ENABLE_JIT 1
+ #endif
 diff -ruN orig/webkitgtk-2.44.0/Source/WTF/wtf/PlatformHave.h webkitgtk-2.44.0/Source/WTF/wtf/PlatformHave.h
 --- orig/webkitgtk-2.44.0/Source/WTF/wtf/PlatformHave.h	2024-03-16 06:45:49.644672600 +0000
 +++ webkitgtk-2.44.0/Source/WTF/wtf/PlatformHave.h	2026-10-21 18:53:05.464881768 +0100
@@ -1575,8 +1787,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/InjectedBundle/Injected
  
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp	2024-03-16 06:45:51.188670200 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp	2026-11-01 09:42:56.839110232 +0000
-@@ -40,9 +40,56 @@
++++ webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp	2026-11-01 18:09:35.710438667 +0000
+@@ -40,9 +40,73 @@
  #include <pal/crypto/gcrypt/Initialization.h>
  #endif
  
@@ -1584,6 +1796,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +#include "RISCOSWimp.h"
 +#include <JavaScriptCore/JSCConfig.h>
 +#include <JavaScriptCore/VM.h>
++#include <JavaScriptCore/VMInspector.h>
 +#include <WebCore/CommonVM.h>
 +#include <pthread.h>
 +#include <unistd.h>
@@ -1605,8 +1818,24 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +// (the jsc shell's timeout check uses the same trap).
 +static constexpr useconds_t riscosJavaScriptSliceMicroseconds = 50000;
 +
-+static void riscosJavaScriptTrap(JSC::VM&)
++// *Set WEBKIT_LOG_JS_STACK 1: while JavaScript runs, its stack (the
++// functions and where in their scripts) goes to the task's output
++// (WebKitWeb<n>) at most every 10 s: for finding a script that keeps the
++// web task busy.
++static void riscosLogJavaScriptStack(JSC::VM& vm)
 +{
++    static const bool logging = getenv("WEBKIT_LOG_JS_STACK");
++    static MonotonicTime lastLogged;
++    if (!logging || MonotonicTime::now() - lastLogged < 10_s)
++        return;
++    lastLogged = MonotonicTime::now();
++    WTFLogAlways("JavaScript running:");
++    JSC::VMInspector::dumpStack(&vm, vm.topCallFrame);
++}
++
++static void riscosJavaScriptTrap(JSC::VM& vm)
++{
++    riscosLogJavaScriptStack(vm);
 +    riscosLetOtherTasksRun();
 +}
 +
@@ -1633,7 +1862,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  class WebProcessMainGtk final: public AuxiliaryProcessMainBase<WebProcess> {
  public:
      bool platformInitialize() override
-@@ -87,6 +134,11 @@
+@@ -87,6 +151,11 @@
      // This call needs to happen before any threads begin execution
      unsetenv("GTK_THEME");
  
@@ -1658,6 +1887,23 @@ diff -ruN orig/webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake webkitgtk-2.44
      SET_AND_EXPOSE_TO_BUILD(USE_CAPSTONE TRUE)
  endif ()
  
+diff -ruN orig/webkitgtk-2.44.0/Source/cmake/WebKitCommon.cmake webkitgtk-2.44.0/Source/cmake/WebKitCommon.cmake
+--- orig/webkitgtk-2.44.0/Source/cmake/WebKitCommon.cmake	2024-03-16 06:45:51.284670000 +0000
++++ webkitgtk-2.44.0/Source/cmake/WebKitCommon.cmake	2026-11-01 11:29:50.245632795 +0000
+@@ -167,7 +167,12 @@
+     set(WebKit_LIBRARY_TYPE SHARED)
+     set(WebCoreTestSupport_LIBRARY_TYPE STATIC)
+ 
+-    set(CMAKE_POSITION_INDEPENDENT_CODE True)
++    # riscos: everything is linked statically, and GCCSDK's -fPIC (RISC OS
++    # shared library style, through __GOTT_INDEX__) can't be assembled as
++    # Thumb-2, which the JIT build needs.
++    if (NOT CMAKE_SYSTEM_NAME STREQUAL "RISCOS")
++        set(CMAKE_POSITION_INDEPENDENT_CODE True)
++    endif ()
+ 
+     # -----------------------------------------------------------------------------
+     # Install JavaScript shell
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c	2024-03-16 06:45:51.328670000 +0000
 +++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c	2026-11-01 10:17:04.550164880 +0000

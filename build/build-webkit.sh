@@ -1,7 +1,9 @@
 #!/bin/sh -e
 # WebKitGTK 2.44 (GTK 3) for RISC OS, on the riscos-gtk SDK, with a small
 # feature set to start: no media (video, audio, WebRTC), no WebGL, no
-# sandbox, no spell-check; JavaScript interpreted (CLoop).
+# sandbox, no spell-check. JavaScript through WebKit's JIT (baseline and
+# DFG; WebKit's 32-bit ARM JIT needs the whole build to be Thumb-2), or with
+# JIT=0 interpreted only (CLoop, ARM code), in a build folder of its own.
 #
 #   build/build-webkit.sh [configure|build|all]   (default: all)
 #
@@ -10,7 +12,15 @@ cd "$(dirname "$0")/.."
 . build/env.sh
 export PKG_CONFIG=$HERE/tools/arm-riscos-gnueabihf-pkg-config
 S=$WORK/webkit
-B=$WORK/webkit-build
+if [ "${JIT:-1}" = 1 ]; then
+  B=$WORK/webkit-jit-build
+  ENGINE="-DENABLE_JIT=ON -DENABLE_C_LOOP=OFF -DENABLE_DFG_JIT=ON -DENABLE_FTL_JIT=OFF"
+  THUMB=-mthumb
+else
+  B=$WORK/webkit-build
+  ENGINE="-DENABLE_JIT=OFF -DENABLE_C_LOOP=ON -DENABLE_DFG_JIT=OFF -DENABLE_FTL_JIT=OFF"
+  THUMB=
+fi
 SRC=$S/webkitgtk-$WEBKIT_VERSION
 step=${1:-all}
 [ -f "$P/lib/libsoup-3.0.a" ] || { echo "run build/build-deps.sh first" >&2; exit 1; }
@@ -63,10 +73,10 @@ cmake -G Ninja -S "$SRC" -B "$B" \
   -DENABLE_WEB_RTC=OFF -DENABLE_WEB_CODECS=OFF -DENABLE_SPEECH_SYNTHESIS=OFF \
   -DENABLE_WEBGL=OFF -DENABLE_XSLT=OFF -DENABLE_GEOLOCATION=OFF \
   -DENABLE_ACCESSIBILITY=OFF \
-  -DENABLE_JIT=OFF -DENABLE_C_LOOP=ON -DENABLE_DFG_JIT=OFF -DENABLE_FTL_JIT=OFF \
+  $ENGINE \
   -DENABLE_WEBASSEMBLY=OFF -DENABLE_SAMPLING_PROFILER=OFF -DUSE_SYSTEM_MALLOC=ON \
   -DENABLE_API_TESTS=OFF -DDEVELOPER_MODE=OFF \
-  -DCMAKE_C_FLAGS="$INC $MAP" -DCMAKE_CXX_FLAGS="$INC $MAP" \
+  -DCMAKE_C_FLAGS="$THUMB $INC $MAP" -DCMAKE_CXX_FLAGS="$THUMB $INC $MAP" \
   -DCMAKE_EXE_LINKER_FLAGS="-L$UL_LIB -L$P/lib -Wl,-u,eglGetProcAddress -Wl,-u,WebKitResourcesGResourceBundle_get_resource" \
   -DCMAKE_CXX_STANDARD_LIBRARIES="$STATIC_LIBS" -DCMAKE_C_STANDARD_LIBRARIES="$STATIC_LIBS" \
   > "$B/../webkit-configure.log" 2>&1 || {

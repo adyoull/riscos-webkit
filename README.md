@@ -16,12 +16,27 @@ coding assistant on this port.
   passed by name.
 - Pages are drawn in software into shared memory and shown by GTK.
 - HTML, CSS (flexbox, grid, gradients, shadows), web fonts, JavaScript
-  (interpreter, no JIT), Intl, canvas, SVG; PNG, JPEG, GIF and WebP
+  with the JIT (below), Intl, canvas, SVG; PNG, JPEG, GIF and WebP
   pictures; forms and typing; links, Back.
 - http and https; https through RISC OS's AcornSSL module (`gio-acornssl/`).
 
-Not yet: video and audio (Reel), JIT, a native RISC OS front end, the Web
-Inspector, shared libraries (each task loads its own 120 MB copy).
+Not yet: video and audio (Reel), a native RISC OS front end, the Web
+Inspector, shared libraries (each task loads its own 110 MB copy).
+
+## The JIT
+
+JavaScriptCore's JIT runs: the baseline JIT and the optimising one (DFG),
+as on 32-bit ARM Linux. That JIT only makes Thumb-2 code, so all of
+WebKit is built as Thumb (`-mthumb`). `build/build-webkit.sh` builds with
+it (`JIT=0` builds the interpreter-only version, CLoop, as before; both
+need riscos-unixlib-web W12 or later).
+
+In the test bed, the start page's primes test takes 3.2 s with the JIT
+and 20.9 s without, and all 15 of Octane's benchmarks give correct
+results (`tests/riscos/octane`). Whole pages load no faster there:
+the emulator has to translate every newly made or patched piece of code
+again (Google: about 8 minutes, without the JIT 6). A Pi doesn't, and is
+where the JIT should show.
 
 ## Building
 
@@ -30,15 +45,15 @@ build/fetch-sources.sh        # WebKitGTK, ICU and the libraries, from Ubuntu's 
 build/build-icu.sh            # ICU: host tools, then static RISC OS libraries
 build/build-deps.sh           # libxml2, sqlite, libwebp, libsoup 3, HarfBuzz... into the sysroot
 build/build-gio-acornssl.sh   # GIO's TLS on AcornSSL, into the sysroot
-build/build-webkit.sh         # WebKitGTK and MiniBrowser (hours; a 4 GB swap file helps)
+build/build-webkit.sh         # WebKitGTK and MiniBrowser with the JIT (hours; needs a 4 GB swap file)
 build/package-minibrowser.sh  # build/out/!MiniBrowser and MiniBrowser-<commit>.zip
 ```
 
 Settings in `build/env.sh`: `RCD_DIR` (riscos-crossdev with its
 toolchain), `UNIXLIB_WEB` (riscos-unixlib-web, `make lib` done),
 `GTK_SDK`, `MESA_DEVKIT`. After changing WebKit's sources in
-`build/work/webkit`, `ninja MiniBrowser` in `build/work/webkit-build`
-rebuilds; regenerate the patch with
+`build/work/webkit`, `build/build-webkit.sh build` rebuilds (in
+`build/work/webkit-jit-build`; `webkit-build` with `JIT=0`); regenerate the patch with
 `cd build/work/webkit && diff -ruN orig/webkitgtk-2.44.0 webkitgtk-2.44.0`.
 
 ## The parts
@@ -58,6 +73,22 @@ rebuilds; regenerate the patch with
   - `*Set WEBKIT_LOG_LOADS 1` logs every load as it starts and ends,
     `*Set WEBKIT_LOG_FAILED_LOADS 1` just failed ones and why
     (`NetworkResourceLoader.cpp`);
+  - the JIT (Thumb-2): `PlatformEnable.h` turns it on for RISC OS;
+    `ARMv7Assembler.h`'s `cacheFlush` calls OS_SynchroniseCodeAreas
+    through `_kernel_swi` (ARM code: RISC OS can't take a SWI from Thumb);
+    no position-independent code (`WebKitCommon.cmake`: GCCSDK's PIC
+    can't be assembled as Thumb), so the interpreter's assembly loads
+    addresses with movw/movt (`offlineasm/arm.rb`); `InlineASM.h` treats
+    RISC OS as ELF; `Options.cpp` compiles on the thread running the
+    JavaScript (`useConcurrentJIT` off: a task's other threads hardly
+    ever got a turn, so code never reached the DFG);
+  - `ThunkGenerators.cpp`: WebKit's own fix for bug 284305 (after 2.44):
+    on 32-bit ARM every call to a function with several possible
+    targets took the slow path and made a new stub, until memory ran
+    out;
+  - `*Set WEBKIT_LOG_JS_STACK 1` logs the JavaScript stack every 10 s
+    while a page's JavaScript runs (`WebProcessMainGtk.cpp`), and a
+    failed allocation says its size and caller (`FastMalloc.cpp`);
   - one web content task for every site (`WebKitWebContext.cpp`: no
     process swap on navigation, no process cache), since each task is a
     whole copy of the program;
@@ -87,6 +118,8 @@ Each task's output goes to `<Wimp$ScrapDir>.MiniBrowser.Log`,
 - `tests/host/gio-acornssl/run.sh`: gio-acornssl on Linux, with a stand-in
   for AcornSSL, blocking and asynchronous, against a local web server.
 - `tests/riscos/`: JavaScript tests (JSCTest.zip, `build/build-jsc.sh`,
-  `build/package-jsctest.sh`).
+  `build/package-jsctest.sh`; `JIT=1 build/build-jsc.sh` for the JIT).
+- `tests/riscos/octane/`: Octane for jsc (`fetch.sh DIR` gets it from
+  npm, checked; `run1` runs one benchmark).
 - `package/minibrowser/Test/index.html`: the browser's own start page
   (layout, text, JavaScript checks, canvas, a form).

@@ -17,7 +17,8 @@ cd "$(dirname "$0")/.."
 . build/env.sh
 HERE=$(pwd)
 VERSION=${1:-$(git --no-optional-locks describe --tags --always 2>/dev/null || echo test)}
-B=$WORK/webkit-build
+# The JIT build (build-webkit.sh), or with JIT=0 the interpreter-only one.
+if [ "${JIT:-1}" = 1 ]; then B=$WORK/webkit-jit-build; else B=$WORK/webkit-build; fi
 D=$GTK_SDK/share/riscos-gtk
 ELF2AIF=$UNIXLIB_WEB/tools/elf2aif/elf2aif
 PTHTICKER=$UNIXLIB_WEB/build/work/build/pthticker
