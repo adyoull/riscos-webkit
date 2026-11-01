@@ -29,7 +29,9 @@ JavaScriptCore's JIT runs: the baseline JIT and the optimising one (DFG),
 as on 32-bit ARM Linux. That JIT only makes Thumb-2 code, so all of
 WebKit is built as Thumb (`-mthumb`). `build/build-webkit.sh` builds with
 it (`JIT=0` builds the interpreter-only version, CLoop, as before; both
-need riscos-unixlib-web W12 or later).
+need riscos-unixlib-web W14 or later). Every stack is mapped up front
+(`__unixlib_commit_stacks`, `WTF/wtf/Threading.cpp`): on a Pi a Thumb-2
+store to a stack page never used before stops the program.
 
 In the test bed, the start page's primes test takes 3.2 s with the JIT
 and 20.9 s without, and all 15 of Octane's benchmarks give correct

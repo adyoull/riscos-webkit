@@ -399,6 +399,28 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WTF/wtf/PlatformRegisters.h webkitgtk-2.4
  #else
  #include <sys/ucontext.h>
  #endif
+diff -ruN orig/webkitgtk-2.44.0/Source/WTF/wtf/Threading.cpp webkitgtk-2.44.0/Source/WTF/wtf/Threading.cpp
+--- orig/webkitgtk-2.44.0/Source/WTF/wtf/Threading.cpp	2024-03-16 06:45:49.652672800 +0000
++++ webkitgtk-2.44.0/Source/WTF/wtf/Threading.cpp	2026-11-01 22:36:52.344296501 +0000
+@@ -58,6 +58,18 @@
+ #endif
+ #endif
+ 
++#if OS(RISCOS)
++// riscos: WebKit is Thumb-2 (the JIT's code is), and on a Pi a Thumb-2
++// store to a stack page never used before stops the program
++// (ARMEABISupport maps stack pages on demand). This asks
++// riscos-unixlib-web to map every stack up front from ARM code: each new
++// thread's (W1) and the main thread's, before the constructors run (W14).
++// Without it the browser stopped in its first malloc on a Pi 4.
++extern "C" {
++int __unixlib_commit_stacks = 1;
++}
++#endif
++
+ namespace WTF {
+ 
+ Lock Thread::s_allThreadsLock;
 diff -ruN orig/webkitgtk-2.44.0/Source/WTF/wtf/posix/FileSystemPOSIX.cpp webkitgtk-2.44.0/Source/WTF/wtf/posix/FileSystemPOSIX.cpp
 --- orig/webkitgtk-2.44.0/Source/WTF/wtf/posix/FileSystemPOSIX.cpp	2024-03-16 06:45:49.672672700 +0000
 +++ webkitgtk-2.44.0/Source/WTF/wtf/posix/FileSystemPOSIX.cpp	2026-10-22 11:20:49.495132201 +0100
