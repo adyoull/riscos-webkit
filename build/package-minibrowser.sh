@@ -40,8 +40,10 @@ if strings "$T/MiniBrowser" | grep -q -e "$HERE" -e /build/riscos-; then
 fi
 "$ELF2AIF" -e "$T/MiniBrowser" "$A/MiniBrowser,ff8" > /dev/null
 size=$(stat -c %s "$A/MiniBrowser,ff8")
-# The program and 32 MB to start with; the C heap grows as needed
-slot=$(( (size + 32 * 1024 * 1024 + 1023) / 1024 ))
+# The program and 4 MB (the main stack, 1 MB of it mapped up front, and
+# UnixLib's own): the C heap is a dynamic area of its own (MiniBrowser
+# Heap, __dynamic_da_name in main.c), so the slot doesn't hold it
+slot=$(( (size + 4 * 1024 * 1024 + 1023) / 1024 ))
 
 # The application's own files (@SLOT@, @VERSION@, @WEBKIT_VERSION@ filled in)
 for f in package/minibrowser/app/*; do
@@ -54,6 +56,8 @@ for f in "$A"/Test/*; do mv "$f" "$f,faf"; done
 mv "$A/Test/style.css,faf" "$A/Test/style.css,f79"
 mv "$A/Test/tests.js,faf" "$A/Test/tests.js,f81"
 cp "$PTHTICKER" "$A/PThrTicker,ffa"
+# ICU's data, which the program loads into a dynamic area its tasks share
+cp "$P/share/icudt${ICU_VERSION%%.*}l.dat" "$A/ICUData,ffd"
 
 # riscos-gtk's run-time files, as riscos-gtk-package gives them
 for f in DejaVuSans.ttf DejaVuSans-Bold.ttf DejaVuSans-Oblique.ttf; do cp "$D/fonts/$f" "$A/fonts/"; done

@@ -2039,8 +2039,8 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.h webkitgtk-
  typedef struct _BrowserWindow        BrowserWindow;
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2024-03-16 06:45:51.328670000 +0000
-+++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2026-11-01 09:21:15.864981607 +0000
-@@ -972,8 +972,50 @@
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2026-11-06 08:41:25.008742568 +0000
+@@ -972,8 +972,201 @@
      gtk_widget_show(GTK_WIDGET(mainWindow));
  }
  
@@ -2054,6 +2054,157 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
 +/* WebKit (AuxiliaryProcessMain.cpp): this program is WebKit's web and
 +   network processes too */
 +int riscos_webkit_process_main(int argc, char **argv);
++
++/* riscos: the C heap (and UnixLib's mmap areas) in dynamic areas named
++   after the browser, instead of in a WimpSlot big enough for it: the
++   slot is then just the program (riscos-unixlib-web's _syslib.s). */
++const char * const __dynamic_da_name = "MiniBrowser Heap";
++
++/* riscos: ICU's data, 30 MB, once for all three tasks. The program links
++   ICU's stub data (build-webkit.sh); the real data is the file ICUData,
++   loaded into a dynamic area that the browser's three tasks share
++   (WebKit ICU data): the first task to start loads it, the others find
++   it, and the last to end removes it. Without the area, a task loads the
++   file into its own memory. Done before main, as ICU must have its data
++   before its first use. */
++#include <stdio.h>
++#include <stdlib.h>
++#include <kernel.h>
++#include <swis.h>
++#include <unicode/udata.h>
++
++#define ICU_AREA_NAME "WebKit ICU data"
++#define ICU_AREA_MAGIC 0x55434957u /* "WICU" */
++struct icu_area {
++    unsigned magic;
++    unsigned size;      /* of the data, which starts at data[] */
++    unsigned users;     /* tasks using it */
++    unsigned pad;
++    unsigned char data[];
++};
++static int icu_area_number = -1;
++static struct icu_area *icu_area;
++
++static struct icu_area *icu_area_find(int *number)
++{
++    _kernel_swi_regs r;
++    int n = -1;
++    for (;;) {
++        r.r[0] = 3; /* OS_DynamicArea 3: the next area */
++        r.r[1] = n;
++        if (_kernel_swi(OS_DynamicArea, &r, &r) || r.r[1] == -1)
++            return NULL;
++        n = r.r[1];
++        r.r[0] = 2; /* OS_DynamicArea 2: its details */
++        r.r[1] = n;
++        if (_kernel_swi(OS_DynamicArea, &r, &r))
++            continue;
++        if (r.r[8] && !strcmp((const char *) r.r[8], ICU_AREA_NAME)) {
++            *number = n;
++            return (struct icu_area *) r.r[3];
++        }
++    }
++}
++
++static void icu_area_release(void)
++{
++    if (!icu_area || --icu_area->users)
++        return;
++    _kernel_swi_regs r;
++    r.r[0] = 1; /* OS_DynamicArea 1: remove it */
++    r.r[1] = icu_area_number;
++    _kernel_swi(OS_DynamicArea, &r, &r);
++    icu_area = NULL;
++}
++
++/* What happened, in <Wimp$ScrapDir>.MiniBrowser.ICU (one line per task):
++   before main there's no Log yet. */
++static void icu_note(const char *what, unsigned n)
++{
++    FILE *f = fopen("/<Wimp$ScrapDir>/MiniBrowser/ICU", "a");
++    if (f) {
++        fprintf(f, "%s %u\n", what, n);
++        fclose(f);
++    }
++}
++
++__attribute__((constructor(101))) static void riscos_icu_data(void)
++{
++    const char *file = "<MiniBrowser$Dir>.ICUData";
++    _kernel_swi_regs r;
++    r.r[0] = 23; /* OS_File 23: the file's length (r4) */
++    r.r[1] = (int) file;
++    if (_kernel_swi(OS_File, &r, &r) || r.r[0] != 1) {
++        icu_note("ICU data: no file", 0);
++        return;
++    }
++    unsigned size = (unsigned) r.r[4];
++    const void *data = NULL;
++
++    int number;
++    struct icu_area *area = icu_area_find(&number);
++    if (area && area->magic == ICU_AREA_MAGIC && area->size == size) {
++        area->users++;
++        icu_area = area;
++        icu_area_number = number;
++        data = area->data;
++        icu_note("ICU data: shared area found, users", area->users);
++    } else if (!area) {
++        r.r[0] = 0; /* OS_DynamicArea 0: make it */
++        r.r[1] = -1;
++        r.r[2] = (int) (sizeof(struct icu_area) + size);
++        r.r[3] = -1;
++        r.r[4] = 1 << 7; /* not draggable */
++        r.r[5] = r.r[2];
++        r.r[6] = 0;
++        r.r[7] = 0;
++        r.r[8] = (int) ICU_AREA_NAME;
++        if (!_kernel_swi(OS_DynamicArea, &r, &r)) {
++            area = (struct icu_area *) r.r[3];
++            number = r.r[1];
++            _kernel_swi_regs l;
++            l.r[0] = 255; /* OS_File 255: load it */
++            l.r[1] = (int) file;
++            l.r[2] = (int) area->data;
++            l.r[3] = 0;
++            if (_kernel_swi(OS_File, &l, &l)) {
++                r.r[0] = 1;
++                r.r[1] = number;
++                _kernel_swi(OS_DynamicArea, &r, &r);
++            } else {
++                area->magic = ICU_AREA_MAGIC;
++                area->size = size;
++                area->users = 1;
++                icu_area = area;
++                icu_area_number = number;
++                data = area->data;
++                icu_note("ICU data: shared area made, bytes", size);
++            }
++        } else
++            icu_note("ICU data: no shared area (OS_DynamicArea 0 failed)", 0);
++    }
++    if (icu_area)
++        atexit(icu_area_release);
++    if (!data) {
++        /* no shared area (or an old one of another size): a copy of our own */
++        void *own = malloc(size);
++        r.r[0] = 255;
++        r.r[1] = (int) file;
++        r.r[2] = (int) own;
++        r.r[3] = 0;
++        if (!own || _kernel_swi(OS_File, &r, &r)) {
++            icu_note("ICU data: can't load the file", 0);
++            free(own);
++            return;
++        }
++        data = own;
++        icu_note("ICU data: a copy of its own, bytes", size);
++    }
++    UErrorCode status = U_ZERO_ERROR;
++    udata_setCommonData(data, &status);
++    if (U_FAILURE(status))
++        icu_note("ICU data: refused by ICU, error", (unsigned) status);
++}
 +
 +/* riscos_gtk_app_init turns RISC OS file names in the arguments into Unix
 +   ones, and takes a web address for one ("http:" looks like a filing
@@ -2091,7 +2242,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
  #if ENABLE_DEVELOPER_MODE
      g_setenv("WEBKIT_INJECTED_BUNDLE_PATH", WEBKIT_INJECTED_BUNDLE_PATH, FALSE);
  #endif
-@@ -997,6 +1039,11 @@
+@@ -997,6 +1190,11 @@
      webkit_settings_set_enable_developer_extras(webkitSettings, TRUE);
      webkit_settings_set_enable_webgl(webkitSettings, TRUE);
      webkit_settings_set_enable_media_stream(webkitSettings, TRUE);

@@ -25,6 +25,11 @@ make -j$J >/dev/null
 # orig tarball, after the libraries, headers and .pc files are in place.
 make install DESTDIR="$SYSROOT" >/dev/null 2>&1 || true
 for l in icudata icui18n icuuc; do [ -f "$P/lib/lib$l.a" ] || { echo "ICU: no lib$l.a" >&2; exit 1; }; done
+# The browser loads ICU's data from a file into a dynamic area its tasks
+# share (Tools/MiniBrowser/gtk/main.c), so it links ICU's stub data
+# instead of the 30 MB libicudata.a, and ships the data file.
+cp stubdata/stubdata.ao "$P/lib/icudata-stub.o"
+cp data/out/tmp/icudt${ICU_VERSION%%.*}l.dat "$P/share/icudt${ICU_VERSION%%.*}l.dat"
 # Static programs have no dynamic loader: an empty libdl.a satisfies -ldl
 # (the GTK SDK has one too).
 [ -f "$P/lib/libdl.a" ] || arm-riscos-gnueabihf-ar rcs "$P/lib/libdl.a"

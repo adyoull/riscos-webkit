@@ -47,9 +47,14 @@ fi
 # every library's full --static list goes at the end of every link line.
 PCS="gtk+-3.0 libsoup-3.0 libxml-2.0 sqlite3 libwebp libwebpdemux harfbuzz-icu icu-uc icu-i18n egl glesv2 epoxy libgcrypt libtasn1 libpsl libnghttp2 fontconfig freetype2 libpng libjpeg zlib"
 # gio-acornssl (build/build-gio-acornssl.sh) first: it needs GIO.
-STATIC_LIBS="-lgio-acornssl $($PKG_CONFIG --libs $PCS | sed "s/ -pthread//g") -lgpg-error $P/lib/libicudata.a -lstdc++ -lm"
+STATIC_LIBS="-lgio-acornssl $($PKG_CONFIG --libs $PCS | sed "s/ -pthread//g") -lgpg-error -lstdc++ -lm"
 MAP="-fmacro-prefix-map=$SRC=webkit-$WEBKIT_VERSION -fmacro-prefix-map=$B=build -ffile-prefix-map=$SRC=webkit-$WEBKIT_VERSION -ffile-prefix-map=$B=build"
 INC="-isystem $UL_INC"
+# Each function and object in a section of its own, and the link keeps only
+# the ones used: the three tasks are one program, but much of WebKit is in
+# unified source files, so without this a file's every function came in
+# with any one of them.
+GC="-ffunction-sections -fdata-sections"
 
 if [ "$step" = configure ] || [ "$step" = all ]; then
 mkdir -p "$B"
@@ -76,8 +81,8 @@ cmake -G Ninja -S "$SRC" -B "$B" \
   $ENGINE \
   -DENABLE_WEBASSEMBLY=OFF -DENABLE_SAMPLING_PROFILER=OFF -DUSE_SYSTEM_MALLOC=ON \
   -DENABLE_API_TESTS=OFF -DDEVELOPER_MODE=OFF \
-  -DCMAKE_C_FLAGS="$THUMB $INC $MAP" -DCMAKE_CXX_FLAGS="$THUMB $INC $MAP" \
-  -DCMAKE_EXE_LINKER_FLAGS="-L$UL_LIB -L$P/lib -Wl,-u,eglGetProcAddress -Wl,-u,WebKitResourcesGResourceBundle_get_resource" \
+  -DCMAKE_C_FLAGS="$THUMB $GC $INC $MAP" -DCMAKE_CXX_FLAGS="$THUMB $GC $INC $MAP" \
+  -DCMAKE_EXE_LINKER_FLAGS="-L$UL_LIB -L$P/lib $P/lib/icudata-stub.o -Wl,--gc-sections -Wl,-u,eglGetProcAddress -Wl,-u,WebKitResourcesGResourceBundle_get_resource" \
   -DCMAKE_CXX_STANDARD_LIBRARIES="$STATIC_LIBS" -DCMAKE_C_STANDARD_LIBRARIES="$STATIC_LIBS" \
   > "$B/../webkit-configure.log" 2>&1 || {
     grep -B2 -A8 "CMake Error" "$B/../webkit-configure.log" | head -60; exit 1; }

@@ -45,6 +45,27 @@ the emulator has to translate every newly made or patched piece of code
 again (Google: about 8 minutes, without the JIT 6). A Pi doesn't, and is
 where the JIT should show.
 
+## Memory
+
+The three tasks are one program, so each holds a copy of it. To keep that
+down (measured natively on RISC OS on Linux 1.0.0018, start page loaded):
+
+- **ICU's data (30 MB) is shared.** The program links ICU's stub data;
+  `!MiniBrowser.ICUData` is loaded before `main` into one dynamic area,
+  "WebKit ICU data", which the other tasks find and use. The last task to
+  end removes it (`Tools/MiniBrowser/gtk/main.c`). If the area can't be
+  made, a task loads its own copy. `<Wimp$ScrapDir>.MiniBrowser.ICU`
+  says what each task did.
+- **Unused code is left out** (`-ffunction-sections -fdata-sections`,
+  `--gc-sections`): code 64.4 MB to 57.9 MB.
+- **The C heap is a dynamic area of its own** ("MiniBrowser Heap",
+  `__dynamic_da_name`), so the WimpSlot is just the program and 4 MB.
+
+Each task's slot went from 139,280K to 73,536K; with the heaps (28 MB
+for all three) and the shared ICU data, about 140 MB less in all.
+JavaScriptCore's own memory (its JIT pool and garbage-collected heap,
+through `mmap`) is in ARMEABISupport's mmap#N areas: 102 MB for the three.
+
 ## Building
 
 ```sh
