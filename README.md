@@ -61,10 +61,15 @@ down (measured natively on RISC OS on Linux 1.0.0018, start page loaded):
 - **The C heap is a dynamic area of its own** ("MiniBrowser Heap",
   `__dynamic_da_name`), so the WimpSlot is just the program and 4 MB.
 
-Each task's slot went from 139,280K to 73,536K; with the heaps (28 MB
-for all three) and the shared ICU data, about 140 MB less in all.
-JavaScriptCore's own memory (its JIT pool and garbage-collected heap,
-through `mmap`) is in ARMEABISupport's mmap#N areas: 102 MB for the three.
+Each task's slot went from 139,280K to 73,536K; the heaps are 28 MB for all three.
+- **Only the web task has a JIT, with a 16 MB pool.** JavaScriptCore
+  reserves its JIT's pool (32 MB on 32-bit ARM) in every task that starts
+  it, in ARMEABISupport's mmap#N areas. The browser and network tasks run
+  no page's JavaScript, so they get the interpreter and a 64 KB pool
+  (`JSC_useJIT`, `JSC_jitMemoryReservationSize` in each task's own
+  environment, main.c). mmap areas: 105 MB to 25 MB.
+
+In all, about 520 MB to about 300 MB for the three tasks.
 
 ## Building
 
