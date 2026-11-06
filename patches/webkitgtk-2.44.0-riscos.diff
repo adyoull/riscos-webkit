@@ -660,7 +660,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/inspector/agents/InspectorDOMAgen
  } // namespace WebCore
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/PlatformDisplay.cpp webkitgtk-2.44.0/Source/WebCore/platform/graphics/PlatformDisplay.cpp
 --- orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/PlatformDisplay.cpp	2024-03-16 06:45:50.436671500 +0000
-+++ webkitgtk-2.44.0/Source/WebCore/platform/graphics/PlatformDisplay.cpp	2026-11-01 07:30:36.607276695 +0000
++++ webkitgtk-2.44.0/Source/WebCore/platform/graphics/PlatformDisplay.cpp	2026-11-06 01:12:14.135214478 +0000
 @@ -55,6 +55,10 @@
  #include "GtkVersioning.h"
  #endif
@@ -684,6 +684,25 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/PlatformDisplay
  #if USE(WPE_RENDERER)
      return PlatformDisplayLibWPE::create();
  #elif PLATFORM(WIN)
+@@ -623,6 +632,18 @@
+     if (m_accessibilityBusAddress)
+         return m_accessibilityBusAddress.value();
+ 
++#if OS(RISCOS)
++    // riscos: there's no D-Bus on RISC OS (riscos-gtk's PORTING.md), so no
++    // accessibility bus either. Looking for one below calls
++    // g_bus_get_sync() on the browser's main thread, which can only fail,
++    // and a failure isn't remembered, so it would be tried again for each
++    // web task. The empty address tells the web task not to connect.
++    // (Each try is time the task isn't polling the Wimp.)
++    //
++    m_accessibilityBusAddress = String();
++    return m_accessibilityBusAddress.value();
++#endif
++
+     const char* address = g_getenv("AT_SPI_BUS_ADDRESS");
+     if (address && *address) {
+         m_accessibilityBusAddress = String::fromUTF8(address);
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/egl/PlatformDisplaySurfaceless.cpp webkitgtk-2.44.0/Source/WebCore/platform/graphics/egl/PlatformDisplaySurfaceless.cpp
 --- orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/egl/PlatformDisplaySurfaceless.cpp	2024-03-16 06:45:50.472671300 +0000
 +++ webkitgtk-2.44.0/Source/WebCore/platform/graphics/egl/PlatformDisplaySurfaceless.cpp	2026-10-22 13:26:00.417933259 +0100
