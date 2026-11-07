@@ -133,6 +133,11 @@ toolchain), `UNIXLIB_WEB` (riscos-unixlib-web, `make lib` done),
 `build/work/webkit-jit-build`; `webkit-build` with `JIT=0`); regenerate the patch with
 `cd build/work/webkit && diff -ruN orig/webkitgtk-2.44.0 webkitgtk-2.44.0`.
 
+**A status bar.** MiniBrowser shows the address of the link under the
+pointer (and what's loading) in a bar under the page, not over the page's
+bottom-left corner as upstream does; it keeps its height when empty and
+shortens long addresses in the middle (`Tools/MiniBrowser/gtk/BrowserTab.c`).
+
 ## The parts
 
 - `patches/webkitgtk-2.44.0-riscos.diff`: WebKit for RISC OS. Every change

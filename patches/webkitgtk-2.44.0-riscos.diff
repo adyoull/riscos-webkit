@@ -1947,8 +1947,53 @@ diff -ruN orig/webkitgtk-2.44.0/Source/cmake/WebKitCommon.cmake webkitgtk-2.44.0
      # Install JavaScript shell
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c	2024-03-16 06:45:51.328670000 +0000
-+++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c	2026-11-01 10:17:04.550164880 +0000
-@@ -763,8 +763,70 @@
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c	2026-11-07 23:05:58.637624841 +0000
+@@ -619,6 +619,22 @@
+     gtk_widget_show(overlay);
+ #endif
+ 
++#if defined(__riscos__) && !GTK_CHECK_VERSION(3, 98, 0)
++    /* riscos: a status bar under the page, not a label over it: the link
++       under the pointer, or what's loading, covered the page's own text.
++       It keeps its height when empty, so the page doesn't move. Long
++       addresses are shortened in the middle. Added to the tab after the
++       page (below). */
++    tab->statusLabel = gtk_label_new(" ");
++    gtk_widget_set_halign(tab->statusLabel, GTK_ALIGN_FILL);
++    gtk_label_set_xalign(GTK_LABEL(tab->statusLabel), 0);
++    gtk_label_set_ellipsize(GTK_LABEL(tab->statusLabel), PANGO_ELLIPSIZE_MIDDLE);
++    gtk_label_set_single_line_mode(GTK_LABEL(tab->statusLabel), TRUE);
++    gtk_widget_set_margin_start(tab->statusLabel, 4);
++    gtk_widget_set_margin_end(tab->statusLabel, 4);
++    gtk_widget_set_margin_top(tab->statusLabel, 2);
++    gtk_widget_set_margin_bottom(tab->statusLabel, 2);
++#else
+     tab->statusLabel = gtk_label_new(NULL);
+     gtk_widget_set_halign(tab->statusLabel, GTK_ALIGN_START);
+     gtk_widget_set_valign(tab->statusLabel, GTK_ALIGN_END);
+@@ -627,6 +643,7 @@
+     gtk_widget_set_margin_top(tab->statusLabel, 1);
+     gtk_widget_set_margin_bottom(tab->statusLabel, 1);
+     gtk_overlay_add_overlay(GTK_OVERLAY(overlay), tab->statusLabel);
++#endif
+ 
+     tab->fullScreenMessageLabel = gtk_label_new(NULL);
+     gtk_widget_set_halign(tab->fullScreenMessageLabel, GTK_ALIGN_CENTER);
+@@ -651,6 +668,13 @@
+     gtk_container_add(GTK_CONTAINER(overlay), GTK_WIDGET(tab->webView));
+     gtk_widget_show(GTK_WIDGET(tab->webView));
+ #endif
++#if defined(__riscos__) && !GTK_CHECK_VERSION(3, 98, 0)
++    GtkWidget *statusSeparator = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
++    gtk_container_add(GTK_CONTAINER(tab), statusSeparator);
++    gtk_widget_show(statusSeparator);
++    gtk_container_add(GTK_CONTAINER(tab), tab->statusLabel);
++    gtk_widget_show(tab->statusLabel);
++#endif
+ 
+     tab->titleBox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+ 
+@@ -763,8 +787,70 @@
              G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY));
  }
  
@@ -1965,7 +2010,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.4
 +     - anything else (words, a name with spaces): a search, with DuckDuckGo.
 +   The returned string is newly allocated. */
 +static gboolean isHostWithPort(const char *text, const char *host)
- {
++{
 +    size_t length = strlen(host);
 +    return !g_ascii_strncasecmp(text, host, length) && (!text[length] || text[length] == ':' || text[length] == '/');
 +}
@@ -1981,7 +2026,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.4
 +}
 +
 +static char *typedTextToURI(const char *typed)
-+{
+ {
 +    static const char *const schemesWithoutSlashes[] = { "about:", "data:", "javascript:", "mailto:", "view-source:", "webkit:", "file:", NULL };
 +    char *text = g_strstrip(g_strdup(typed));
 +    char *uri;
@@ -2020,6 +2065,20 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.4
      if (g_str_equal(uri, "about:gpu"))
          return g_strdup("webkit://gpu");
  
+@@ -816,8 +902,13 @@
+ {
+     g_return_if_fail(BROWSER_IS_TAB(tab));
+ 
++#if defined(__riscos__) && !GTK_CHECK_VERSION(3, 98, 0)
++    /* riscos: the status bar stays, empty (a space keeps its height) */
++    gtk_label_set_text(GTK_LABEL(tab->statusLabel), text && *text ? text : " ");
++#else
+     gtk_label_set_text(GTK_LABEL(tab->statusLabel), text);
+     gtk_widget_set_visible(tab->statusLabel, !!text);
++#endif
+ }
+ 
+ void browser_tab_toggle_inspector(BrowserTab *tab)
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.h webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.h
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.h	2024-03-16 06:45:51.328670000 +0000
 +++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.h	2026-10-22 20:17:24.417016041 +0100
