@@ -22,13 +22,19 @@ RMEnsure AcornSSL 0 IfThere System:Modules.Network.URL.AcornSSL Then RMLoad Syst
 | The Log, each process's output and the font cache go in the scrap directory
 CDir <Wimp$ScrapDir>.MiniBrowser
 CDir <Wimp$ScrapDir>.MiniBrowser.fontcache
-| The JIT is off for now. RISC OS on Linux's NativeSupport (0.20 to 0.28)
-| patches code a program has just written as if it were ARM code, and the
-| JIT's code is Thumb-2: a patched word breaks it (the desktop froze on
-| bbc.com; with 0.28 and the 5.31 ROM, bbc.co.uk's links did nothing).
-| Pages are slower without it. Delete the next line to turn the JIT on
-| again once NativeSupport leaves JIT code alone (or after
-| *NativeSupport SyncPatch Off).
-Set JSC_useJIT false
+| The JIT is on, except on RISC OS on Linux with NativeSupport before
+| 0.30: those patch code a program has just written as if it were ARM
+| code, and the JIT's code is Thumb-2 (links did nothing, or the desktop
+| froze). NativeSupport 0.30 leaves JIT code alone; native RISC OS has no
+| NativeSupport. *Set MiniBrowser$NoJIT 1 before starting turns it off.
+| (An unset <variable> stays as its name, so the tests compare with
+| values the variables can only have when set.)
+Set MiniBrowser$JIT true
+If "<MiniBrowser$NoJIT>" = "1" Then Set MiniBrowser$JIT false
+Unset MiniBrowser$NS
+RMEnsure NativeSupport 0 Set MiniBrowser$NS none
+If "<MiniBrowser$NS>" <> "none" Then RMEnsure NativeSupport 0.30 Set MiniBrowser$JIT false
+Unset MiniBrowser$NS
+If "<MiniBrowser$JIT>" = "false" Then Set JSC_useJIT false Else Unset JSC_useJIT
 WimpSlot -min @SLOT@K -max @SLOT@K
 Run <MiniBrowser$Dir>.MiniBrowser %*0

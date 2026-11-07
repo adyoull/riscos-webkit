@@ -40,23 +40,18 @@ instructions, so UnixLib must not depend on that: riscos-unixlib's O1
 the port's HAL device. Before that (W15, now dropped), the desktop
 stopped as the browser started.
 
-**The JIT is off in `!Run` for now** (`Set JSC_useJIT false`; delete
-that line to turn it on). RISC OS on Linux's NativeSupport (0.20 to 0.27)
-patches code a program synchronises as if it were ARM code; the JIT's
-code is Thumb-2, so now and then two of its halfwords are replaced by a
-trap word whose top half reads, in Thumb, as a branch back. The web task
-then spins in that loop without calling Wimp_Poll and the whole desktop
-stops (bbc.com, two runs of two in the kit). With `*NativeSupport
-SyncPatch Off` first, or the JIT off, the same page loads and the
-desktop stays usable. Handed to RISC OS on Linux 2026-11-07.
-NativeSupport is meant to leave code in ARMEABISupport's `mmap#N` areas
-alone (where the JIT's pool is), but in 0.28 that check only knows the
-areas NativeSupport itself provides on older ROMs; with the 5.31 ROM the
-ROM provides them, so the JIT's 2,900 synchronisations on bbc.co.uk were
-all scanned and patched ("Synchronisations in mmap areas (JIT) left: 0").
-With the JIT on, bbc.co.uk drew but its links did nothing; after
-`*NativeSupport SyncPatch Off` and a reload they worked. Handed to RISC OS
-on Linux again with the details.
+**The JIT is on, except under an older NativeSupport.** RISC OS on
+Linux's NativeSupport 0.20 to 0.28 patch code a program synchronises as
+if it were ARM code; the JIT's code is Thumb-2, so a patched word breaks
+it (the desktop froze on bbc.com; with 0.28 and the 5.31 ROM, links did
+nothing). NativeSupport 0.30 leaves code in ARMEABISupport's `mmap#N`
+areas (the JIT's pool) alone, also with the 5.31 ROM. `!Run` therefore
+sets `JSC_useJIT false` only when a NativeSupport older than 0.30 is
+loaded; native RISC OS has none. `*Set MiniBrowser$NoJIT 1` before
+starting turns the JIT off anyway. In the kit (ROM 5.31-18, NativeSupport
+0.30, SyncPatch On) bbc.co.uk loads with the JIT on and links to BBC
+News and bbc.com articles work; 18,169 of 18,458 code synchronisations
+were the JIT's, all left alone.
 
 **`MiniBrowser` is a loader; the program is `Image`.** NativeSupport 0.21
 and later patch a program as ARM code (from &8000 to the end its AIF
