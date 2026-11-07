@@ -589,6 +589,23 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/WebGPU/GPUDevice.h webkit
      bool m_waitingForDeviceLostPromise { false };
  };
  
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/PlatformGTK.cmake webkitgtk-2.44.0/Source/WebCore/PlatformGTK.cmake
+--- orig/webkitgtk-2.44.0/Source/WebCore/PlatformGTK.cmake	2024-03-16 06:45:49.944672000 +0000
++++ webkitgtk-2.44.0/Source/WebCore/PlatformGTK.cmake	2026-11-07 23:18:45.191460047 +0000
+@@ -181,3 +181,13 @@
+         ${LIBDRM_LIBRARIES}
+     )
+ endif ()
++
++# riscos: media played by reelcore (riscos-ffmpeg), in place of GStreamer
++if (USE_REEL)
++    list(APPEND WebCore_PRIVATE_INCLUDE_DIRECTORIES
++        "${WEBCORE_DIR}/platform/graphics/reel"
++    )
++    list(APPEND WebCore_SOURCES
++        platform/graphics/reel/MediaPlayerPrivateReel.cpp
++    )
++endif ()
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/css/SelectorCheckerTestFunctions.h webkitgtk-2.44.0/Source/WebCore/css/SelectorCheckerTestFunctions.h
 --- orig/webkitgtk-2.44.0/Source/WebCore/css/SelectorCheckerTestFunctions.h	2024-03-16 06:45:50.096671800 +0000
 +++ webkitgtk-2.44.0/Source/WebCore/css/SelectorCheckerTestFunctions.h	2026-10-22 12:50:25.617987813 +0100
@@ -658,6 +675,41 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/inspector/agents/InspectorDOMAgen
  }
  
  } // namespace WebCore
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/GStreamer.cmake webkitgtk-2.44.0/Source/WebCore/platform/GStreamer.cmake
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/GStreamer.cmake	2024-03-16 06:45:50.356671600 +0000
++++ webkitgtk-2.44.0/Source/WebCore/platform/GStreamer.cmake	2026-11-07 23:14:43.017700726 +0000
+@@ -1,4 +1,4 @@
+-if (ENABLE_VIDEO OR ENABLE_WEB_AUDIO)
++if ((ENABLE_VIDEO OR ENABLE_WEB_AUDIO) AND NOT USE_REEL) # riscos: reelcore instead
+     list(APPEND WebCore_PRIVATE_INCLUDE_DIRECTORIES
+         "${WEBCORE_DIR}/Modules/mediastream/gstreamer"
+         "${WEBCORE_DIR}/platform/graphics/gstreamer"
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/MediaPlayer.cpp webkitgtk-2.44.0/Source/WebCore/platform/graphics/MediaPlayer.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/MediaPlayer.cpp	2024-03-16 06:45:50.432671300 +0000
++++ webkitgtk-2.44.0/Source/WebCore/platform/graphics/MediaPlayer.cpp	2026-11-07 23:18:45.186696664 +0000
+@@ -99,6 +99,10 @@
+ #include "MediaPlayerPrivateHolePunch.h"
+ #endif
+ 
++#if USE(REEL)
++#include "MediaPlayerPrivateReel.h" // riscos
++#endif
++
+ namespace WebCore {
+ 
+ // a null player to make MediaPlayer logic simpler
+@@ -325,6 +329,11 @@
+     MediaPlayerPrivateHolePunch::registerMediaEngine(addMediaEngine);
+ #endif
+ 
++#if USE(REEL)
++    // riscos: reelcore (riscos-ffmpeg) plays media, in place of GStreamer
++    MediaPlayerPrivateReel::registerMediaEngine(addMediaEngine);
++#endif
++
+     haveMediaEnginesVector() = true;
+ }
+ 
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/PlatformDisplay.cpp webkitgtk-2.44.0/Source/WebCore/platform/graphics/PlatformDisplay.cpp
 --- orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/PlatformDisplay.cpp	2024-03-16 06:45:50.436671500 +0000
 +++ webkitgtk-2.44.0/Source/WebCore/platform/graphics/PlatformDisplay.cpp	2026-11-06 01:12:14.135214478 +0000
@@ -722,6 +774,664 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/egl/PlatformDis
  
      PlatformDisplay::initializeEGLDisplay();
  
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp webkitgtk-2.44.0/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp	2026-11-07 23:18:36.560286449 +0000
+@@ -0,0 +1,514 @@
++/*
++ * MediaPlayerPrivateReel: <video> and <audio> through reelcore (see the
++ * header). Copyright (c) 2026 Andrew Youll. BSD-2-Clause.
++ */
++#include "config.h"
++#include "MediaPlayerPrivateReel.h"
++
++#if ENABLE(VIDEO) && USE(REEL)
++
++#include "GraphicsContext.h"
++#include "MediaPlayer.h"
++#include "NativeImage.h"
++#include "NotImplemented.h"
++#include <reelcore.h>
++#include <wtf/MainThread.h>
++#include <wtf/NeverDestroyed.h>
++#include <wtf/text/CString.h>
++#include <wtf/text/StringHash.h>
++
++namespace WebCore {
++
++// The ticks: reelcore decodes inside reelcore_update(), and says how long
++// it may be left (reelcore_idle_time). While playing, at least every 10 ms
++// and at most every 40 ms; while paused or opening, 100 ms.
++static constexpr Seconds minimumTick = 5_ms;
++static constexpr Seconds playingTick = 40_ms;
++static constexpr Seconds idleTick = 100_ms;
++
++static HashSet<String>& mimeTypeCache()
++{
++    static NeverDestroyed<HashSet<String>> cache = [] {
++        HashSet<String> types;
++        for (auto type : { "video/mp4", "video/x-m4v", "video/quicktime", "video/webm", "video/ogg",
++            "video/x-matroska", "video/mpeg", "video/mp2t", "video/x-msvideo", "video/3gpp",
++            "audio/mp4", "audio/x-m4a", "audio/aac", "audio/aacp", "audio/mpeg", "audio/mp3",
++            "audio/ogg", "audio/opus", "audio/webm", "audio/wav", "audio/x-wav", "audio/wave",
++            "audio/flac", "audio/x-flac", "application/ogg",
++            // HLS: FFmpeg reads the playlists itself
++            "application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl" })
++            types.add(String::fromLatin1(type));
++        return types;
++    }();
++    return cache;
++}
++
++// The codecs FFmpeg decodes here (RFC 6381 names, by their first part)
++static bool codecSupported(const String& codec)
++{
++    for (auto prefix : { "avc1", "avc3", "hev1", "hvc1", "vp8", "vp08", "vp9", "vp09", "av01",
++        "theora", "mp4a", "mp3", "opus", "vorbis", "flac", "fLaC", "Opus", "alac", "ac-3", "ec-3", "1", "pcm" }) {
++        if (codec.startsWith(String::fromLatin1(prefix)))
++            return true;
++    }
++    return false;
++}
++
++void MediaPlayerPrivateReel::getSupportedTypes(HashSet<String>& types)
++{
++    types = mimeTypeCache();
++}
++
++MediaPlayer::SupportsType MediaPlayerPrivateReel::supportsType(const MediaEngineSupportParameters& parameters)
++{
++    // Media Source Extensions: MediaPlayerPrivateReelMSE (not this player)
++    if (parameters.isMediaSource || parameters.isMediaStream)
++        return MediaPlayer::SupportsType::IsNotSupported;
++
++    auto containerType = parameters.type.containerType();
++    if (containerType.isEmpty())
++        return MediaPlayer::SupportsType::MayBeSupported;
++    if (!mimeTypeCache().contains(containerType))
++        return MediaPlayer::SupportsType::IsNotSupported;
++
++    auto codecs = parameters.type.codecs();
++    if (codecs.isEmpty())
++        return MediaPlayer::SupportsType::MayBeSupported;
++    for (auto& codec : codecs) {
++        if (!codecSupported(codec))
++            return MediaPlayer::SupportsType::IsNotSupported;
++    }
++    return MediaPlayer::SupportsType::IsSupported;
++}
++
++class MediaPlayerFactoryReel final : public MediaPlayerFactory {
++private:
++    // riscos: the GStreamer identifier, unused in this build (no GStreamer);
++    // a new one would change MediaPlayerEnums.h, which nearly everything includes.
++    MediaPlayerEnums::MediaEngineIdentifier identifier() const final { return MediaPlayerEnums::MediaEngineIdentifier::GStreamer; }
++
++    Ref<MediaPlayerPrivateInterface> createMediaEnginePlayer(MediaPlayer* player) const final
++    {
++        return adoptRef(*new MediaPlayerPrivateReel(player));
++    }
++
++    void getSupportedTypes(HashSet<String>& types) const final
++    {
++        MediaPlayerPrivateReel::getSupportedTypes(types);
++    }
++
++    MediaPlayer::SupportsType supportsTypeAndCodecs(const MediaEngineSupportParameters& parameters) const final
++    {
++        return MediaPlayerPrivateReel::supportsType(parameters);
++    }
++};
++
++void MediaPlayerPrivateReel::registerMediaEngine(MediaEngineRegistrar registrar)
++{
++    static bool logSet;
++    if (!logSet) {
++        logSet = true;
++        // reelcore's (FFmpeg's) messages go to the task's output (WebKitWeb<n>)
++        reelcore_set_log([](int level, const char* line) {
++            if (level <= 16) // AV_LOG_ERROR and worse
++                WTFLogAlways("reelcore: %s", line);
++        }, 0);
++    }
++    registrar(makeUnique<MediaPlayerFactoryReel>());
++}
++
++MediaPlayerPrivateReel::MediaPlayerPrivateReel(MediaPlayer* player)
++    : m_player(player)
++    , m_timer(RunLoop::main(), this, &MediaPlayerPrivateReel::tick)
++{
++}
++
++MediaPlayerPrivateReel::~MediaPlayerPrivateReel()
++{
++    close();
++}
++
++void MediaPlayerPrivateReel::close()
++{
++    m_timer.stop();
++    if (m_core) {
++        reelcore_close(m_core);
++        m_core = nullptr;
++    }
++    if (m_frame) {
++        cairo_surface_destroy(m_frame);
++        m_frame = nullptr;
++    }
++}
++
++void MediaPlayerPrivateReel::setNetworkState(MediaPlayer::NetworkState state)
++{
++    if (m_networkState == state)
++        return;
++    m_networkState = state;
++    if (auto player = m_player.get())
++        player->networkStateChanged();
++}
++
++void MediaPlayerPrivateReel::setReadyState(MediaPlayer::ReadyState state)
++{
++    if (m_readyState == state)
++        return;
++    m_readyState = state;
++    if (auto player = m_player.get())
++        player->readyStateChanged();
++}
++
++void MediaPlayerPrivateReel::failed(MediaPlayer::NetworkState state)
++{
++    WTFLogAlways("reelcore: couldn't play the media: %s", reelcore_last_error() ? reelcore_last_error() : "");
++    close();
++    setNetworkState(state);
++}
++
++void MediaPlayerPrivateReel::load(const String& urlString)
++{
++    close();
++    m_ended = false;
++    m_seeking = false;
++    m_paused = true;
++    m_frameStale = true;
++    setReadyState(MediaPlayer::ReadyState::HaveNothing);
++    setNetworkState(MediaPlayer::NetworkState::Loading);
++    open(urlString);
++}
++
++void MediaPlayerPrivateReel::open(const String& urlString)
++{
++    URL url { urlString };
++    CString location;
++    if (url.protocolIsFile())
++        location = url.fileSystemPath().utf8(); // UnixLib's spelling: /IXFS:/... or a RISC OS name
++    else if (url.protocolIs("http"_s) || url.protocolIs("https"_s))
++        location = urlString.utf8();
++    else {
++        // blob: and data: addresses aren't read by reelcore (yet)
++        WTFLogAlways("reelcore: can't open %s addresses", url.protocol().utf8().data());
++        setNetworkState(MediaPlayer::NetworkState::FormatError);
++        return;
++    }
++
++    auto player = m_player.get();
++    CString userAgent = player ? player->userAgent().utf8() : CString();
++    String referrer = player ? player->referrer() : String();
++    CString headers = referrer.isEmpty() ? CString() : makeString("Referer: "_s, referrer, "\r\n"_s).utf8();
++
++    ReelCoreSource source { };
++    source.url = location.data();
++    source.user_agent = userAgent.length() ? userAgent.data() : nullptr;
++    source.headers = headers.length() ? headers.data() : nullptr;
++
++    m_isNetwork = reelcore_is_network(location.data());
++    m_core = reelcore_open_source(&source, REELCORE_ASYNC | REELCORE_PAUSED);
++    if (!m_core) {
++        failed(MediaPlayer::NetworkState::FormatError);
++        return;
++    }
++    m_timer.startOneShot(minimumTick);
++}
++
++void MediaPlayerPrivateReel::opened()
++{
++    m_hasVideo = reelcore_width(m_core) > 0;
++    m_hasAudio = reelcore_has_audio(m_core);
++    m_naturalSize = { reelcore_width(m_core), reelcore_height(m_core) };
++    m_duration = reelcore_duration(m_core);
++    applyVolume();
++    if (m_rate != 1)
++        reelcore_set_speed(m_core, m_rate);
++
++    auto player = m_player.get();
++    if (!player)
++        return;
++    player->characteristicChanged();
++    player->sizeChanged();
++    player->durationChanged();
++    setNetworkState(m_isNetwork ? MediaPlayer::NetworkState::Loading : MediaPlayer::NetworkState::Loaded);
++    setReadyState(MediaPlayer::ReadyState::HaveMetadata);
++    // reelcore reads ahead itself and starts as soon as it has enough
++    setReadyState(MediaPlayer::ReadyState::HaveEnoughData);
++    if (!m_paused)
++        reelcore_pause(m_core, 0);
++}
++
++void MediaPlayerPrivateReel::scheduleTick()
++{
++    if (!m_core)
++        return;
++    Seconds wait = idleTick;
++    if (!m_paused || m_seeking || !reelcore_ready(m_core)) {
++        double idle = reelcore_idle_time(m_core);
++        wait = std::clamp(Seconds(idle), minimumTick, m_paused ? idleTick : playingTick);
++    }
++    m_timer.startOneShot(wait);
++}
++
++void MediaPlayerPrivateReel::tick()
++{
++    if (!m_core)
++        return;
++    Ref protectedThis { *this };
++    int result = reelcore_update(m_core);
++    auto player = m_player.get();
++    switch (result) {
++    case REELCORE_FAILED:
++        failed(MediaPlayer::NetworkState::NetworkError);
++        return;
++    case REELCORE_READY:
++        opened();
++        break;
++    case REELCORE_NEW_FRAME:
++        m_frameStale = true;
++        if (m_seeking) {
++            m_seeking = false;
++            if (player)
++                player->timeChanged();
++        }
++        if (player)
++            player->repaint();
++        break;
++    case REELCORE_END:
++        if (!m_ended) {
++            m_ended = true;
++            m_paused = true;
++            reelcore_pause(m_core, 1);
++            if (m_isNetwork)
++                setNetworkState(MediaPlayer::NetworkState::Loaded);
++            if (player)
++                player->timeChanged();
++        }
++        break;
++    default:
++        break;
++    }
++
++    // A network read that has reached the end: loaded
++    if (m_isNetwork && reelcore_ready(m_core) == 1) {
++        ReelCoreNet net { };
++        if (reelcore_net(m_core, &net) && net.ended)
++            setNetworkState(MediaPlayer::NetworkState::Loaded);
++    }
++    // A seek with nothing new to show (paused on audio, say): done once reelcore says so
++    if (m_seeking && result == REELCORE_SAME_FRAME && reelcore_ready(m_core) == 1 && !m_hasVideo) {
++        m_seeking = false;
++        if (player)
++            player->timeChanged();
++    }
++    scheduleTick();
++}
++
++void MediaPlayerPrivateReel::cancelLoad()
++{
++    close();
++    setNetworkState(MediaPlayer::NetworkState::Idle);
++}
++
++#if ENABLE(MEDIA_SOURCE)
++void MediaPlayerPrivateReel::load(const URL&, const ContentType&, MediaSourcePrivateClient&)
++{
++    setNetworkState(MediaPlayer::NetworkState::FormatError);
++}
++#endif
++
++#if ENABLE(MEDIA_STREAM)
++void MediaPlayerPrivateReel::load(MediaStreamPrivate&)
++{
++    setNetworkState(MediaPlayer::NetworkState::FormatError);
++}
++#endif
++
++void MediaPlayerPrivateReel::play()
++{
++    if (m_ended) {
++        m_ended = false;
++        if (m_core)
++            reelcore_seek(m_core, 0);
++    }
++    m_paused = false;
++    if (m_core && reelcore_ready(m_core) == 1)
++        reelcore_pause(m_core, 0);
++    if (auto player = m_player.get())
++        player->playbackStateChanged();
++    if (m_core)
++        m_timer.startOneShot(minimumTick);
++}
++
++void MediaPlayerPrivateReel::pause()
++{
++    m_paused = true;
++    if (m_core && reelcore_ready(m_core) == 1)
++        reelcore_pause(m_core, 1);
++    if (auto player = m_player.get())
++        player->playbackStateChanged();
++}
++
++FloatSize MediaPlayerPrivateReel::naturalSize() const
++{
++    return m_naturalSize;
++}
++
++MediaTime MediaPlayerPrivateReel::durationMediaTime() const
++{
++    if (!m_core || reelcore_ready(m_core) != 1)
++        return MediaTime::zeroTime();
++    if (m_duration <= 0)
++        return MediaTime::positiveInfiniteTime(); // a live stream
++    return MediaTime::createWithDouble(m_duration);
++}
++
++MediaTime MediaPlayerPrivateReel::currentMediaTime() const
++{
++    if (!m_core || reelcore_ready(m_core) != 1)
++        return MediaTime::zeroTime();
++    if (m_ended && m_duration > 0)
++        return MediaTime::createWithDouble(m_duration);
++    return MediaTime::createWithDouble(std::max(0.0, reelcore_position(m_core)));
++}
++
++void MediaPlayerPrivateReel::seekToTarget(const SeekTarget& target)
++{
++    if (!m_core || reelcore_ready(m_core) != 1)
++        return;
++    m_ended = false;
++    m_seeking = true;
++    reelcore_seek(m_core, target.time.toDouble());
++    if (auto player = m_player.get())
++        player->timeChanged();
++    m_timer.startOneShot(minimumTick);
++}
++
++void MediaPlayerPrivateReel::setRateDouble(double rate)
++{
++    // reelcore plays at 0.5x to 2x (its tempo filter keeps the pitch)
++    m_rate = std::clamp(rate, 0.5, 2.0);
++    if (m_core && reelcore_ready(m_core) == 1)
++        reelcore_set_speed(m_core, m_rate);
++}
++
++void MediaPlayerPrivateReel::applyVolume()
++{
++    if (m_core && reelcore_ready(m_core) == 1)
++        reelcore_set_volume(m_core, m_muted ? 0 : m_volume);
++}
++
++void MediaPlayerPrivateReel::setVolumeDouble(double volume)
++{
++    m_volume = volume;
++    applyVolume();
++}
++
++void MediaPlayerPrivateReel::setMuted(bool muted)
++{
++    m_muted = muted;
++    applyVolume();
++}
++
++const PlatformTimeRanges& MediaPlayerPrivateReel::seekable() const
++{
++    m_seekable.clear();
++    if (m_core && reelcore_ready(m_core) == 1 && m_duration > 0)
++        m_seekable.add(MediaTime::zeroTime(), MediaTime::createWithDouble(m_duration));
++    return m_seekable;
++}
++
++const PlatformTimeRanges& MediaPlayerPrivateReel::buffered() const
++{
++    m_buffered.clear();
++    if (!m_core || reelcore_ready(m_core) != 1)
++        return m_buffered;
++    ReelCoreNet net { };
++    if (!reelcore_net(m_core, &net)) {
++        // a file: all of it
++        if (m_duration > 0)
++            m_buffered.add(MediaTime::zeroTime(), MediaTime::createWithDouble(m_duration));
++        return m_buffered;
++    }
++    double from = std::max(0.0, net.from);
++    double to = net.ended && m_duration > 0 ? m_duration : from + net.ahead;
++    if (to > from)
++        m_buffered.add(MediaTime::createWithDouble(from), MediaTime::createWithDouble(to));
++    return m_buffered;
++}
++
++bool MediaPlayerPrivateReel::didLoadingProgress() const
++{
++    if (!m_core)
++        return false;
++    ReelCoreNet net { };
++    if (!reelcore_net(m_core, &net))
++        return false;
++    bool progressed = net.bytes_read != m_lastBytesRead;
++    m_lastBytesRead = net.bytes_read;
++    return progressed;
++}
++
++MediaPlayer::MovieLoadType MediaPlayerPrivateReel::movieLoadType() const
++{
++    if (m_core && reelcore_ready(m_core) == 1 && m_duration <= 0)
++        return MediaPlayer::MovieLoadType::LiveStream;
++    return MediaPlayer::MovieLoadType::Download;
++}
++
++unsigned MediaPlayerPrivateReel::decodedFrameCount() const
++{
++    if (!m_core)
++        return 0;
++    ReelCoreStats stats { };
++    reelcore_stats(m_core, &stats);
++    return stats.decoded;
++}
++
++unsigned MediaPlayerPrivateReel::droppedFrameCount() const
++{
++    return m_core ? reelcore_dropped_frames(m_core) : 0;
++}
++
++void MediaPlayerPrivateReel::paint(GraphicsContext& context, const FloatRect& rect)
++{
++    if (context.paintingDisabled() || !m_core || !m_hasVideo || rect.isEmpty())
++        return;
++
++    // Drawn at the size it's shown (in device pixels), so reelcore's scaler
++    // does the scaling once, as for !Reel's window.
++    FloatSize scale = context.scaleFactor();
++    IntSize size { std::max(1, static_cast<int>(rect.width() * scale.width() + 0.5f)),
++        std::max(1, static_cast<int>(rect.height() * scale.height() + 0.5f)) };
++    if (size.width() > 4096 || size.height() > 4096)
++        size = size.shrunkTo({ 4096, 4096 });
++
++    if (!m_frame || m_frameSize != size) {
++        if (m_frame)
++            cairo_surface_destroy(m_frame);
++        m_frame = cairo_image_surface_create(CAIRO_FORMAT_RGB24, size.width(), size.height());
++        m_frameSize = size;
++        m_frameStale = true;
++    }
++    if (cairo_surface_status(m_frame) != CAIRO_STATUS_SUCCESS)
++        return;
++
++    if (m_frameStale) {
++        cairo_surface_flush(m_frame);
++        // bgr = 1: B,G,R,x bytes, Cairo's RGB24 on a little-endian machine;
++        // the shape kept, with black bars
++        int drawn = reelcore_draw_pixels(m_core, cairo_image_surface_get_data(m_frame),
++            cairo_image_surface_get_stride(m_frame), size.width(), size.height(), 1, 0);
++        cairo_surface_mark_dirty(m_frame);
++        if (drawn < 0)
++            return; // no picture yet
++        m_frameStale = false;
++    }
++
++    auto image = NativeImage::create(RefPtr<cairo_surface_t>(m_frame));
++    if (!image)
++        return;
++    context.drawNativeImage(*image, rect, FloatRect(FloatPoint(), FloatSize(size)));
++}
++
++} // namespace WebCore
++
++#endif // ENABLE(VIDEO) && USE(REEL)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h webkitgtk-2.44.0/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h	2026-11-07 23:17:42.431976691 +0000
+@@ -0,0 +1,136 @@
++/*
++ * MediaPlayerPrivateReel: <video> and <audio> on RISC OS, played by
++ * reelcore (riscos-ffmpeg's player core: FFmpeg, the Pi's VideoCore for
++ * H.264 and the Pi 4's HEVC block), in place of GStreamer.
++ *
++ * reelcore opens the address itself (a reader thread of its own for
++ * http/https), plays the sound through SharedSoundBuffer (the sound is the
++ * clock), and decodes in reelcore_update(), called here from a timer on
++ * the web process's main run loop. Each new picture is drawn into a Cairo
++ * image the size it is shown at, and painted into the page.
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit's own media
++ * players.
++ */
++#pragma once
++
++#if ENABLE(VIDEO) && USE(REEL)
++
++#include "MediaPlayerPrivate.h"
++#include "PlatformTimeRanges.h"
++#include <cairo.h>
++#include <wtf/RefCounted.h>
++#include <wtf/RunLoop.h>
++#include <wtf/WeakPtr.h>
++
++struct ReelCore;
++
++namespace WebCore {
++
++class MediaPlayerPrivateReel final
++    : public MediaPlayerPrivateInterface
++    , public CanMakeWeakPtr<MediaPlayerPrivateReel>
++    , public RefCounted<MediaPlayerPrivateReel> {
++    WTF_MAKE_FAST_ALLOCATED;
++public:
++    explicit MediaPlayerPrivateReel(MediaPlayer*);
++    ~MediaPlayerPrivateReel();
++
++    void ref() final { RefCounted::ref(); }
++    void deref() final { RefCounted::deref(); }
++
++    static void registerMediaEngine(MediaEngineRegistrar);
++    static void getSupportedTypes(HashSet<String>&);
++    static MediaPlayer::SupportsType supportsType(const MediaEngineSupportParameters&);
++
++    void load(const String&) final;
++#if ENABLE(MEDIA_SOURCE)
++    void load(const URL&, const ContentType&, MediaSourcePrivateClient&) final;
++#endif
++#if ENABLE(MEDIA_STREAM)
++    void load(MediaStreamPrivate&) final;
++#endif
++    void cancelLoad() final;
++    void prepareToPlay() final { }
++
++    void play() final;
++    void pause() final;
++    bool paused() const final { return m_paused; }
++
++    FloatSize naturalSize() const final;
++    bool hasVideo() const final { return m_hasVideo; }
++    bool hasAudio() const final { return m_hasAudio; }
++
++    void setPageIsVisible(bool, String&&) final { }
++
++    MediaTime durationMediaTime() const final;
++    MediaTime currentMediaTime() const final;
++    void seekToTarget(const SeekTarget&) final;
++    bool seeking() const final { return m_seeking; }
++
++    void setRateDouble(double) final;
++    double rate() const final { return m_rate; }
++    void setPreservesPitch(bool) final { }
++
++    void setVolumeDouble(double) final;
++    void setMuted(bool) final;
++
++    MediaPlayer::NetworkState networkState() const final { return m_networkState; }
++    MediaPlayer::ReadyState readyState() const final { return m_readyState; }
++
++    const PlatformTimeRanges& seekable() const final;
++    const PlatformTimeRanges& buffered() const final;
++    bool didLoadingProgress() const final;
++
++    void setPresentationSize(const IntSize&) final { }
++    void paint(GraphicsContext&, const FloatRect&) final;
++    DestinationColorSpace colorSpace() final { return DestinationColorSpace::SRGB(); }
++
++    bool supportsFullscreen() const final { return true; }
++    MediaPlayer::MovieLoadType movieLoadType() const final;
++
++    unsigned decodedFrameCount() const final;
++    unsigned droppedFrameCount() const final;
++
++private:
++    void open(const String& url);
++    void close();
++    void tick();
++    void opened();
++    void failed(MediaPlayer::NetworkState);
++    void setReadyState(MediaPlayer::ReadyState);
++    void setNetworkState(MediaPlayer::NetworkState);
++    void applyVolume();
++    void scheduleTick();
++
++    ThreadSafeWeakPtr<MediaPlayer> m_player;
++    ReelCore* m_core { nullptr };
++    RunLoop::Timer m_timer;
++
++    MediaPlayer::NetworkState m_networkState { MediaPlayer::NetworkState::Empty };
++    MediaPlayer::ReadyState m_readyState { MediaPlayer::ReadyState::HaveNothing };
++    bool m_paused { true };
++    bool m_seeking { false };
++    bool m_ended { false };
++    bool m_hasVideo { false };
++    bool m_hasAudio { false };
++    bool m_isNetwork { false };
++    bool m_muted { false };
++    double m_volume { 1 };
++    double m_rate { 1 };
++    double m_duration { 0 };
++    IntSize m_naturalSize;
++
++    // The picture as last drawn, at the size it was shown
++    cairo_surface_t* m_frame { nullptr };
++    IntSize m_frameSize;
++    bool m_frameStale { true };
++
++    mutable PlatformTimeRanges m_seekable;
++    mutable PlatformTimeRanges m_buffered;
++    mutable long long m_lastBytesRead { 0 };
++};
++
++} // namespace WebCore
++
++#endif // ENABLE(VIDEO) && USE(REEL)
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h webkitgtk-2.44.0/Source/WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h
 --- orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h	1970-01-01 01:00:00.000000000 +0100
 +++ webkitgtk-2.44.0/Source/WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h	2026-11-01 07:30:36.588670445 +0000
@@ -1915,6 +2625,18 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
      return AuxiliaryProcessMain<WebProcessMainGtk>(argc, argv);
  }
  
+diff -ruN orig/webkitgtk-2.44.0/Source/cmake/GStreamerChecks.cmake webkitgtk-2.44.0/Source/cmake/GStreamerChecks.cmake
+--- orig/webkitgtk-2.44.0/Source/cmake/GStreamerChecks.cmake	2024-03-16 06:45:51.284670000 +0000
++++ webkitgtk-2.44.0/Source/cmake/GStreamerChecks.cmake	2026-11-07 23:14:43.017404777 +0000
+@@ -1,4 +1,7 @@
+-if (ENABLE_VIDEO OR ENABLE_WEB_AUDIO)
++# riscos: USE_REEL plays media with reelcore (FFmpeg) instead of GStreamer
++if (USE_REEL)
++    SET_AND_EXPOSE_TO_BUILD(USE_REEL TRUE)
++elseif (ENABLE_VIDEO OR ENABLE_WEB_AUDIO)
+ 
+     if (PORT STREQUAL "WPE")
+         find_package(WPEBackend_fdo 1.9.0)
 diff -ruN orig/webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake
 --- orig/webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake	2024-03-16 06:45:51.284670000 +0000
 +++ webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake	2026-10-21 18:53:05.465634811 +0100
@@ -1945,6 +2667,347 @@ diff -ruN orig/webkitgtk-2.44.0/Source/cmake/WebKitCommon.cmake webkitgtk-2.44.0
  
      # -----------------------------------------------------------------------------
      # Install JavaScript shell
+diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserPlaces.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserPlaces.c
+--- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserPlaces.c	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserPlaces.c	2026-11-07 23:22:09.623436678 +0000
+@@ -0,0 +1,290 @@
++/*
++ * BrowserPlaces: bookmarks and history (see the header).
++ *
++ * Files, in g_get_user_config_dir()/MiniBrowser (on RISC OS
++ * <Choices$Write>.MiniBrowser), one place a line, tab-separated:
++ *   Bookmarks  time<TAB>address<TAB>title
++ *   History    time<TAB>address<TAB>title       (most recent first)
++ * Written in full after each change (history: at most every 10 s, and at
++ * quit), through a temporary file and a rename.
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as MiniBrowser.
++ */
++#include "BrowserPlaces.h"
++
++#include <stdlib.h>
++#include <string.h>
++
++#define HISTORY_MAX 1000
++
++static GPtrArray *bookmarks;
++static GPtrArray *history;
++static GHashTable *historyByUri; /* uri -> BrowserPlace* (in history) */
++static GtkListStore *completion;
++static guint historySaveSource;
++static char *folder;
++
++static void place_free(gpointer p)
++{
++    BrowserPlace *place = p;
++    g_free(place->uri);
++    g_free(place->title);
++    g_free(place);
++}
++
++static BrowserPlace *place_new(const char *uri, const char *title, gint64 time)
++{
++    BrowserPlace *place = g_new0(BrowserPlace, 1);
++    place->uri = g_strdup(uri);
++    place->title = g_strdup(title && *title ? title : "");
++    place->time = time;
++    return place;
++}
++
++static char *file_path(const char *name)
++{
++    return g_build_filename(folder, name, NULL);
++}
++
++/* No tabs or line ends in a field */
++static char *clean(const char *text)
++{
++    char *s = g_strdup(text ? text : "");
++    for (char *p = s; *p; p++) {
++        if (*p == '\t' || *p == '\n' || *p == '\r')
++            *p = ' ';
++    }
++    return s;
++}
++
++static void read_places(const char *name, GPtrArray *into)
++{
++    char *path = file_path(name);
++    char *contents = NULL;
++    if (g_file_get_contents(path, &contents, NULL, NULL)) {
++        char **lines = g_strsplit(contents, "\n", -1);
++        for (char **line = lines; *line; line++) {
++            char **fields = g_strsplit(*line, "\t", 3);
++            if (fields[0] && fields[1] && *fields[1])
++                g_ptr_array_add(into, place_new(fields[1], fields[2], g_ascii_strtoll(fields[0], NULL, 10)));
++            g_strfreev(fields);
++        }
++        g_strfreev(lines);
++        g_free(contents);
++    }
++    g_free(path);
++}
++
++static void write_places(const char *name, const GPtrArray *places)
++{
++    GString *text = g_string_new(NULL);
++    for (guint i = 0; i < places->len; i++) {
++        const BrowserPlace *place = g_ptr_array_index(places, i);
++        char *uri = clean(place->uri), *title = clean(place->title);
++        g_string_append_printf(text, "%" G_GINT64_FORMAT "\t%s\t%s\n", place->time, uri, title);
++        g_free(uri);
++        g_free(title);
++    }
++    g_mkdir_with_parents(folder, 0700);
++    char *path = file_path(name);
++    GError *error = NULL;
++    if (!g_file_set_contents(path, text->str, text->len, &error)) {
++        g_warning("Couldn't save %s: %s", path, error->message);
++        g_error_free(error);
++    }
++    g_free(path);
++    g_string_free(text, TRUE);
++}
++
++static void rebuild_completion(void)
++{
++    if (!completion)
++        return;
++    gtk_list_store_clear(completion);
++    GHashTable *seen = g_hash_table_new(g_str_hash, g_str_equal);
++    const GPtrArray *lists[] = { bookmarks, history };
++    for (int l = 0; l < 2; l++) {
++        for (guint i = 0; i < lists[l]->len; i++) {
++            BrowserPlace *place = g_ptr_array_index(lists[l], i);
++            if (g_hash_table_contains(seen, place->uri))
++                continue;
++            g_hash_table_add(seen, place->uri);
++            char *shown = *place->title ? g_strdup_printf("%s — %s", place->title, place->uri) : g_strdup(place->uri);
++            gtk_list_store_insert_with_values(completion, NULL, -1, 0, shown, 1, place->uri, -1);
++            g_free(shown);
++        }
++    }
++    g_hash_table_destroy(seen);
++}
++
++void browser_places_init(void)
++{
++    if (folder)
++        return;
++    folder = g_build_filename(g_get_user_config_dir(), "MiniBrowser", NULL);
++    bookmarks = g_ptr_array_new_with_free_func(place_free);
++    history = g_ptr_array_new_with_free_func(place_free);
++    historyByUri = g_hash_table_new(g_str_hash, g_str_equal);
++    read_places("Bookmarks", bookmarks);
++    read_places("History", history);
++    for (guint i = 0; i < history->len; i++) {
++        BrowserPlace *place = g_ptr_array_index(history, i);
++        if (!g_hash_table_contains(historyByUri, place->uri))
++            g_hash_table_insert(historyByUri, place->uri, place);
++    }
++}
++
++const GPtrArray *browser_places_bookmarks(void)
++{
++    browser_places_init();
++    return bookmarks;
++}
++
++static gint bookmark_index(const char *uri)
++{
++    for (guint i = 0; i < bookmarks->len; i++) {
++        if (!g_strcmp0(((BrowserPlace *)g_ptr_array_index(bookmarks, i))->uri, uri))
++            return i;
++    }
++    return -1;
++}
++
++gboolean browser_places_is_bookmarked(const char *uri)
++{
++    browser_places_init();
++    return uri && bookmark_index(uri) >= 0;
++}
++
++void browser_places_add_bookmark(const char *uri, const char *title)
++{
++    browser_places_init();
++    if (!uri || !*uri || bookmark_index(uri) >= 0)
++        return;
++    g_ptr_array_add(bookmarks, place_new(uri, title, g_get_real_time() / G_USEC_PER_SEC));
++    write_places("Bookmarks", bookmarks);
++    rebuild_completion();
++}
++
++void browser_places_remove_bookmark(const char *uri)
++{
++    browser_places_init();
++    gint i = uri ? bookmark_index(uri) : -1;
++    if (i < 0)
++        return;
++    g_ptr_array_remove_index(bookmarks, i);
++    write_places("Bookmarks", bookmarks);
++    rebuild_completion();
++}
++
++const GPtrArray *browser_places_history(void)
++{
++    browser_places_init();
++    return history;
++}
++
++static gboolean save_history_now(gpointer data)
++{
++    historySaveSource = 0;
++    write_places("History", history);
++    return G_SOURCE_REMOVE;
++}
++
++static void history_changed(void)
++{
++    if (!historySaveSource)
++        historySaveSource = g_timeout_add_seconds(10, save_history_now, NULL);
++}
++
++static gboolean worth_remembering(const char *uri)
++{
++    return uri && (g_str_has_prefix(uri, "http://") || g_str_has_prefix(uri, "https://") || g_str_has_prefix(uri, "file:"));
++}
++
++void browser_places_visited(const char *uri, const char *title)
++{
++    browser_places_init();
++    if (!worth_remembering(uri))
++        return;
++    BrowserPlace *place = g_hash_table_lookup(historyByUri, uri);
++    char *keptTitle = NULL;
++    if (place) {
++        keptTitle = g_strdup(place->title);
++        g_hash_table_remove(historyByUri, uri);
++        g_ptr_array_remove(history, place);
++    }
++    place = place_new(uri, title && *title ? title : keptTitle, g_get_real_time() / G_USEC_PER_SEC);
++    g_free(keptTitle);
++    g_ptr_array_insert(history, 0, place);
++    g_hash_table_insert(historyByUri, place->uri, place);
++    while (history->len > HISTORY_MAX) {
++        BrowserPlace *last = g_ptr_array_index(history, history->len - 1);
++        if (g_hash_table_lookup(historyByUri, last->uri) == last)
++            g_hash_table_remove(historyByUri, last->uri);
++        g_ptr_array_remove_index(history, history->len - 1);
++    }
++    history_changed();
++    rebuild_completion();
++}
++
++void browser_places_set_title(const char *uri, const char *title)
++{
++    browser_places_init();
++    if (!uri || !title || !*title)
++        return;
++    BrowserPlace *place = g_hash_table_lookup(historyByUri, uri);
++    if (place && g_strcmp0(place->title, title)) {
++        g_free(place->title);
++        place->title = g_strdup(title);
++        history_changed();
++        rebuild_completion();
++    }
++}
++
++void browser_places_clear_history(void)
++{
++    browser_places_init();
++    g_hash_table_remove_all(historyByUri);
++    g_ptr_array_set_size(history, 0);
++    if (historySaveSource) {
++        g_source_remove(historySaveSource);
++        historySaveSource = 0;
++    }
++    write_places("History", history);
++    rebuild_completion();
++}
++
++void browser_places_flush(void)
++{
++    if (historySaveSource) {
++        g_source_remove(historySaveSource);
++        save_history_now(NULL);
++    }
++}
++
++GtkListStore *browser_places_completion_model(void)
++{
++    browser_places_init();
++    if (!completion) {
++        completion = gtk_list_store_new(2, G_TYPE_STRING, G_TYPE_STRING);
++        rebuild_completion();
++    }
++    return completion;
++}
++
++gboolean browser_places_completion_match(GtkEntryCompletion *entryCompletion, const char *key, GtkTreeIter *iter, gpointer data)
++{
++    if (!key || strlen(key) < 2)
++        return FALSE;
++    GtkTreeModel *model = gtk_entry_completion_get_model(entryCompletion);
++    char *shown = NULL;
++    gtk_tree_model_get(model, iter, 0, &shown, -1);
++    gboolean match = FALSE;
++    if (shown) {
++        /* key is already case-folded by GTK */
++        char *folded = g_utf8_casefold(shown, -1);
++        match = strstr(folded, key) != NULL;
++        g_free(folded);
++        g_free(shown);
++    }
++    return match;
++}
+diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserPlaces.h webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserPlaces.h
+--- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserPlaces.h	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserPlaces.h	2026-11-07 23:22:09.623132676 +0000
+@@ -0,0 +1,43 @@
++/*
++ * BrowserPlaces: bookmarks and history, kept as text
++ * files in GLib's user config folder (on RISC OS, riscos-gtk makes that
++ * <Choices$Write>.MiniBrowser).
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as MiniBrowser.
++ */
++#pragma once
++
++#include <gtk/gtk.h>
++
++G_BEGIN_DECLS
++
++typedef struct {
++    char *uri;
++    char *title;
++    gint64 time; /* when visited (history), or added (bookmarks): seconds since 1970 */
++} BrowserPlace;
++
++void browser_places_init(void);
++
++/* Bookmarks, in the order they were added */
++const GPtrArray *browser_places_bookmarks(void); /* of BrowserPlace */
++gboolean browser_places_is_bookmarked(const char *uri);
++void browser_places_add_bookmark(const char *uri, const char *title);
++void browser_places_remove_bookmark(const char *uri);
++
++/* History: most recent first, one entry an address (a visit again moves it
++   to the top), at most 1000 */
++const GPtrArray *browser_places_history(void); /* of BrowserPlace */
++void browser_places_visited(const char *uri, const char *title);
++void browser_places_set_title(const char *uri, const char *title);
++void browser_places_clear_history(void);
++/* Writes the history now, if it has changed (at quit) */
++void browser_places_flush(void);
++
++/* Suggestions for the address bar: bookmarks, then history, matching the
++   text typed anywhere in the address or title (case-blind). Columns: 0 the
++   text shown, 1 the address. */
++GtkListStore *browser_places_completion_model(void);
++gboolean browser_places_completion_match(GtkEntryCompletion *, const char *key, GtkTreeIter *, gpointer);
++
++G_END_DECLS
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c	2024-03-16 06:45:51.328670000 +0000
 +++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c	2026-11-07 23:05:58.637624841 +0000
@@ -2079,9 +3142,333 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.4
  }
  
  void browser_tab_toggle_inspector(BrowserTab *tab)
+diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c
+--- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c	2024-03-16 06:45:51.328670000 +0000
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c	2026-11-07 23:23:24.895530091 +0000
+@@ -33,6 +33,9 @@
+ #include "BrowserDownloadsBar.h"
+ #include "BrowserSettingsDialog.h"
+ #include "BrowserTab.h"
++#ifdef __riscos__
++#include "BrowserPlaces.h"
++#endif
+ #include <gdk/gdkkeysyms.h>
+ #include <string.h>
+ 
+@@ -67,6 +70,10 @@
+     guint resetEntryProgressTimeoutId;
+     gchar *sessionFile;
+     GdkRGBA backgroundColor;
++#ifdef __riscos__
++    GMenu *bookmarksMenu;
++    GMenu *historyMenu;
++#endif
+ };
+ 
+ struct _BrowserWindowClass {
+@@ -379,6 +386,9 @@
+ {
+     BrowserWindow *window = BROWSER_WINDOW(userData);
+     browserWindowSaveSession(window);
++#ifdef __riscos__
++    browser_places_flush();
++#endif
+ 
+     GSList *webViews = NULL;
+     int n = gtk_notebook_get_n_pages(GTK_NOTEBOOK(window->notebook));
+@@ -1250,6 +1260,202 @@
+ #endif
+ }
+ 
++#ifdef __riscos__
++/* riscos: bookmarks, history (BrowserPlaces.c), suggestions in the address
++   bar, and links opened in new tabs from the page's menu. */
++
++/* A menu item's label: the title, or the address, at most 60 characters */
++static char *placeLabel(const BrowserPlace *place)
++{
++    const char *text = place->title && *place->title ? place->title : place->uri;
++    char *label;
++    if (g_utf8_strlen(text, -1) > 60) {
++        char *start = g_utf8_substring(text, 0, 58);
++        label = g_strconcat(start, "…", NULL);
++        g_free(start);
++    } else
++        label = g_strdup(text);
++    /* GMenu takes _ as a mnemonic mark */
++    char **parts = g_strsplit(label, "_", -1);
++    g_free(label);
++    label = g_strjoinv("__", parts);
++    g_strfreev(parts);
++    return label;
++}
++
++static void appendPlaceItem(GMenu *menu, const BrowserPlace *place)
++{
++    char *label = placeLabel(place);
++    GMenuItem *item = g_menu_item_new(label, NULL);
++    g_menu_item_set_action_and_target_value(item, "win.open-place", g_variant_new_string(place->uri));
++    g_menu_append_item(menu, item);
++    g_object_unref(item);
++    g_free(label);
++}
++
++static void browserWindowRefreshPlacesMenus(BrowserWindow *window)
++{
++    if (!window->bookmarksMenu)
++        return;
++    WebKitWebView *webView = window->activeTab ? browser_tab_get_web_view(window->activeTab) : NULL;
++    const char *uri = webView ? webkit_web_view_get_uri(webView) : NULL;
++
++    g_menu_remove_all(window->bookmarksMenu);
++    GMenu *section = g_menu_new();
++    g_menu_append(section, browser_places_is_bookmarked(uri) ? "Remove Bookmark for This Page" : "Bookmark This Page", "win.bookmark-page");
++    g_menu_append_section(window->bookmarksMenu, NULL, G_MENU_MODEL(section));
++    g_object_unref(section);
++    const GPtrArray *bookmarks = browser_places_bookmarks();
++    section = g_menu_new();
++    for (guint i = 0; i < bookmarks->len; i++)
++        appendPlaceItem(section, g_ptr_array_index(bookmarks, i));
++    if (!bookmarks->len)
++        g_menu_append(section, "(No bookmarks yet)", "win.nothing");
++    g_menu_append_section(window->bookmarksMenu, NULL, G_MENU_MODEL(section));
++    g_object_unref(section);
++
++    g_menu_remove_all(window->historyMenu);
++    const GPtrArray *history = browser_places_history();
++    section = g_menu_new();
++    for (guint i = 0; i < history->len && i < 25; i++)
++        appendPlaceItem(section, g_ptr_array_index(history, i));
++    if (!history->len)
++        g_menu_append(section, "(No history)", "win.nothing");
++    g_menu_append_section(window->historyMenu, NULL, G_MENU_MODEL(section));
++    g_object_unref(section);
++    section = g_menu_new();
++    g_menu_append(section, "Clear History", "win.clear-history");
++    g_menu_append_section(window->historyMenu, NULL, G_MENU_MODEL(section));
++    g_object_unref(section);
++}
++
++static void openPlaceCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
++{
++    browser_window_load_uri(BROWSER_WINDOW(userData), g_variant_get_string(parameter, NULL));
++}
++
++static void bookmarkPageCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
++{
++    BrowserWindow *window = BROWSER_WINDOW(userData);
++    WebKitWebView *webView = browser_tab_get_web_view(window->activeTab);
++    const char *uri = webkit_web_view_get_uri(webView);
++    if (!uri || !*uri)
++        return;
++    if (browser_places_is_bookmarked(uri))
++        browser_places_remove_bookmark(uri);
++    else
++        browser_places_add_bookmark(uri, webkit_web_view_get_title(webView));
++    browserWindowRefreshPlacesMenus(window);
++}
++
++static void clearHistoryCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
++{
++    browser_places_clear_history();
++    browserWindowRefreshPlacesMenus(BROWSER_WINDOW(userData));
++}
++
++static void nothingCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
++{
++}
++
++static gboolean isEphemeral(WebKitWebView *webView)
++{
++#if GTK_CHECK_VERSION(3, 98, 0)
++    return webkit_network_session_is_ephemeral(webkit_web_view_get_network_session(webView));
++#else
++    return webkit_web_view_is_ephemeral(webView);
++#endif
++}
++
++/* A page committed (its address is final): into the history, unless private */
++static void webViewLoadChangedForHistory(WebKitWebView *webView, WebKitLoadEvent event, BrowserWindow *window)
++{
++    if (event == WEBKIT_LOAD_COMMITTED && !isEphemeral(webView))
++        browser_places_visited(webkit_web_view_get_uri(webView), webkit_web_view_get_title(webView));
++}
++
++static void webViewTitleChangedForHistory(WebKitWebView *webView, GParamSpec *pspec, BrowserWindow *window)
++{
++    if (!isEphemeral(webView))
++        browser_places_set_title(webkit_web_view_get_uri(webView), webkit_web_view_get_title(webView));
++}
++
++/* New tab for a link, from the page's menu */
++static void openInNewTabCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
++{
++    BrowserWindow *window = BROWSER_WINDOW(userData);
++    WebKitWebView *webView = browser_tab_get_web_view(window->activeTab);
++    WebKitWebView *newWebView = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,
++        "web-context", webkit_web_view_get_context(webView),
++#if GTK_CHECK_VERSION(3, 98, 0)
++        "network-session", window->networkSession,
++#endif
++        "settings", webkit_web_view_get_settings(webView),
++        "user-content-manager", webkit_web_view_get_user_content_manager(webView),
++        "website-policies", webkit_web_view_get_website_policies(webView),
++        NULL));
++    browser_window_append_view(window, newWebView);
++    webkit_web_view_load_uri(newWebView, g_variant_get_string(parameter, NULL));
++}
++
++static void bookmarkLinkCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
++{
++    const char *uri = NULL, *title = NULL;
++    g_variant_get(parameter, "(&s&s)", &uri, &title);
++    browser_places_add_bookmark(uri, title);
++    browserWindowRefreshPlacesMenus(BROWSER_WINDOW(userData));
++}
++
++static gboolean webViewContextMenu(WebKitWebView *webView, WebKitContextMenu *menu, WebKitHitTestResult *hitTest, BrowserWindow *window)
++{
++    if (!webkit_hit_test_result_context_is_link(hitTest))
++        return FALSE;
++    const char *linkURI = webkit_hit_test_result_get_link_uri(hitTest);
++    if (!linkURI)
++        return FALSE;
++    const char *linkLabel = webkit_hit_test_result_get_link_label(hitTest);
++    if (!linkLabel)
++        linkLabel = webkit_hit_test_result_get_link_title(hitTest);
++
++    GAction *newTab = g_action_map_lookup_action(G_ACTION_MAP(window), "open-in-new-tab");
++    webkit_context_menu_insert(menu, webkit_context_menu_item_new_from_gaction(newTab, "Open Link in New _Tab", g_variant_new_string(linkURI)), 0);
++    GAction *bookmark = g_action_map_lookup_action(G_ACTION_MAP(window), "bookmark-link");
++    webkit_context_menu_append(menu, webkit_context_menu_item_new_separator());
++    webkit_context_menu_append(menu, webkit_context_menu_item_new_from_gaction(bookmark, "_Bookmark Link", g_variant_new("(ss)", linkURI, linkLabel ? linkLabel : "")));
++    return FALSE;
++}
++
++/* A suggestion chosen in the address bar */
++static gboolean uriCompletionMatchSelected(GtkEntryCompletion *completion, GtkTreeModel *model, GtkTreeIter *iter, BrowserWindow *window)
++{
++    char *uri = NULL;
++    gtk_tree_model_get(model, iter, 1, &uri, -1);
++    if (uri) {
++        browser_window_load_uri(window, uri);
++        g_free(uri);
++    }
++    return TRUE;
++}
++
++static void browserWindowSetupUriCompletion(BrowserWindow *window)
++{
++    GtkEntryCompletion *completion = gtk_entry_completion_new();
++    gtk_entry_completion_set_model(completion, GTK_TREE_MODEL(browser_places_completion_model()));
++    gtk_entry_completion_set_text_column(completion, 0);
++    gtk_entry_completion_set_match_func(completion, browser_places_completion_match, NULL, NULL);
++    gtk_entry_completion_set_minimum_key_length(completion, 2);
++    gtk_entry_completion_set_popup_set_width(completion, TRUE);
++    g_signal_connect(completion, "match-selected", G_CALLBACK(uriCompletionMatchSelected), window);
++    gtk_entry_set_completion(GTK_ENTRY(window->uriEntry), completion);
++    g_object_unref(completion);
++}
++
++static void popoverShown(GtkWidget *popover, BrowserWindow *window)
++{
++    browserWindowRefreshPlacesMenus(window);
++}
++#endif
++
+ static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint tabIndex, BrowserWindow *window)
+ {
+     if (window->activeTab == tab)
+@@ -1292,6 +1498,11 @@
+     g_signal_connect(webView, "load-failed", G_CALLBACK(webViewLoadFailed), window);
+     g_signal_connect(webView, "decide-policy", G_CALLBACK(webViewDecidePolicy), window);
+     g_signal_connect(webView, "mouse-target-changed", G_CALLBACK(webViewMouseTargetChanged), window);
++#ifdef __riscos__
++    g_signal_connect(webView, "load-changed", G_CALLBACK(webViewLoadChangedForHistory), window);
++    g_signal_connect(webView, "notify::title", G_CALLBACK(webViewTitleChangedForHistory), window);
++    g_signal_connect(webView, "context-menu", G_CALLBACK(webViewContextMenu), window);
++#endif
+     g_signal_connect(webView, "notify::zoom-level", G_CALLBACK(webViewZoomLevelChanged), window);
+     g_signal_connect(webView, "notify::favicon", G_CALLBACK(faviconChanged), window);
+     g_signal_connect(webView, "enter-fullscreen", G_CALLBACK(webViewEnterFullScreen), window);
+@@ -1341,6 +1552,18 @@
+     g_object_unref(sectionItem);
+     g_object_unref(section);
+ 
++#ifdef __riscos__
++    section = g_menu_new();
++    window->bookmarksMenu = g_menu_new();
++    window->historyMenu = g_menu_new();
++    g_menu_append_submenu(section, "_Bookmarks", G_MENU_MODEL(window->bookmarksMenu));
++    g_menu_append_submenu(section, "_History", G_MENU_MODEL(window->historyMenu));
++    g_menu_append(section, "New _Tab", "win.new-tab");
++    g_menu_append(section, "_Find in Page…", "win.find");
++    g_menu_append_section(menu, NULL, G_MENU_MODEL(section));
++    g_object_unref(section);
++    browserWindowRefreshPlacesMenus(window);
++#endif
+     section = g_menu_new();
+     g_menu_insert(section, -1, "_New Private Window", "win.open-private-window");
+     g_menu_insert(section, -1, "_Print…", "win.print");
+@@ -1358,8 +1581,12 @@
+     g_object_unref(menu);
+ 
+     gtk_menu_button_set_popover(GTK_MENU_BUTTON(parent), popover);
++#ifdef __riscos__
++    g_signal_connect(popover, "show", G_CALLBACK(popoverShown), window);
++#endif
+ }
+ 
++
+ static const GActionEntry actions[] = {
+     { "reload", reloadPage, NULL, NULL, NULL, { 0 } },
+     { "reload-no-cache", reloadPageIgnoringCache, NULL, NULL, NULL, { 0 } },
+@@ -1381,6 +1608,14 @@
+     { "print", printPage, NULL, NULL, NULL, { 0 } },
+     { "close", browserWindowTryCloseCurrentWebView, NULL, NULL, NULL, { 0 } },
+     { "quit", browserWindowTryClose, NULL, NULL, NULL, { 0 } },
++#ifdef __riscos__
++    { "open-place", openPlaceCallback, "s", NULL, NULL, { 0 } },
++    { "bookmark-page", bookmarkPageCallback, NULL, NULL, NULL, { 0 } },
++    { "clear-history", clearHistoryCallback, NULL, NULL, NULL, { 0 } },
++    { "nothing", nothingCallback, NULL, NULL, NULL, { 0 } },
++    { "open-in-new-tab", openInNewTabCallback, "s", NULL, NULL, { 0 } },
++    { "bookmark-link", bookmarkLinkCallback, "(ss)", NULL, NULL, { 0 } },
++#endif
+ };
+ 
+ static void browser_window_init(BrowserWindow *window)
+@@ -1439,6 +1674,9 @@
+     g_signal_connect_swapped(window->uriEntry, "activate", G_CALLBACK(activateUriEntryCallback), (gpointer)window);
+     gtk_entry_set_icon_activatable(GTK_ENTRY(window->uriEntry), GTK_ENTRY_ICON_PRIMARY, FALSE);
+     updateUriEntryIcon(window);
++#ifdef __riscos__
++    browserWindowSetupUriCompletion(window);
++#endif
+ #if GTK_CHECK_VERSION(3, 98, 5)
+     gtk_box_append(GTK_BOX(toolbar), window->uriEntry);
+ #else
+@@ -1594,6 +1832,17 @@
+     browser_tab_load_uri(window->activeTab, uri);
+ }
+ 
++#ifdef __riscos__
++/* riscos: where the tabs are saved when the window is closed, without
++   loading anything from it (the browser was given addresses to open) */
++void browser_window_set_session_file(BrowserWindow *window, const char *sessionFile)
++{
++    g_return_if_fail(BROWSER_IS_WINDOW(window));
++    g_free(window->sessionFile);
++    window->sessionFile = g_strdup(sessionFile);
++}
++#endif
++
+ void browser_window_load_session(BrowserWindow *window, const char *sessionFile)
+ {
+     g_return_if_fail(BROWSER_IS_WINDOW(window));
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.h webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.h
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.h	2024-03-16 06:45:51.328670000 +0000
-+++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.h	2026-10-22 20:17:24.417016041 +0100
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.h	2026-11-07 23:22:09.635431109 +0000
 @@ -42,7 +42,13 @@
  #define BROWSER_IS_WINDOW(obj)         (G_TYPE_CHECK_INSTANCE_TYPE((obj), BROWSER_TYPE_WINDOW))
  #define BROWSER_IS_WINDOW_CLASS(klass) (G_TYPE_CHECK_CLASS_TYPE((klass),  BROWSER_TYPE_WINDOW))
@@ -2096,10 +3483,64 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.h webkitgtk-
  #define BROWSER_ABOUT_SCHEME           "minibrowser-about"
  
  typedef struct _BrowserWindow        BrowserWindow;
+@@ -61,6 +67,9 @@
+ void browser_window_fullscreen(BrowserWindow*);
+ void browser_window_load_uri(BrowserWindow*, const char *uri);
+ void browser_window_load_session(BrowserWindow *, const char *sessionFile);
++#ifdef __riscos__
++void browser_window_set_session_file(BrowserWindow *, const char *sessionFile);
++#endif
+ void browser_window_set_background_color(BrowserWindow*, GdkRGBA*);
+ WebKitWebView* browser_window_get_or_create_web_view_for_automation(BrowserWindow*);
+ WebKitWebView *browser_window_create_web_view_in_new_tab_for_automation(BrowserWindow*);
+diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/CMakeLists.txt webkitgtk-2.44.0/Tools/MiniBrowser/gtk/CMakeLists.txt
+--- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/CMakeLists.txt	2024-03-16 06:45:51.328670000 +0000
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/CMakeLists.txt	2026-11-07 23:22:20.511427224 +0000
+@@ -8,6 +8,8 @@
+     BrowserCellRendererVariant.h
+     BrowserDownloadsBar.c
+     BrowserDownloadsBar.h
++    BrowserPlaces.c
++    BrowserPlaces.h
+     BrowserSearchBox.c
+     BrowserSearchBox.h
+     BrowserSettingsDialog.c
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2024-03-16 06:45:51.328670000 +0000
-+++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2026-11-06 08:55:09.220228080 +0000
-@@ -972,8 +972,220 @@
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2026-11-07 23:22:20.508489616 +0000
+@@ -39,7 +39,7 @@
+ #include <webkit2/webkit2.h>
+ #endif
+ 
+-#if !USE_GSTREAMER_FULL && (ENABLE_WEB_AUDIO || ENABLE_VIDEO)
++#if !USE_GSTREAMER_FULL && (ENABLE_WEB_AUDIO || ENABLE_VIDEO) && !defined(__riscos__) /* riscos: reelcore, not GStreamer */
+ #include <gst/gst.h>
+ #endif
+ 
+@@ -931,6 +931,22 @@
+         browser_window_set_background_color(mainWindow, backgroundColor);
+ 
+     GtkWidget *firstTab = NULL;
++#ifdef __riscos__
++    /* riscos: the tabs open at quit are kept in <Choices$Write>.MiniBrowser.
++       Session and opened again when the browser is started without an
++       address (not in private or automation mode) */
++    char *riscosSession = NULL;
++    if (!sessionFile && !privateMode && !automationMode && !editorMode) {
++        char *folder = g_build_filename(g_get_user_config_dir(), "MiniBrowser", NULL);
++        g_mkdir_with_parents(folder, 0700);
++        riscosSession = g_build_filename(folder, "Session", NULL);
++        g_free(folder);
++        if (uriArguments)
++            browser_window_set_session_file(mainWindow, riscosSession);
++        else
++            sessionFile = riscosSession;
++    }
++#endif
+     if (uriArguments) {
+         int i;
+ 
+@@ -972,8 +988,220 @@
      gtk_widget_show(GTK_WIDGET(mainWindow));
  }
  
@@ -2320,7 +3761,16 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
  #if ENABLE_DEVELOPER_MODE
      g_setenv("WEBKIT_INJECTED_BUNDLE_PATH", WEBKIT_INJECTED_BUNDLE_PATH, FALSE);
  #endif
-@@ -997,6 +1209,11 @@
+@@ -989,7 +1217,7 @@
+ #if !GTK_CHECK_VERSION(3, 98, 0)
+     g_option_context_add_group(context, gtk_get_option_group(TRUE));
+ #endif
+-#if !USE_GSTREAMER_FULL && (ENABLE_WEB_AUDIO || ENABLE_VIDEO)
++#if !USE_GSTREAMER_FULL && (ENABLE_WEB_AUDIO || ENABLE_VIDEO) && !defined(__riscos__) /* riscos: reelcore, not GStreamer */
+     g_option_context_add_group(context, gst_init_get_option_group());
+ #endif
+ 
+@@ -997,6 +1225,11 @@
      webkit_settings_set_enable_developer_extras(webkitSettings, TRUE);
      webkit_settings_set_enable_webgl(webkitSettings, TRUE);
      webkit_settings_set_enable_media_stream(webkitSettings, TRUE);

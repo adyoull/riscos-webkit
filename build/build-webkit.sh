@@ -25,6 +25,20 @@ else
   ENGINE="-DENABLE_JIT=OFF -DENABLE_C_LOOP=ON -DENABLE_DFG_JIT=OFF -DENABLE_FTL_JIT=OFF"
   THUMB=
 fi
+# MEDIA=1: <video>, <audio> and Media Source Extensions played by
+# reelcore (riscos-ffmpeg's player core: FFmpeg, VideoCore H.264, the Pi
+# 4's HEVC block) instead of GStreamer, in a build folder of its own.
+# Needs the riscos-ffmpeg devkit unpacked at $REEL_DEVKIT.
+MEDIA_OPTS="-DENABLE_VIDEO=OFF -DENABLE_MEDIA_SOURCE=OFF"
+MEDIA_LIBS=
+if [ "${MEDIA:-0}" = 1 ]; then
+  B=$B-media
+  REEL_DEVKIT=${REEL_DEVKIT:-$WORK/ffmpeg-devkit}
+  [ -f "$REEL_DEVKIT/lib/libreelcore.a" ] || { echo "no riscos-ffmpeg devkit in $REEL_DEVKIT" >&2; exit 1; }
+  MEDIA_OPTS="-DENABLE_VIDEO=ON -DENABLE_MEDIA_SOURCE=ON -DUSE_REEL=ON -DUSE_GSTREAMER_GL=OFF -DUSE_GSTREAMER_TEXT_SINK=OFF"
+  INC_REEL="-isystem $REEL_DEVKIT/include"
+  MEDIA_LIBS="-L$REEL_DEVKIT/lib -lreelcore -lavformat -lavfilter -lavcodec -lpostproc -lswscale -lswresample -lavutil -lvcdec -lhevcdec -ldav1d -lopus -lvorbis -logg -lmp3lame"
+fi
 SRC=$S/webkitgtk-$WEBKIT_VERSION
 step=${1:-all}
 [ -f "$P/lib/libsoup-3.0.a" ] || { echo "run build/build-deps.sh first" >&2; exit 1; }
@@ -51,9 +65,9 @@ fi
 # every library's full --static list goes at the end of every link line.
 PCS="gtk+-3.0 libsoup-3.0 libxml-2.0 sqlite3 libwebp libwebpdemux harfbuzz-icu icu-uc icu-i18n egl glesv2 epoxy libgcrypt libtasn1 libpsl libnghttp2 fontconfig freetype2 libpng libjpeg zlib"
 # gio-acornssl (build/build-gio-acornssl.sh) first: it needs GIO.
-STATIC_LIBS="-lgio-acornssl $($PKG_CONFIG --libs $PCS | sed "s/ -pthread//g") -lgpg-error -lstdc++ -lm"
+STATIC_LIBS="$MEDIA_LIBS -lgio-acornssl $($PKG_CONFIG --libs $PCS | sed "s/ -pthread//g") -lgpg-error -lstdc++ -lm"
 MAP="-fmacro-prefix-map=$SRC=webkit-$WEBKIT_VERSION -fmacro-prefix-map=$B=build -ffile-prefix-map=$SRC=webkit-$WEBKIT_VERSION -ffile-prefix-map=$B=build"
-INC="-isystem $UL_INC"
+INC="-isystem $UL_INC ${INC_REEL:-}"
 # Each function and object in a section of its own, and the link keeps only
 # the ones used: the three tasks are one program, but much of WebKit is in
 # unified source files, so without this a file's every function came in
@@ -78,7 +92,7 @@ cmake -G Ninja -S "$SRC" -B "$B" \
   -DUSE_JPEGXL=OFF \
   -DENABLE_BUBBLEWRAP_SANDBOX=OFF -DENABLE_GAMEPAD=OFF -DENABLE_SPELLCHECK=OFF \
   -DENABLE_WEBDRIVER=OFF -DENABLE_PDFJS=OFF -DENABLE_MINIBROWSER=ON \
-  -DENABLE_VIDEO=OFF -DENABLE_WEB_AUDIO=OFF -DENABLE_MEDIA_STREAM=OFF \
+  $MEDIA_OPTS -DENABLE_WEB_AUDIO=OFF -DENABLE_MEDIA_STREAM=OFF \
   -DENABLE_WEB_RTC=OFF -DENABLE_WEB_CODECS=OFF -DENABLE_SPEECH_SYNTHESIS=OFF \
   -DENABLE_WEBGL=OFF -DENABLE_XSLT=OFF -DENABLE_GEOLOCATION=OFF \
   -DENABLE_ACCESSIBILITY=OFF \
