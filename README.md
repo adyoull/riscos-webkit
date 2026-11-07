@@ -48,10 +48,20 @@ trap word whose top half reads, in Thumb, as a branch back. The web task
 then spins in that loop without calling Wimp_Poll and the whole desktop
 stops (bbc.com, two runs of two in the kit). With `*NativeSupport
 SyncPatch Off` first, or the JIT off, the same page loads and the
-desktop stays usable. Handed to RISC OS on Linux 2026-11-07, with the
-next problem: NativeSupport 0.21 and later also scan programs over 64 MB
-at start-up, and patch read-only data words that look like privileged
-instructions, so MiniBrowser doesn't start on them (it does on 0.20).
+desktop stays usable. Handed to RISC OS on Linux 2026-11-07.
+
+**`MiniBrowser` is a loader; the program is `Image`.** NativeSupport 0.21
+and later scan a program at start-up (from &8000 to the end its AIF header
+gives) and patch every word that looks like a privileged instruction,
+read-only data included: MiniBrowser's tables got rewritten and it ran out
+of memory or crashed at start-up. The loader (`package/minibrowser/loader/
+loader.s`, 304 bytes) reads `Image` to &8000 with OS_GBPB, so FileSwitch
+never synchronises it as a program, and makes one whole-cache
+OS_SynchroniseCodeAreas from the RMA while the AIF header describes only
+itself. NativeSupport then leaves the image alone ("Programs over 64 MB
+patched: 0"), as 0.20 did; UnixLib's few privileged instructions trap and
+are emulated, and O1 keeps them off the hot paths. In the kit (1.0.0018)
+MiniBrowser starts and loads bbc.co.uk and bbc.com with 0.20 and with 0.27.
 
 Natively, a Thumb-2 instruction in an IT block could run when its
 condition failed, after a fault inside the block (NativeSupport lost the

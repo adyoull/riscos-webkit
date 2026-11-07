@@ -38,8 +38,16 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 if strings "$T/MiniBrowser" | grep -q -e "$HERE" -e /build/riscos-; then
   echo "build paths in the program" >&2; exit 1
 fi
-"$ELF2AIF" -e "$T/MiniBrowser" "$A/MiniBrowser,ff8" > /dev/null
-size=$(stat -c %s "$A/MiniBrowser,ff8")
+# The program is Image (an AIF, typed Data so it isn't run by mistake);
+# MiniBrowser is a small loader that reads it to &8000 and enters it
+# (package/minibrowser/loader/loader.s: RISC OS on Linux's NativeSupport
+# 0.21+ would otherwise patch the program's read-only data at start-up).
+"$ELF2AIF" -e "$T/MiniBrowser" "$A/Image,ffd" > /dev/null
+L=package/minibrowser/loader
+"$TC/bin/arm-riscos-gnueabihf-as" -o "$T/loader.o" "$L/loader.s"
+"$TC/bin/arm-riscos-gnueabihf-ld" -Ttext=0x8000 -o "$T/loader.elf" "$T/loader.o"
+"$TC/bin/arm-riscos-gnueabihf-objcopy" -O binary "$T/loader.elf" "$A/MiniBrowser,ff8"
+size=$(stat -c %s "$A/Image,ffd")
 # The program and 4 MB (the main stack, 1 MB of it mapped up front, and
 # UnixLib's own): the C heap is a dynamic area of its own (MiniBrowser
 # Heap, __dynamic_da_name in main.c), so the slot doesn't hold it
