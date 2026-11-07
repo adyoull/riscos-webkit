@@ -68,21 +68,49 @@ stage2:
 	swi	0x0D
 	@ NativeSupport takes the image a synchronisation covers from the AIF
 	@ header at &8000 (read-only and read-write sizes, at +&14 and +&18)
-	@ and patches it as a program. So for the synchronisation the header
-	@ describes only itself (&40 bytes of code); then its sizes go back:
-	@ they're data, read by the header's own zero-initialisation code.
+	@ and patches it as a program, whoever makes the synchronisation and
+	@ whenever: a debugger putting breakpoints in, or anything else that
+	@ synchronises the whole cache later while MiniBrowser is the current
+	@ application, would have its 71 MB patched as ARM code (its code is
+	@ Thumb-2, so it would crash). So the header describes only itself (&40
+	@ bytes) from here on. Its own start-up code needs the real sizes once,
+	@ to zero the zero-initialised data: so the header is run with them,
+	@ and comes back here (r9) instead of entering the program; then the
+	@ sizes are made &40 and 0 for good, and the program is entered.
 	mov	r7, #0x8000
 	ldr	r5, [r7, #0x14]
 	ldr	r6, [r7, #0x18]
+	ldr	r8, [r7, #0x0C]		@ BL entry
 	mov	r0, #0x40
 	str	r0, [r7, #0x14]
 	mov	r0, #0
 	str	r0, [r7, #0x18]
+	ldr	r0, mov_pc_r9
+	str	r0, [r7, #0x0C]
 	mov	r0, #0			@ OS_SynchroniseCodeAreas, the whole cache
 	swi	0x6E
 	str	r5, [r7, #0x14]
 	str	r6, [r7, #0x18]
+	adr	r9, header_done		@ the header keeps r5-r11
 	mov	pc, #0x8000
+header_done:
+	mov	r7, #0x8000
+	mov	r0, #0x40
+	str	r0, [r7, #0x14]
+	mov	r0, #0
+	str	r0, [r7, #0x18]
+	str	r8, [r7, #0x0C]		@ as it was (data now: never run again)
+	@ Enter the program as the header's BL at +&0C would have
+	bic	r0, r8, #0xFF000000
+	lsl	r0, r0, #8
+	asr	r0, r0, #6
+	add	r0, r0, #0x8000
+	add	r0, r0, #0x14		@ +&0C + 8
+	mov	lr, #0x8010		@ OS_Exit at +&10
+	mov	pc, r0
+
+mov_pc_r9:
+	mov	pc, r9
 
 too_big:
 	mov	r0, #0

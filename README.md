@@ -49,19 +49,34 @@ then spins in that loop without calling Wimp_Poll and the whole desktop
 stops (bbc.com, two runs of two in the kit). With `*NativeSupport
 SyncPatch Off` first, or the JIT off, the same page loads and the
 desktop stays usable. Handed to RISC OS on Linux 2026-11-07.
+NativeSupport is meant to leave code in ARMEABISupport's `mmap#N` areas
+alone (where the JIT's pool is), but in 0.28 that check only knows the
+areas NativeSupport itself provides on older ROMs; with the 5.31 ROM the
+ROM provides them, so the JIT's 2,900 synchronisations on bbc.co.uk were
+all scanned and patched ("Synchronisations in mmap areas (JIT) left: 0").
+With the JIT on, bbc.co.uk drew but its links did nothing; after
+`*NativeSupport SyncPatch Off` and a reload they worked. Handed to RISC OS
+on Linux again with the details.
 
 **`MiniBrowser` is a loader; the program is `Image`.** NativeSupport 0.21
-and later scan a program at start-up (from &8000 to the end its AIF header
-gives) and patch every word that looks like a privileged instruction,
-read-only data included: MiniBrowser's tables got rewritten and it ran out
-of memory or crashed at start-up. The loader (`package/minibrowser/loader/
-loader.s`, 304 bytes) reads `Image` to &8000 with OS_GBPB, so FileSwitch
-never synchronises it as a program, and makes one whole-cache
+and later patch a program as ARM code (from &8000 to the end its AIF
+header gives) whenever the whole of it is synchronised while it is the
+current application: at start-up, and also later, for instance when a
+debugger such as EDT puts breakpoints in and synchronises the whole cache.
+MiniBrowser's code is Thumb-2 and most of its 71 MB is data, so a patch
+breaks it (its tables got rewritten at start-up; with EDT attached the web
+process died). The loader (`package/minibrowser/loader/loader.s`, 376
+bytes) reads `Image` to &8000 with OS_GBPB, so FileSwitch never
+synchronises it as a program, and makes one whole-cache
 OS_SynchroniseCodeAreas from the RMA while the AIF header describes only
-itself. NativeSupport then leaves the image alone ("Programs over 64 MB
-patched: 0"), as 0.20 did; UnixLib's few privileged instructions trap and
-are emulated, and O1 keeps them off the hot paths. In the kit (1.0.0018)
-MiniBrowser starts and loads bbc.co.uk and bbc.com with 0.20 and with 0.27.
+itself. It then runs the header once with the real sizes (its own
+zero-initialisation needs them), comes back, and makes the header describe
+only itself for good before entering the program. NativeSupport leaves the
+image alone ("Programs over 64 MB patched: 0", also after EDT has
+attached); UnixLib's few privileged instructions trap and are emulated,
+and O1 keeps them off the hot paths. In the kit, MiniBrowser starts and
+loads bbc.co.uk and its articles with NativeSupport 0.20, 0.27 and 0.28
+(the last with the 5.31-18 ROM).
 
 Natively, a Thumb-2 instruction in an IT block could run when its
 condition failed, after a fault inside the block (NativeSupport lost the

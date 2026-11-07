@@ -22,12 +22,13 @@ RMEnsure AcornSSL 0 IfThere System:Modules.Network.URL.AcornSSL Then RMLoad Syst
 | The Log, each process's output and the font cache go in the scrap directory
 CDir <Wimp$ScrapDir>.MiniBrowser
 CDir <Wimp$ScrapDir>.MiniBrowser.fontcache
-| The JIT is off for now. RISC OS on Linux's NativeSupport (0.20 to 0.27)
+| The JIT is off for now. RISC OS on Linux's NativeSupport (0.20 to 0.28)
 | patches code a program has just written as if it were ARM code, and the
-| JIT's code is Thumb-2: a patched word can become a branch that never
-| exits, which freezes the whole desktop (seen on bbc.com). Pages are
-| slower without it. Delete the next line to turn the JIT on again once
-| NativeSupport leaves JIT code alone (or after *NativeSupport SyncPatch Off).
+| JIT's code is Thumb-2: a patched word breaks it (the desktop froze on
+| bbc.com; with 0.28 and the 5.31 ROM, bbc.co.uk's links did nothing).
+| Pages are slower without it. Delete the next line to turn the JIT on
+| again once NativeSupport leaves JIT code alone (or after
+| *NativeSupport SyncPatch Off).
 Set JSC_useJIT false
 WimpSlot -min @SLOT@K -max @SLOT@K
 Run <MiniBrowser$Dir>.MiniBrowser %*0
