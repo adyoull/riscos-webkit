@@ -15,7 +15,11 @@ S=$WORK/webkit
 if [ "${JIT:-1}" = 1 ]; then
   B=$WORK/webkit-jit-build
   ENGINE="-DENABLE_JIT=ON -DENABLE_C_LOOP=OFF -DENABLE_DFG_JIT=ON -DENABLE_FTL_JIT=OFF"
-  THUMB=-mthumb
+  # -mrestrict-it: no IT block longer than one 16-bit instruction. RISC OS
+  # on Linux (1.0.0018) loses the IT state when it returns from a page
+  # fault inside an IT block, so the block's later instructions would run
+  # unconditionally; a lone instruction that faulted had its condition met.
+  THUMB="-mthumb -mrestrict-it"
 else
   B=$WORK/webkit-build
   ENGINE="-DENABLE_JIT=OFF -DENABLE_C_LOOP=ON -DENABLE_DFG_JIT=OFF -DENABLE_FTL_JIT=OFF"

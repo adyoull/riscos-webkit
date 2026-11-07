@@ -11,7 +11,7 @@ S=$WORK/webkit
 if [ "${JIT:-0}" = 1 ]; then
   B=$WORK/jsc-jit-build OUT=jsc-jit
   ENGINE="-DENABLE_JIT=ON -DENABLE_C_LOOP=OFF -DENABLE_DFG_JIT=ON -DENABLE_FTL_JIT=OFF"
-  THUMB=-mthumb   # WebKit's 32-bit ARM JIT is Thumb-2 only
+  THUMB="-mthumb -mrestrict-it"   # Thumb-2 only; one-instruction IT blocks (see build-webkit.sh)
 else
   B=$WORK/jsc-build OUT=jsc
   ENGINE="-DENABLE_JIT=OFF -DENABLE_C_LOOP=ON -DENABLE_DFG_JIT=OFF -DENABLE_FTL_JIT=OFF"
