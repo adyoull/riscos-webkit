@@ -29,14 +29,21 @@ JavaScriptCore's JIT runs: the baseline JIT and the optimising one (DFG),
 as on 32-bit ARM Linux. That JIT only makes Thumb-2 code, so all of
 WebKit is built as Thumb (`-mthumb`). `build/build-webkit.sh` builds with
 it (`JIT=0` builds the interpreter-only version, CLoop, as before; both
-need riscos-unixlib-web W15 or later). Every stack is mapped up front
+need riscos-unixlib-web 5.0.3.7-rc2-web4 or later). Every stack is mapped up front
 (`__unixlib_commit_stacks`, `WTF/wtf/Threading.cpp`): on a Pi a Thumb-2
 store to a stack page never used before stops the program.
 
 On RISC OS on Linux, running natively (1.0.0018), the program is too big
-(about 105 MB) for NativeSupport to patch its privileged instructions, so
-UnixLib must not depend on that: W15 makes its mode changes in a way that
-works unpatched. Before it, the desktop stopped as the browser started.
+(about 105 MB) for NativeSupport before 0.21 to patch its privileged
+instructions, so UnixLib must not depend on that: riscos-unixlib's O1
+(in riscos-unixlib-web from 5.0.3.6-web3) makes its mode changes through
+the port's HAL device. Before that (W15, now dropped), the desktop
+stopped as the browser started.
+
+Natively, a Thumb-2 instruction in an IT block can run when its condition
+fails, after a fault inside the block (a RISC OS on Linux problem: the
+IT state is lost on the way back; handed to it 2026-11-06). The web task
+then crashes now and then, at start-up or on a new page.
 
 In the test bed, the start page's primes test takes 3.2 s with the JIT
 and 20.9 s without, and all 15 of Octane's benchmarks give correct
