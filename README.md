@@ -29,7 +29,7 @@ JavaScriptCore's JIT runs: the baseline JIT and the optimising one (DFG),
 as on 32-bit ARM Linux. That JIT only makes Thumb-2 code, so all of
 WebKit is built as Thumb (`-mthumb`). `build/build-webkit.sh` builds with
 it (`JIT=0` builds the interpreter-only version, CLoop, as before; both
-need riscos-unixlib-web 5.0.3.7-rc2-web4 or later). Every stack is mapped up front
+need riscos-unixlib-web 5.0.3.7-rc2-web5 or later). Every stack is mapped up front
 (`__unixlib_commit_stacks`, `WTF/wtf/Threading.cpp`): on a Pi a Thumb-2
 store to a stack page never used before stops the program.
 
@@ -40,10 +40,27 @@ instructions, so UnixLib must not depend on that: riscos-unixlib's O1
 the port's HAL device. Before that (W15, now dropped), the desktop
 stopped as the browser started.
 
-Natively, a Thumb-2 instruction in an IT block can run when its condition
-fails, after a fault inside the block (a RISC OS on Linux problem: the
-IT state is lost on the way back; handed to it 2026-11-06). The web task
-then crashes now and then, at start-up or on a new page.
+**The JIT is off in `!Run` for now** (`Set JSC_useJIT false`; delete
+that line to turn it on). RISC OS on Linux's NativeSupport (0.20 to 0.27)
+patches code a program synchronises as if it were ARM code; the JIT's
+code is Thumb-2, so now and then two of its halfwords are replaced by a
+trap word whose top half reads, in Thumb, as a branch back. The web task
+then spins in that loop without calling Wimp_Poll and the whole desktop
+stops (bbc.com, two runs of two in the kit). With `*NativeSupport
+SyncPatch Off` first, or the JIT off, the same page loads and the
+desktop stays usable. Handed to RISC OS on Linux 2026-11-07, with the
+next problem: NativeSupport 0.21 and later also scan programs over 64 MB
+at start-up, and patch read-only data words that look like privileged
+instructions, so MiniBrowser doesn't start on them (it does on 0.20).
+
+Natively, a Thumb-2 instruction in an IT block could run when its
+condition failed, after a fault inside the block (NativeSupport lost the
+IT state on the way back; fixed in 0.27). WebKit is now built with
+`-mrestrict-it`, so GCC only makes one-instruction IT blocks (none of the
+86,000 longer ones remain), which is right with any NativeSupport: an
+instruction that faulted had its condition met, and nothing follows it
+in the block. The JIT's own code and the interpreter only put register
+moves in IT blocks.
 
 In the test bed, the start page's primes test takes 3.2 s with the JIT
 and 20.9 s without, and all 15 of Octane's benchmarks give correct
