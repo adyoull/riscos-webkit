@@ -3144,7 +3144,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.4
  void browser_tab_toggle_inspector(BrowserTab *tab)
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c	2024-03-16 06:45:51.328670000 +0000
-+++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c	2026-11-07 23:23:24.895530091 +0000
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c	2026-11-08 03:06:51.627462046 +0000
 @@ -33,6 +33,9 @@
  #include "BrowserDownloadsBar.h"
  #include "BrowserSettingsDialog.h"
@@ -3176,7 +3176,35 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  
      GSList *webViews = NULL;
      int n = gtk_notebook_get_n_pages(GTK_NOTEBOOK(window->notebook));
-@@ -1250,6 +1260,202 @@
+@@ -548,6 +558,13 @@
+ 
+ static void webViewMouseTargetChanged(WebKitWebView *webView, WebKitHitTestResult *hitTestResult, guint mouseModifiers, BrowserWindow *window)
+ {
++#ifdef __riscos__
++    /* The link under the pointer, for the page's menu (whose own hit test
++       can miss it: see webViewContextMenu) */
++    g_object_set_data_full(G_OBJECT(webView), "riscos-hover-link",
++        webkit_hit_test_result_context_is_link(hitTestResult) ? g_object_ref(hitTestResult) : NULL,
++        g_object_unref);
++#endif
+     if (!webkit_hit_test_result_context_is_link(hitTestResult)) {
+         browserWindowSetStatusText(window, NULL);
+         return;
+@@ -783,7 +800,13 @@
+         return;
+ 
+     browser_window_append_view(window, WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,
++#ifdef __riscos__
++        /* riscos: the new tab shares the web content task (each task is a
++           whole copy of the program) */
++        "related-view", webView,
++#else
+         "web-context", webkit_web_view_get_context(webView),
++#endif
+ #if GTK_CHECK_VERSION(3, 98, 0)
+         "network-session", window->networkSession,
+ #endif
+@@ -1250,6 +1273,210 @@
  #endif
  }
  
@@ -3306,10 +3334,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
 +    BrowserWindow *window = BROWSER_WINDOW(userData);
 +    WebKitWebView *webView = browser_tab_get_web_view(window->activeTab);
 +    WebKitWebView *newWebView = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,
-+        "web-context", webkit_web_view_get_context(webView),
-+#if GTK_CHECK_VERSION(3, 98, 0)
-+        "network-session", window->networkSession,
-+#endif
++        "related-view", webView, /* shares the web content task, as above */
 +        "settings", webkit_web_view_get_settings(webView),
 +        "user-content-manager", webkit_web_view_get_user_content_manager(webView),
 +        "website-policies", webkit_web_view_get_website_policies(webView),
@@ -3326,10 +3351,21 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
 +    browserWindowRefreshPlacesMenus(BROWSER_WINDOW(userData));
 +}
 +
++#if GTK_CHECK_VERSION(3, 98, 0)
 +static gboolean webViewContextMenu(WebKitWebView *webView, WebKitContextMenu *menu, WebKitHitTestResult *hitTest, BrowserWindow *window)
++#else
++/* GTK 3: the signal passes the event that opened the menu too */
++static gboolean webViewContextMenu(WebKitWebView *webView, WebKitContextMenu *menu, GdkEvent *event, WebKitHitTestResult *hitTest, BrowserWindow *window)
++#endif
 +{
-+    if (!webkit_hit_test_result_context_is_link(hitTest))
-+        return FALSE;
++    /* riscos-gtk's Menu click can reach WebKit with a position that hits the
++       page rather than the link the pointer is over (the status bar shows
++       that link): use the link last hovered over */
++    if (!webkit_hit_test_result_context_is_link(hitTest)) {
++        hitTest = g_object_get_data(G_OBJECT(webView), "riscos-hover-link");
++        if (!hitTest)
++            return FALSE;
++    }
 +    const char *linkURI = webkit_hit_test_result_get_link_uri(hitTest);
 +    if (!linkURI)
 +        return FALSE;
@@ -3338,10 +3374,10 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
 +        linkLabel = webkit_hit_test_result_get_link_title(hitTest);
 +
 +    GAction *newTab = g_action_map_lookup_action(G_ACTION_MAP(window), "open-in-new-tab");
-+    webkit_context_menu_insert(menu, webkit_context_menu_item_new_from_gaction(newTab, "Open Link in New _Tab", g_variant_new_string(linkURI)), 0);
++    webkit_context_menu_insert(menu, webkit_context_menu_item_new_from_gaction(newTab, "Open Link in New Tab", g_variant_new_string(linkURI)), 0);
 +    GAction *bookmark = g_action_map_lookup_action(G_ACTION_MAP(window), "bookmark-link");
 +    webkit_context_menu_append(menu, webkit_context_menu_item_new_separator());
-+    webkit_context_menu_append(menu, webkit_context_menu_item_new_from_gaction(bookmark, "_Bookmark Link", g_variant_new("(ss)", linkURI, linkLabel ? linkLabel : "")));
++    webkit_context_menu_append(menu, webkit_context_menu_item_new_from_gaction(bookmark, "Bookmark Link", g_variant_new("(ss)", linkURI, linkLabel ? linkLabel : "")));
 +    return FALSE;
 +}
 +
@@ -3379,7 +3415,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint tabIndex, BrowserWindow *window)
  {
      if (window->activeTab == tab)
-@@ -1292,6 +1498,11 @@
+@@ -1292,6 +1519,11 @@
      g_signal_connect(webView, "load-failed", G_CALLBACK(webViewLoadFailed), window);
      g_signal_connect(webView, "decide-policy", G_CALLBACK(webViewDecidePolicy), window);
      g_signal_connect(webView, "mouse-target-changed", G_CALLBACK(webViewMouseTargetChanged), window);
@@ -3391,7 +3427,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
      g_signal_connect(webView, "notify::zoom-level", G_CALLBACK(webViewZoomLevelChanged), window);
      g_signal_connect(webView, "notify::favicon", G_CALLBACK(faviconChanged), window);
      g_signal_connect(webView, "enter-fullscreen", G_CALLBACK(webViewEnterFullScreen), window);
-@@ -1341,6 +1552,18 @@
+@@ -1341,6 +1573,18 @@
      g_object_unref(sectionItem);
      g_object_unref(section);
  
@@ -3410,7 +3446,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
      section = g_menu_new();
      g_menu_insert(section, -1, "_New Private Window", "win.open-private-window");
      g_menu_insert(section, -1, "_Print…", "win.print");
-@@ -1358,8 +1581,12 @@
+@@ -1358,8 +1602,12 @@
      g_object_unref(menu);
  
      gtk_menu_button_set_popover(GTK_MENU_BUTTON(parent), popover);
@@ -3423,7 +3459,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  static const GActionEntry actions[] = {
      { "reload", reloadPage, NULL, NULL, NULL, { 0 } },
      { "reload-no-cache", reloadPageIgnoringCache, NULL, NULL, NULL, { 0 } },
-@@ -1381,6 +1608,14 @@
+@@ -1381,6 +1629,14 @@
      { "print", printPage, NULL, NULL, NULL, { 0 } },
      { "close", browserWindowTryCloseCurrentWebView, NULL, NULL, NULL, { 0 } },
      { "quit", browserWindowTryClose, NULL, NULL, NULL, { 0 } },
@@ -3438,7 +3474,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  };
  
  static void browser_window_init(BrowserWindow *window)
-@@ -1439,6 +1674,9 @@
+@@ -1439,6 +1695,9 @@
      g_signal_connect_swapped(window->uriEntry, "activate", G_CALLBACK(activateUriEntryCallback), (gpointer)window);
      gtk_entry_set_icon_activatable(GTK_ENTRY(window->uriEntry), GTK_ENTRY_ICON_PRIMARY, FALSE);
      updateUriEntryIcon(window);
@@ -3448,7 +3484,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  #if GTK_CHECK_VERSION(3, 98, 5)
      gtk_box_append(GTK_BOX(toolbar), window->uriEntry);
  #else
-@@ -1594,6 +1832,17 @@
+@@ -1594,6 +1853,17 @@
      browser_tab_load_uri(window->activeTab, uri);
  }
  
@@ -3507,7 +3543,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/CMakeLists.txt webkitgtk-2
      BrowserSettingsDialog.c
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2024-03-16 06:45:51.328670000 +0000
-+++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2026-11-07 23:22:20.508489616 +0000
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2026-11-08 02:27:16.854705299 +0000
 @@ -39,7 +39,7 @@
  #include <webkit2/webkit2.h>
  #endif
@@ -3517,7 +3553,44 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
  #include <gst/gst.h>
  #endif
  
-@@ -931,6 +931,22 @@
+@@ -104,7 +104,22 @@
+ 
+ static WebKitWebView *createBrowserTab(BrowserWindow *window, WebKitSettings *webkitSettings, WebKitUserContentManager *userContentManager, WebKitWebsitePolicies *defaultWebsitePolicies)
+ {
+-    WebKitWebView *webView = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,
++    WebKitWebView *webView = NULL;
++#ifdef __riscos__
++    /* riscos: later tabs share the first tab's web content task (each task
++       is a whole copy of the program) */
++    static WebKitWebView *firstView;
++    if (firstView)
++        webView = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,
++        "related-view", firstView,
++        "settings", webkitSettings,
++        "user-content-manager", userContentManager,
++        "is-controlled-by-automation", automationMode,
++        "website-policies", defaultWebsitePolicies,
++        NULL));
++    if (!webView)
++#endif
++    webView = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,
+         "web-context", browser_window_get_web_context(window),
+ #if GTK_CHECK_VERSION(3, 98, 0)
+         "network-session", browser_window_get_network_session(window),
+@@ -115,6 +130,12 @@
+         "website-policies", defaultWebsitePolicies,
+         NULL));
+ 
++#ifdef __riscos__
++    if (!firstView) {
++        firstView = webView;
++        g_object_add_weak_pointer(G_OBJECT(firstView), (gpointer *)&firstView);
++    }
++#endif
+     if (editorMode)
+         webkit_web_view_set_editable(webView, TRUE);
+ 
+@@ -931,6 +952,22 @@
          browser_window_set_background_color(mainWindow, backgroundColor);
  
      GtkWidget *firstTab = NULL;
@@ -3540,7 +3613,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
      if (uriArguments) {
          int i;
  
-@@ -972,8 +988,220 @@
+@@ -972,8 +1009,220 @@
      gtk_widget_show(GTK_WIDGET(mainWindow));
  }
  
@@ -3761,7 +3834,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
  #if ENABLE_DEVELOPER_MODE
      g_setenv("WEBKIT_INJECTED_BUNDLE_PATH", WEBKIT_INJECTED_BUNDLE_PATH, FALSE);
  #endif
-@@ -989,7 +1217,7 @@
+@@ -989,7 +1238,7 @@
  #if !GTK_CHECK_VERSION(3, 98, 0)
      g_option_context_add_group(context, gtk_get_option_group(TRUE));
  #endif
@@ -3770,7 +3843,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
      g_option_context_add_group(context, gst_init_get_option_group());
  #endif
  
-@@ -997,6 +1225,11 @@
+@@ -997,6 +1246,11 @@
      webkit_settings_set_enable_developer_extras(webkitSettings, TRUE);
      webkit_settings_set_enable_webgl(webkitSettings, TRUE);
      webkit_settings_set_enable_media_stream(webkitSettings, TRUE);

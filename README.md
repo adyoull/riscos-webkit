@@ -20,8 +20,15 @@ coding assistant on this port.
   pictures; forms and typing; links, Back.
 - http and https; https through RISC OS's AcornSSL module (`gio-acornssl/`).
 
-Not yet: video and audio (Reel), a native RISC OS front end, the Web
-Inspector, shared libraries (each task loads its own 110 MB copy).
+- `<video>` and `<audio>` (a `MEDIA=1` build, below), played by reelcore,
+  riscos-ffmpeg's player core.
+- Tabs, bookmarks, history, address-bar suggestions, and a page menu with
+  Open Link in New Tab and Bookmark Link (below).
+
+Not yet: YouTube and other Media Source Extensions sites (they need a
+reelcore that reads from the browser: asked of riscos-ffmpeg), a native
+RISC OS front end, the Web Inspector, shared libraries (each task loads
+its own copy of the program).
 
 ## The JIT
 
@@ -132,6 +139,42 @@ toolchain), `UNIXLIB_WEB` (riscos-unixlib-web, `make lib` done),
 `build/work/webkit`, `build/build-webkit.sh build` rebuilds (in
 `build/work/webkit-jit-build`; `webkit-build` with `JIT=0`); regenerate the patch with
 `cd build/work/webkit && diff -ruN orig/webkitgtk-2.44.0 webkitgtk-2.44.0`.
+
+**Video and audio.** `MEDIA=1 build/build-webkit.sh` (and
+`MEDIA=1 build/package-minibrowser.sh`) builds with `<video>`/`<audio>`
+on, in `build/work/webkit-jit-build-media`, against the riscos-ffmpeg
+devkit unpacked in `build/work/ffmpeg-devkit` (`REEL_DEVKIT`).
+GStreamer is off; `Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp`
+is the player:
+- reelcore opens the address itself (`file:`, `http:`, `https:`), with the
+  page's user agent and referrer;
+- sound goes through SharedSoundBuffer and is the clock;
+- `reelcore_update()` runs from a timer on the web task's run loop;
+- each new picture is drawn at the size it's shown into a Cairo image and
+  painted into the page.
+
+H.264 goes to the Pi's VideoCore and HEVC to the Pi 4's HEVC block; VP8,
+VP9, AV1, AAC, Opus, Vorbis and MP3 are decoded in software. reelcore's
+SDL2 audio isn't used (`build/reel/sdl-none.c` stands in for it). Some
+of riscos-ffmpeg's libraries are GPL 2, so the media build as a whole is
+GPL 2 (`Licences.Media` in the application). The WimpSlot now counts the
+program's zero-initialised data (9 MB more in the media build).
+
+Known: a video opened on its own (a link straight to a `.webm`) is laid
+out far too small; under QEMU's emulated CPU the pictures fall behind the
+sound and most are dropped (the sound stays right).
+
+**Tabs, bookmarks and history** (`Tools/MiniBrowser/gtk/BrowserPlaces.c`,
+`BrowserWindow.c`):
+- Bookmarks and History are text files in `<Choices$Write>.MiniBrowser`,
+  in the window menu, with the address bar suggesting from both.
+- The last session is restored when MiniBrowser starts without an address
+  (not yet tried on RISC OS).
+- New tabs share the web content task (`related-view`), since each task
+  is a whole copy of the program.
+- The page menu on a link adds Open Link in New Tab and Bookmark Link. The
+  link last under the pointer is used when riscos-gtk's Menu click reaches
+  WebKit away from it.
 
 **A status bar.** MiniBrowser shows the address of the link under the
 pointer (and what's loading) in a bar under the page, not over the page's

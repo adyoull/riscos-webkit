@@ -37,7 +37,11 @@ if [ "${MEDIA:-0}" = 1 ]; then
   [ -f "$REEL_DEVKIT/lib/libreelcore.a" ] || { echo "no riscos-ffmpeg devkit in $REEL_DEVKIT" >&2; exit 1; }
   MEDIA_OPTS="-DENABLE_VIDEO=ON -DENABLE_MEDIA_SOURCE=ON -DUSE_REEL=ON -DUSE_GSTREAMER_GL=OFF -DUSE_GSTREAMER_TEXT_SINK=OFF"
   INC_REEL="-isystem $REEL_DEVKIT/include"
-  MEDIA_LIBS="-L$REEL_DEVKIT/lib -lreelcore -lavformat -lavfilter -lavcodec -lpostproc -lswscale -lswresample -lavutil -lvcdec -lhevcdec -ldav1d -lopus -lvorbis -logg -lmp3lame"
+  # reelcore's SDL2 audio calls, answered "no SDL" (build/reel/sdl-none.c)
+  mkdir -p "$WORK"
+  NOSDL=$WORK/reel-sdl-none.o
+  [ "$NOSDL" -nt build/reel/sdl-none.c ] || arm-riscos-gnueabihf-gcc -O2 -c build/reel/sdl-none.c -o "$NOSDL" || exit 1
+  MEDIA_LIBS="$NOSDL -L$REEL_DEVKIT/lib -lreelcore -lavformat -lavfilter -lavcodec -lpostproc -lswscale -lswresample -lavutil -lvcdec -lhevcdec -ldav1d -lopus -lvorbisenc -lvorbis -logg -lmp3lame -lx264 -lz"
 fi
 SRC=$S/webkitgtk-$WEBKIT_VERSION
 step=${1:-all}

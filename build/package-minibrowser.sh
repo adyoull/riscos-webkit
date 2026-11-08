@@ -19,6 +19,8 @@ HERE=$(pwd)
 VERSION=${1:-$(git --no-optional-locks describe --tags --always 2>/dev/null || echo test)}
 # The JIT build (build-webkit.sh), or with JIT=0 the interpreter-only one.
 if [ "${JIT:-1}" = 1 ]; then B=$WORK/webkit-jit-build; else B=$WORK/webkit-build; fi
+# MEDIA=1: the build with <video>/<audio> by reelcore (build-webkit.sh)
+if [ "${MEDIA:-0}" = 1 ]; then B=$B-media; REEL_DEVKIT=${REEL_DEVKIT:-$WORK/ffmpeg-devkit}; fi
 D=$GTK_SDK/share/riscos-gtk
 ELF2AIF=$UNIXLIB_WEB/tools/elf2aif/elf2aif
 PTHTICKER=$UNIXLIB_WEB/build/work/build/pthticker
@@ -47,7 +49,9 @@ L=package/minibrowser/loader
 "$TC/bin/arm-riscos-gnueabihf-as" -o "$T/loader.o" "$L/loader.s"
 "$TC/bin/arm-riscos-gnueabihf-ld" -Ttext=0x8000 -o "$T/loader.elf" "$T/loader.o"
 "$TC/bin/arm-riscos-gnueabihf-objcopy" -O binary "$T/loader.elf" "$A/MiniBrowser,ff8"
-size=$(stat -c %s "$A/Image,ffd")
+# The program's size: its read-only and read-write parts and its
+# zero-initialised data, from the AIF header (+&14, +&18, +&20)
+size=$(python3 -c "import struct,sys; w=struct.unpack('<9I',open(sys.argv[1],'rb').read(36)); print(w[5]+w[6]+w[8])" "$A/Image,ffd")
 # The program and 4 MB (the main stack, 1 MB of it mapped up front, and
 # UnixLib's own): the C heap is a dynamic area of its own (MiniBrowser
 # Heap, __dynamic_da_name in main.c), so the slot doesn't hold it
@@ -100,6 +104,19 @@ UnixLib (riscos-unixlib-web): the UnixLib licences.
 The LGPL libraries are linked statically. The source and the build
 scripts to relink are available from the author on request.
 EOT
+if [ "${MEDIA:-0}" = 1 ]; then
+  mkdir -p "$A/Licences/Media"
+  for f in "$REEL_DEVKIT"/Licences/*,fff; do
+    case $(basename "$f") in SDL2,fff|PThreadTicker,fff|DejaVu,fff) ;; *) cp "$f" "$A/Licences/Media/" ;; esac
+  done
+  cat >> "$A/Licences/ReadMe,fff" <<EOT
+
+Video and sound (riscos-ffmpeg's reelcore, FFmpeg, x264, LAME, dav1d, Opus,
+  Ogg, Vorbis, the VideoCore and HEVC decoders): see Licences.Media. Some
+  of these are GPL 2 (GPLv2), so this MiniBrowser as a whole is under the
+  GPL 2; the source is available from the author on request.
+EOT
+fi
 
 rm -f "$OUT/MiniBrowser-$VERSION.zip"
 python3 "$RCD_DIR/package/rozip.py" "$OUT/MiniBrowser-$VERSION.zip" -C "$OUT" "!MiniBrowser"
