@@ -124,6 +124,6 @@ image_name:
 	.align	2
 err_too_big:
 	.word	0
-	.asciz	"MiniBrowser's WimpSlot is too small for its program (Image)"
+	.asciz	"Strada's WimpSlot is too small for its program (Image)"
 	.align	2
 loader_end:

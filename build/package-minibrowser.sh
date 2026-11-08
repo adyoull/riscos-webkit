@@ -1,10 +1,10 @@
 #!/bin/sh -e
-# !MiniBrowser: WebKitGTK's MiniBrowser as a RISC OS application, for
-# testing the engine on the Pi.
+# !Strada: WebKitGTK's MiniBrowser as a RISC OS application (a web browser),
+# for testing the engine on the Pi.
 #
 #   build/package-minibrowser.sh [version]   (default: the git description)
 #
-# Makes build/out/!MiniBrowser and build/out/MiniBrowser-<version>.zip
+# Makes build/out/!Strada and build/out/Strada-<version>.zip
 # (RISC OS file types kept). Needs build/build-webkit.sh first.
 #
 # One program is all of WebKit's processes (riscos_webkit_process_main):
@@ -21,11 +21,13 @@ VERSION=${1:-$(git --no-optional-locks describe --tags --always 2>/dev/null || e
 if [ "${JIT:-1}" = 1 ]; then B=$WORK/webkit-jit-build; else B=$WORK/webkit-build; fi
 # MEDIA=1: the build with <video>/<audio> by reelcore (build-webkit.sh)
 if [ "${MEDIA:-0}" = 1 ]; then B=$B-media; REEL_DEVKIT=${REEL_DEVKIT:-$WORK/ffmpeg-devkit}; fi
+# WEBRTC=1 (with MEDIA=1): the build with WebRTC by libdatachannel
+if [ "${WEBRTC:-0}" = 1 ]; then B=$B-rtc; fi
 D=$GTK_SDK/share/riscos-gtk
 ELF2AIF=$UNIXLIB_WEB/tools/elf2aif/elf2aif
 PTHTICKER=$UNIXLIB_WEB/build/work/build/pthticker
 OUT=$HERE/build/out
-A=$OUT/!MiniBrowser
+A=$OUT/!Strada
 
 [ -f "$B/bin/MiniBrowser" ] || { echo "run build/build-webkit.sh first" >&2; exit 1; }
 [ -x "$ELF2AIF" ] || make -C "$UNIXLIB_WEB/tools/elf2aif" >/dev/null
@@ -62,7 +64,22 @@ for f in package/minibrowser/app/*; do
   sed -e "s/@SLOT@/$slot/g" -e "s/@VERSION@/$VERSION/g" -e "s/@WEBKIT_VERSION@/$WEBKIT_VERSION/g" \
       "$f" > "$A/$(basename "$f")"
 done
-cp "$GTK_SDK/template/app/!Sprites,ff9" "$GTK_SDK/template/app/!Sprites11,ff9" "$A/"
+# The template's icons, renamed !strada and sm!strada (the Filer shows an
+# application's icon by its directory's name)
+for f in '!Sprites,ff9' '!Sprites11,ff9'; do
+  python3 - "$GTK_SDK/template/app/$f" "$A/$f" <<'EOP'
+import struct, sys
+d = bytearray(open(sys.argv[1], 'rb').read())
+n, first = struct.unpack('<2I', d[:8])
+o = first - 4
+for i in range(n):
+    name = bytes(d[o + 4:o + 16]).split(b'\0')[0]
+    new = name.replace(b'hello', b'strada')
+    d[o + 4:o + 16] = new.ljust(12, b'\0')
+    o += struct.unpack('<I', d[o:o + 4])[0]
+open(sys.argv[2], 'wb').write(d)
+EOP
+done
 cp package/minibrowser/Test/* "$A/Test/"
 for f in "$A"/Test/*; do mv "$f" "$f,faf"; done
 mv "$A/Test/style.css,faf" "$A/Test/style.css,f79"
@@ -87,8 +104,8 @@ cp licences/ICU "$A/Licences/ICU,fff"
 cp "$D/licences/LGPL-2.1.txt" "$A/Licences/GTK-LGPL,fff"
 [ -f "$MESA_DEVKIT/LICENCES.txt" ] && cp "$MESA_DEVKIT/LICENCES.txt" "$A/Licences/Mesa,fff"
 cat > "$A/Licences/ReadMe,fff" <<EOT
-MiniBrowser $VERSION for RISC OS: what's in it, and its licences
-================================================================
+Strada $VERSION for RISC OS: what's in it, and its licences
+===========================================================
 
 WebKitGTK $WEBKIT_VERSION (WebKit, WebCore, JavaScriptCore, MiniBrowser):
   LGPL 2.1 (WebKitLGPL) and BSD (WebKitBSD), as each file says.
@@ -118,7 +135,26 @@ Video and sound (riscos-ffmpeg's reelcore, FFmpeg, x264, LAME, dav1d, Opus,
 EOT
 fi
 
-rm -f "$OUT/MiniBrowser-$VERSION.zip"
-python3 "$RCD_DIR/package/rozip.py" "$OUT/MiniBrowser-$VERSION.zip" -C "$OUT" "!MiniBrowser"
-ls -l "$OUT/MiniBrowser-$VERSION.zip"
+if [ "${WEBRTC:-0}" = 1 ]; then
+  R=$WORK/rtc
+  mkdir -p "$A/Licences/WebRTC"
+  cp "$R/libdatachannel/LICENSE" "$A/Licences/WebRTC/libdatachnl,fff"
+  cp "$R/libdatachannel/deps/libjuice/LICENSE" "$A/Licences/WebRTC/libjuice,fff"
+  cp "$R/libdatachannel/deps/usrsctp/LICENSE.md" "$A/Licences/WebRTC/usrsctp,fff"
+  cp "$R/libdatachannel/deps/libsrtp/LICENSE" "$A/Licences/WebRTC/libSRTP,fff"
+  cp "$R/libdatachannel/deps/plog/LICENSE" "$A/Licences/WebRTC/plog,fff"
+  cp "$R/mbedtls/LICENSE" "$A/Licences/WebRTC/MbedTLS,fff"
+  cat >> "$A/Licences/ReadMe,fff" <<EOT
+
+WebRTC (RTCPeerConnection, data channels): libdatachannel and libjuice
+  (MPL 2.0), usrsctp and libSRTP (BSD), plog (MIT), Mbed TLS (Apache 2.0):
+  see Licences.WebRTC. libdatachannel's and libjuice's files changed for
+  RISC OS are in riscos-webkit's patches/libdatachannel-riscos.diff; their
+  source, as the MPL 2.0 asks, is available from the author on request.
+EOT
+fi
+
+rm -f "$OUT/Strada-$VERSION.zip"
+python3 "$RCD_DIR/package/rozip.py" "$OUT/Strada-$VERSION.zip" -C "$OUT" "!Strada"
+ls -l "$OUT/Strada-$VERSION.zip"
 echo "WimpSlot ${slot}K for each of the three tasks"

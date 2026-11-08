@@ -1,5 +1,6 @@
-| !Run for !MiniBrowser: WebKitGTK @WEBKIT_VERSION@ for RISC OS, test build
-| GTK's MiniBrowser on riscos-gtk. One program is all of WebKit's
+| !Run for !Strada, a web browser: WebKitGTK @WEBKIT_VERSION@ for RISC OS,
+| test build. GTK's MiniBrowser on riscos-gtk (MiniBrowser is still the
+| name inside: MiniBrowser$Dir, the program, the Choices and scrap folders). One program is all of WebKit's
 | processes: the browser, and (each a Wimp task of its own, started by
 | the browser) the web content and network processes.
 Set MiniBrowser$Dir <Obey$Dir>
@@ -7,15 +8,26 @@ Set MiniBrowser$Dir <Obey$Dir>
 Set WebKit$Dir <Obey$Dir>
 IconSprites <MiniBrowser$Dir>.!Sprites
 RMEnsure SharedUnixLibrary 1.16 IfThere System:Modules.SharedULib Then RMLoad System:Modules.SharedULib
-RMEnsure SharedUnixLibrary 1.16 Error MiniBrowser needs SharedUnixLibrary 1.16 or later. Install it with PackMan.
+RMEnsure SharedUnixLibrary 1.16 Error Strada needs SharedUnixLibrary 1.16 or later. Install it with PackMan.
 RMEnsure ARMEABISupport 0 IfThere System:Modules.ARMEABISupport Then RMLoad System:Modules.ARMEABISupport
-RMEnsure ARMEABISupport 0 Error MiniBrowser needs the ARMEABISupport module. Install it with PackMan.
+RMEnsure ARMEABISupport 0 Error Strada needs the ARMEABISupport module. Install it with PackMan.
 | The thread ticker built with this program's UnixLib (interface 2)
 RMEnsure PThreadTicker 0.03 RMLoad <MiniBrowser$Dir>.PThrTicker
-RMEnsure PThreadTicker 0.03 Error MiniBrowser needs PThreadTicker 0.03 or later.
+RMEnsure PThreadTicker 0.03 Error Strada needs PThreadTicker 0.03 or later.
 | Random numbers for libgcrypt (/dev/urandom)
 RMEnsure CryptRandom 0 IfThere System:Modules.CryptRand Then RMLoad System:Modules.CryptRand
-RMEnsure CryptRandom 0 Error MiniBrowser needs the CryptRandom module. Install it with PackMan.
+RMEnsure CryptRandom 0 Error Strada needs the CryptRandom module. Install it with PackMan.
+| Sound (<video>, <audio> and Web Audio in the media build): SharedSound,
+| StreamManager and SharedSoundBuffer, as !SoftMIDI loads them. Without
+| them pages still work, without sound. SharedSoundBuffer and StreamManager
+| are John Duffell's and aren't included.
+RMEnsure SharedSound 1.07 IfThere System:Modules.SSound Then RMLoad System:Modules.SSound
+RMEnsure StreamManager 0.03 IfThere System:Modules.StreamMan Then RMLoad System:Modules.StreamMan
+Set MiniBrowser$SSB 1
+RMEnsure SharedSound 1.07 Set MiniBrowser$SSB 0
+RMEnsure StreamManager 0.03 Set MiniBrowser$SSB 0
+If "<MiniBrowser$SSB>" = "1" Then RMEnsure SharedSoundBuffer 0.07 IfThere System:Modules.SSBuffer Then RMLoad System:Modules.SSBuffer
+Unset MiniBrowser$SSB
 | Secure (https) connections: RISC OS's AcornSSL module (5.28 and later).
 | Without it, plain http still works and https pages say why they can't load.
 RMEnsure AcornSSL 0 IfThere System:Modules.Network.URL.AcornSSL Then RMLoad System:Modules.Network.URL.AcornSSL

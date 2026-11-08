@@ -1,30 +1,37 @@
-MiniBrowser @VERSION@: WebKitGTK @WEBKIT_VERSION@ for RISC OS (test build)
-=========================================================================
+Strada @VERSION@: a web browser for RISC OS (test build)
+==========================================================
 
-A first test of the WebKit browser engine on RISC OS. MiniBrowser is
-WebKit's own small test browser for GTK, running on riscos-gtk. It isn't
-the finished browser: that will have a native RISC OS front end.
+Strada is the WebKit browser engine (WebKitGTK @WEBKIT_VERSION@) on RISC OS,
+with WebKit's own small GTK browser, MiniBrowser, as its front end, on
+riscos-gtk. A native RISC OS front end is to come.
 
-Double-click !MiniBrowser. It opens a test page from inside the
-application. The browser starts two more tasks, which the Task Manager
-lists as "WebKit web content" and "WebKit network": they are parts of
-the browser and end with it.
+Double-click !Strada. Without a page to open, it opens a test page from
+inside the application (or the tabs open when it last quit). The browser
+starts two more tasks, which the Task Manager lists as "WebKit web
+content" and "WebKit network": they are parts of the browser and end with
+it.
 
-What to expect in this build:
- - JavaScript is interpreted (no JIT yet): pages run, slowly.
- - No HTTPS yet: http:// pages only. The test page has a few to try.
- - No video or audio yet.
+In this build:
+ - JavaScript with WebKit's JIT (*Set MiniBrowser$NoJIT 1 turns it off).
+ - https:// through RISC OS's AcornSSL module.
+ - Tabs, bookmarks, history and address-bar suggestions.
+ - In the media build: <video> and <audio> by riscos-ffmpeg's reelcore,
+   Web Audio, and WebRTC data channels. Sound needs SharedSound,
+   StreamManager and SharedSoundBuffer (John Duffell's; not included).
  - Pages are drawn by the processor (no OpenGL).
- - Each of the three tasks loads the whole program (about 115 MB), so it
-   needs about 400 MB of free memory.
+ - Each of the three tasks loads the whole program, so it needs a few
+   hundred MB of free memory.
 
 If it goes wrong, these files say what happened (please send them):
  <Wimp$ScrapDir>.MiniBrowser.Log    the browser
  <Wimp$ScrapDir>.WebKitWeb...      the web content process(es)
  <Wimp$ScrapDir>.WebKitNet...      the network process
 
-Needs: RISC OS 5 on ARMv7 (Pi 2 and later), a 16 or 32 bpp screen mode,
-and from PackMan: SharedUnixLibrary, ARMEABISupport, CryptRandom.
+Bookmarks, history and the last session are kept in
+<Choices$Write>.MiniBrowser.
 
-Licences: see the Licences folder. WebKit is LGPL 2.1 and BSD; GTK and
-its libraries are LGPL 2.1; ICU is the Unicode licence.
+Needs: RISC OS 5 on ARMv7 (Pi 2 and later), a 16 or 32 bpp screen mode,
+and from PackMan: SharedUnixLibrary, ARMEABISupport, CryptRandom; AcornSSL
+for https.
+
+Licences: see the Licences folder (its ReadMe lists them).

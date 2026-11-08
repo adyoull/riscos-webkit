@@ -15,3 +15,10 @@ echo "$DEPS" | while read pool f sum; do
   [ -n "$f" ] || continue
   get "$f" "https://archive.ubuntu.com/ubuntu/pool/main/$pool/$f" "$sum"
 done
+mkdir -p "$DL/git"
+echo "$GITS" | while read name url tag commit; do
+  [ -n "$name" ] || continue
+  [ -d "$DL/git/$name" ] || git clone -q --depth 1 --branch "$tag" --recurse-submodules --shallow-submodules "$url" "$DL/git/$name"
+  [ "$(git -C "$DL/git/$name" rev-parse HEAD)" = "$commit" ] || { echo "$name: not $tag ($commit)" >&2; exit 1; }
+  echo "$name $tag: commit OK"
+done

@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<!-- riscos-webkit: a WebRTC data channel between two browsers, through
+     signal-server.py. peer.html?role=offer (here, RISC OS) makes the
+     channel and the offer; peer.html?role=answer (another browser) answers
+     and replies to each message. Copyright (c) 2026 Andrew Youll.
+     BSD-2-Clause. -->
+<html><head><meta charset="utf-8"><title>WebRTC data channel (two browsers)</title>
+<style>
+body { font: 16px sans-serif; margin: 16px; }
+h1 { font-size: 22px; }
+#result { font-size: 28px; font-weight: bold; margin: 12px 0; }
+.pass { color: #080; } .fail { color: #c00; }
+#log { font: 13px monospace; white-space: pre-wrap; }
+</style></head>
+<body>
+<h1>WebRTC data channel to another browser</h1>
+<div id="who"></div>
+<div id="result">Running…</div>
+<div id="log"></div>
+<script>
+const role = new URLSearchParams(location.search).get('role') || 'offer';
+const other = role == 'offer' ? 'answer' : 'offer';
+document.getElementById('who').textContent = 'This page: ' + role + '. ' + navigator.userAgent;
+const log = (s) => { document.getElementById('log').textContent += s + '\n'; };
+const result = (ok, s) => { const r = document.getElementById('result'); r.textContent = s; r.className = ok ? 'pass' : 'fail'; document.title = (ok ? 'PASS' : 'FAIL') + ': WebRTC'; };
+const send = (m) => fetch('/signal/' + other, { method: 'POST', body: JSON.stringify(m) });
+const t0 = performance.now();
+const ms = () => Math.round(performance.now() - t0) + ' ms';
+
+const pc = new RTCPeerConnection({ iceServers: [] });
+pc.onconnectionstatechange = () => log(ms() + ' connectionState ' + pc.connectionState);
+pc.oniceconnectionstatechange = () => log(ms() + ' iceConnectionState ' + pc.iceConnectionState);
+pc.onicecandidate = (e) => { if (e.candidate) { log(ms() + ' local candidate ' + e.candidate.candidate); send({ candidate: e.candidate }); } };
+
+function setUp(ch) {
+  ch.onopen = () => {
+    log(ms() + ' channel "' + ch.label + '" open');
+    if (role == 'offer') { for (let i = 1; i <= 3; i++) ch.send('ping ' + i + ' from ' + navigator.platform); }
+  };
+  let pongs = 0;
+  ch.onmessage = (m) => {
+    log(ms() + ' received: ' + m.data);
+    if (role == 'answer') ch.send(m.data.replace('ping', 'pong') + ', answered by ' + navigator.userAgent.match(/(Chrome|Firefox|Safari)\/[\d.]+/)?.[0]);
+    else if (++pongs == 3) result(true, 'PASS: 3 replies from the other browser in ' + ms());
+  };
+  ch.onclose = () => log(ms() + ' channel closed');
+}
+
+// Candidates can come before the description they belong to: kept till then
+const early = [];
+async function poll() {
+  for (;;) {
+    const r = await fetch('/signal/' + role);
+    if (r.status != 200) continue;
+    const m = await r.json();
+    if (m.sdp) {
+      log(ms() + ' remote ' + m.sdp.type);
+      await pc.setRemoteDescription(m.sdp);
+      for (const c of early.splice(0)) await pc.addIceCandidate(c);
+      if (m.sdp.type == 'offer') {
+        await pc.setLocalDescription(await pc.createAnswer());
+        send({ sdp: pc.localDescription });
+      }
+    } else if (m.candidate) {
+      log(ms() + ' remote candidate ' + m.candidate.candidate);
+      if (pc.remoteDescription) await pc.addIceCandidate(m.candidate); else early.push(m.candidate);
+    }
+  }
+}
+
+if (role == 'answer') {
+  pc.ondatachannel = (e) => setUp(e.channel);
+} else {
+  setUp(pc.createDataChannel('riscos'));
+  pc.createOffer().then((o) => pc.setLocalDescription(o)).then(() => send({ sdp: pc.localDescription }));
+  setTimeout(() => { if (!document.title.startsWith('PASS')) result(false, 'FAIL: no replies after 120 s'); }, 120000);
+}
+poll().catch((e) => { log(String(e)); result(false, 'FAIL: ' + e); });
+</script>
+</body></html>

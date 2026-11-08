@@ -3,8 +3,11 @@
 WebKit for RISC OS: a web browser port. WebKitGTK 2.44.0 on riscos-gtk
 (GTK 3), built with riscos-crossdev (GCCSDK GCC 10.2,
 `arm-riscos-gnueabihf`, static) and riscos-unixlib-web (an experimental
-UnixLib for this port only). The program is GTK's MiniBrowser, packaged as
-`!MiniBrowser`.
+UnixLib for this port only). The browser is **Strada** (`!Strada`):
+GTK's MiniBrowser as its front end for now. Inside, the name is still
+MiniBrowser (`MiniBrowser$Dir`, the program file, `<Choices$Write>.MiniBrowser`,
+`<Wimp$ScrapDir>.MiniBrowser`); the task, the window, the icon bar icon
+(`!strada`), `!Help` and the zip are Strada.
 
 **Private, work in progress.** AI (Anthropic's Claude) has been used as a
 coding assistant on this port.
@@ -24,8 +27,12 @@ coding assistant on this port.
   riscos-ffmpeg's player core.
 - Tabs, bookmarks, history, address-bar suggestions, and a page menu with
   Open Link in New Tab and Bookmark Link (below).
+- Web Audio (the `MEDIA=1` build), out through SharedSoundBuffer (below).
+- WebRTC data channels (`MEDIA=1 WEBRTC=1`), by libdatachannel on Mbed
+  TLS: a data channel to Chromium works (below).
 
-Not yet: YouTube and other Media Source Extensions sites (they need a
+Not yet: audio and video WebRTC calls (data channels only so far), the
+camera and microphone, YouTube and other Media Source Extensions sites (they need a
 reelcore that reads from the browser: asked of riscos-ffmpeg), a native
 RISC OS front end, the Web Inspector, shared libraries (each task loads
 its own copy of the program).
@@ -102,7 +109,7 @@ The three tasks are one program, so each holds a copy of it. To keep that
 down (measured natively on RISC OS on Linux 1.0.0018, start page loaded):
 
 - **ICU's data (30 MB) is shared.** The program links ICU's stub data;
-  `!MiniBrowser.ICUData` is loaded before `main` into one dynamic area,
+  `!Strada.ICUData` is loaded before `main` into one dynamic area,
   "WebKit ICU data", which the other tasks find and use. The last task to
   end removes it (`Tools/MiniBrowser/gtk/main.c`). If the area can't be
   made, a task loads its own copy. `<Wimp$ScrapDir>.MiniBrowser.ICU`
@@ -130,7 +137,7 @@ build/build-icu.sh            # ICU: host tools, then static RISC OS libraries
 build/build-deps.sh           # libxml2, sqlite, libwebp, libsoup 3, HarfBuzz... into the sysroot
 build/build-gio-acornssl.sh   # GIO's TLS on AcornSSL, into the sysroot
 build/build-webkit.sh         # WebKitGTK and MiniBrowser with the JIT (hours; needs a 4 GB swap file)
-build/package-minibrowser.sh  # build/out/!MiniBrowser and MiniBrowser-<commit>.zip
+build/package-minibrowser.sh  # build/out/!Strada and Strada-<commit>.zip
 ```
 
 Settings in `build/env.sh`: `RCD_DIR` (riscos-crossdev with its
@@ -175,6 +182,64 @@ sound and most are dropped (the sound stays right).
 - The page menu on a link adds Open Link in New Tab and Bookmark Link. The
   link last under the pointer is used when riscos-gtk's Menu click reaches
   WebKit away from it.
+
+**WebRTC.** `MEDIA=1 WEBRTC=1 build/build-webkit.sh` (after
+`build/build-webrtc-deps.sh`; packaged with `MEDIA=1 WEBRTC=1
+build/package-minibrowser.sh`) builds in `build/work/webkit-jit-build-media-rtc`
+with `RTCPeerConnection` and data channels. Neither of WebKit's WebRTC
+backends was usable (GStreamer's `webrtcbin` isn't ported; libwebrtc isn't
+in WebKitGTK's source), so there's a third,
+`Source/WebCore/Modules/mediastream/libdatachannel/`, on
+[libdatachannel](https://github.com/paullouisageneau/libdatachannel) 0.23.2:
+- ICE by its libjuice (STUN and TURN over UDP and TCP), DTLS by Mbed TLS
+  3.6 (no OpenSSL), data channels by usrsctp, all static
+  (`build/build-webrtc-deps.sh`, `patches/libdatachannel-riscos.diff`);
+- `LDCConnection.cpp` is the only file that calls libdatachannel, built
+  with `-fexceptions` (libdatachannel throws; WebKit is built without
+  exceptions); `LDCPeerConnectionBackend.cpp` does offer/answer,
+  candidates and states, `LDCDataChannelHandler.cpp` the channels,
+  `LDCTransportBackends.cpp` the SCTP, DTLS and ICE transports (so
+  `connectionState` and `pc.sctp` work);
+- host candidates are given as they are, not as mDNS names (as WebKit's
+  GStreamer backend does);
+- no capture devices (`platform/mediastream/riscos/`): `getUserMedia()`
+  finds none. Audio and video tracks aren't done yet.
+
+Tested (8 November 2026, the QEMU kit, ROM 5.31-18, NativeSupport 0.31):
+`tests/rtc/loopback.html` passes (messages both ways in about 10 s under
+QEMU), and so does `tests/rtc/peer.html` against Chromium 141 on the build
+machine (Mbed TLS's DTLS with Chrome's BoringSSL; 3 pings and replies in
+13 s). WebKit's GTK service-worker provider and `parseIceCandidateSDP`
+assumed GStreamer: the first falls back to the plain `WebRTCProvider`, the
+second is in `LDCPeerConnectionBackend.cpp`.
+
+RISC OS changes in the libraries: Mbed TLS gets its random numbers from
+CryptRandom (`/dev/urandom`) and a millisecond clock
+(`build/rtc/mbedtls-riscos.c`); libjuice too, and lists the machine's
+addresses with SIOCGIFCONF or, failing that, from the default route;
+usrsctp uses BSD 4.4 `sockaddr`s (`sa_len`); libdatachannel starts 4
+threads (UnixLib's processor count isn't one). `tests/rtc/dctest.cpp`
+(`build/build-rtc-test.sh`) is two peers in one program, without WebKit.
+
+**Web Audio** (on in every `MEDIA=1` build; `Source/WebCore/platform/audio/riscos/`):
+- out through SharedSoundBuffer and StreamManager (John Duffell's, not
+  included; `!Run` loads them, with SharedSound, if they're in
+  System:Modules), 48 kHz, about 100 ms queued, from a thread of its own;
+- `decodeAudioData()` and the HRTF panner's responses (`Composite.wav`) by
+  FFmpeg from the riscos-ffmpeg devkit; FFTs by FFmpeg's `av_tx` (checked on
+  RISC OS by `tests/rtc/fftcheck.c`);
+- media-session D-Bus notifications are off on RISC OS
+  (`MediaSessionManagerGLib.h`): looking for the session bus spawned
+  `dbus-launch` and waited, and a page's first `AudioContext` never returned;
+- `HRTFElevation.cpp` uses the concatenated responses (as Cocoa and
+  GStreamer builds do), or the panner is silent.
+
+`tests/rtc/webaudio.html` (QEMU kit): oscillator, analyser FFT, HRTF
+panner, decodeAudioData with resampling, and a live context (from a click)
+pass. Known: the convolver keeps the echo's total (0.5) but puts 0.375 at
+the echo and the rest elsewhere, in both its direct and FFT stages: not yet
+explained. Also known: Ctrl-A and triple-click don't select the address
+bar's text (riscos-gtk's entry, to look at).
 
 **A status bar.** MiniBrowser shows the address of the link under the
 pointer (and what's loading) in a bar under the page, not over the page's
@@ -246,5 +311,10 @@ Each task's output goes to `<Wimp$ScrapDir>.MiniBrowser.Log`,
   `build/package-jsctest.sh`; `JIT=1 build/build-jsc.sh` for the JIT).
 - `tests/riscos/octane/`: Octane for jsc (`fetch.sh DIR` gets it from
   npm, checked; `run1` runs one benchmark).
+- `tests/rtc/`: WebRTC. `dctest.cpp`, the libraries alone (two peers in
+  one RISC OS program); `loopback.html`, two peers on one page;
+  `peer.html`, a data channel to another browser through
+  `signal-server.py` (`peer.html?role=offer` on RISC OS,
+  `?role=answer` in, say, Chromium on the build machine).
 - `package/minibrowser/Test/index.html`: the browser's own start page
   (layout, text, JavaScript checks, canvas, a form).

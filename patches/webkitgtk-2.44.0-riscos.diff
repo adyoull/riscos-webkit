@@ -589,10 +589,1732 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/WebGPU/GPUDevice.h webkit
      bool m_waitingForDeviceLostPromise { false };
  };
  
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/PeerConnectionBackend.cpp webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/PeerConnectionBackend.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/PeerConnectionBackend.cpp	2024-03-16 06:45:49.772672400 +0000
++++ webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/PeerConnectionBackend.cpp	2026-11-08 06:36:17.056073200 +0000
+@@ -65,7 +65,7 @@
+ 
+ namespace WebCore {
+ 
+-#if USE(LIBWEBRTC) || USE(GSTREAMER_WEBRTC)
++#if USE(LIBWEBRTC) || USE(GSTREAMER_WEBRTC) || USE(LIBDATACHANNEL) // riscos: libdatachannel's backend
+ 
+ std::optional<RTCRtpCapabilities> PeerConnectionBackend::receiverCapabilities(ScriptExecutionContext& context, const String& kind)
+ {
+@@ -103,7 +103,7 @@
+     ASSERT_NOT_REACHED();
+     return { };
+ }
+-#endif // USE(LIBWEBRTC) || USE(GSTREAMER_WEBRTC)
++#endif // USE(LIBWEBRTC) || USE(GSTREAMER_WEBRTC) || USE(LIBDATACHANNEL)
+ 
+ PeerConnectionBackend::PeerConnectionBackend(RTCPeerConnection& peerConnection)
+     : m_peerConnection(peerConnection)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCConnection.cpp webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCConnection.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCConnection.cpp	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCConnection.cpp	2026-11-08 06:36:48.983428143 +0000
+@@ -0,0 +1,336 @@
++/*
++ * riscos: libdatachannel, seen from WebKit (LDCConnection.h). Compiled
++ * with -fexceptions: every libdatachannel call that can throw is caught
++ * here. No WebKit headers.
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit's WebRTC code.
++ */
++#include "LDCConnection.h"
++
++#include <rtc/rtc.hpp>
++
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <mutex>
++#include <sstream>
++
++namespace LDC {
++
++namespace {
++
++template<typename F>
++bool attempt(std::string& error, F&& f)
++{
++    try {
++        f();
++        return true;
++    } catch (const std::exception& e) {
++        error = e.what();
++    } catch (...) {
++        error = "libdatachannel failed";
++    }
++    return false;
++}
++
++// libdatachannel's log, on stderr (the task's output, kept in its log file)
++void initLogger()
++{
++    static std::once_flag once;
++    std::call_once(once, [] {
++        const char* level = getenv("WebKitRTC$Log");
++        rtc::LogLevel l = rtc::LogLevel::Warning;
++        if (level && *level == 'v')
++            l = rtc::LogLevel::Verbose;
++        else if (level && *level == 'd')
++            l = rtc::LogLevel::Debug;
++        else if (level && *level == 'i')
++            l = rtc::LogLevel::Info;
++        rtc::InitLogger(l, [](rtc::LogLevel, std::string message) {
++            fprintf(stderr, "webrtc: %s\n", message.c_str());
++        });
++    });
++}
++
++class ChannelImpl final : public Channel {
++public:
++    explicit ChannelImpl(std::shared_ptr<rtc::DataChannel>&& channel)
++        : m_channel(std::move(channel))
++    {
++        // bufferedAmountLow when the send buffer has emptied
++        m_channel->setBufferedAmountLowThreshold(0);
++    }
++
++    ~ChannelImpl() { resetCallbacks(); }
++
++    std::string label() const final
++    {
++        std::string error, label;
++        attempt(error, [&] { label = m_channel->label(); });
++        return label;
++    }
++
++    ChannelInit init() const final
++    {
++        ChannelInit init;
++        std::string error;
++        attempt(error, [&] {
++            auto r = m_channel->reliability();
++            init.ordered = !r.unordered;
++            if (r.maxPacketLifeTime)
++                init.maxPacketLifeTime = static_cast<uint16_t>(std::min<long long>(r.maxPacketLifeTime->count(), 65535));
++            if (r.maxRetransmits)
++                init.maxRetransmits = static_cast<uint16_t>(std::min<unsigned>(*r.maxRetransmits, 65535));
++            init.protocol = m_channel->protocol();
++            init.id = m_channel->id();
++        });
++        return init;
++    }
++
++    std::optional<uint16_t> id() const final
++    {
++        std::optional<uint16_t> id;
++        std::string error;
++        attempt(error, [&] { id = m_channel->id(); });
++        return id;
++    }
++
++    bool isOpen() const final { return m_channel->isOpen(); }
++    bool isClosed() const final { return m_channel->isClosed(); }
++    size_t bufferedAmount() const final { return m_channel->bufferedAmount(); }
++
++    bool sendText(const char* data, size_t length) final
++    {
++        std::string error;
++        return attempt(error, [&] { m_channel->send(std::string(data, length)); });
++    }
++
++    bool sendBinary(const uint8_t* data, size_t length) final
++    {
++        std::string error;
++        return attempt(error, [&] { m_channel->send(reinterpret_cast<const std::byte*>(data), length); });
++    }
++
++    void close() final
++    {
++        std::string error;
++        attempt(error, [&] { m_channel->close(); });
++    }
++
++    void setCallbacks(Callbacks&& callbacks) final
++    {
++        auto c = std::make_shared<Callbacks>(std::move(callbacks));
++        std::string error;
++        attempt(error, [&] {
++            m_channel->onOpen([c] { if (c->open) c->open(); });
++            m_channel->onClosed([c] { if (c->closed) c->closed(); });
++            m_channel->onError([c](std::string e) { if (c->error) c->error(std::move(e)); });
++            m_channel->onBufferedAmountLow([c] { if (c->bufferedAmountLow) c->bufferedAmountLow(); });
++            // Last: setting it delivers the messages that came before
++            m_channel->onMessage([c](rtc::binary data) {
++                if (c->binary)
++                    c->binary(std::vector<uint8_t>(reinterpret_cast<const uint8_t*>(data.data()), reinterpret_cast<const uint8_t*>(data.data()) + data.size()));
++            }, [c](std::string text) {
++                if (c->text)
++                    c->text(std::move(text));
++            });
++        });
++    }
++
++    void resetCallbacks() final { m_channel->resetCallbacks(); }
++
++private:
++    std::shared_ptr<rtc::DataChannel> m_channel;
++};
++
++const char* typeName(rtc::Description::Type type)
++{
++    switch (type) {
++    case rtc::Description::Type::Offer: return "offer";
++    case rtc::Description::Type::Answer: return "answer";
++    case rtc::Description::Type::Pranswer: return "pranswer";
++    case rtc::Description::Type::Rollback: return "rollback";
++    default: return "";
++    }
++}
++
++class ConnectionImpl final : public Connection {
++public:
++    ConnectionImpl(std::shared_ptr<rtc::PeerConnection>&& pc)
++        : m_pc(std::move(pc))
++    {
++    }
++
++    ~ConnectionImpl()
++    {
++        resetCallbacks();
++        close();
++    }
++
++    void setCallbacks(Callbacks&& callbacks)
++    {
++        auto c = std::make_shared<Callbacks>(std::move(callbacks));
++        m_pc->onLocalCandidate([c](rtc::Candidate candidate) {
++            if (c->candidate)
++                c->candidate(candidate.candidate(), candidate.mid());
++        });
++        m_pc->onStateChange([c](rtc::PeerConnection::State s) { if (c->state) c->state(static_cast<State>(s)); });
++        m_pc->onIceStateChange([c](rtc::PeerConnection::IceState s) { if (c->iceState) c->iceState(static_cast<IceState>(s)); });
++        m_pc->onGatheringStateChange([c](rtc::PeerConnection::GatheringState s) { if (c->gatheringState) c->gatheringState(static_cast<GatheringState>(s)); });
++        m_pc->onSignalingStateChange([c](rtc::PeerConnection::SignalingState s) { if (c->signalingState) c->signalingState(static_cast<SignalingState>(s)); });
++        m_pc->onDataChannel([c](std::shared_ptr<rtc::DataChannel> channel) {
++            if (c->channel)
++                c->channel(std::make_shared<ChannelImpl>(std::move(channel)));
++        });
++    }
++
++    bool createOffer(std::string& sdp, std::string& error) final
++    {
++        return attempt(error, [&] { sdp = std::string(m_pc->createOffer()); });
++    }
++
++    bool createAnswer(std::string& sdp, std::string& error) final
++    {
++        return attempt(error, [&] { sdp = std::string(m_pc->createAnswer()); });
++    }
++
++    bool setLocalDescription(const std::string& type, std::string& error) final
++    {
++        return attempt(error, [&] {
++            rtc::Description::Type t = rtc::Description::Type::Unspec;
++            if (type == "offer")
++                t = rtc::Description::Type::Offer;
++            else if (type == "answer")
++                t = rtc::Description::Type::Answer;
++            else if (type == "pranswer")
++                t = rtc::Description::Type::Pranswer;
++            else if (type == "rollback")
++                t = rtc::Description::Type::Rollback;
++            m_pc->setLocalDescription(t);
++        });
++    }
++
++    bool setRemoteDescription(const Description& description, std::string& error) final
++    {
++        return attempt(error, [&] {
++            if (description.type == "rollback") {
++                // libdatachannel rolls back with an empty description
++                m_pc->setRemoteDescription(rtc::Description("", rtc::Description::Type::Rollback));
++                return;
++            }
++            m_pc->setRemoteDescription(rtc::Description(description.sdp, description.type));
++        });
++    }
++
++    bool addRemoteCandidate(const std::string& candidate, const std::string& mid, std::string& error) final
++    {
++        return attempt(error, [&] { m_pc->addRemoteCandidate(rtc::Candidate(candidate, mid)); });
++    }
++
++    std::shared_ptr<Channel> createChannel(const std::string& label, const ChannelInit& init, std::string& error) final
++    {
++        std::shared_ptr<Channel> result;
++        attempt(error, [&] {
++            rtc::DataChannelInit i;
++            i.reliability.unordered = !init.ordered;
++            if (init.maxPacketLifeTime)
++                i.reliability.maxPacketLifeTime = std::chrono::milliseconds(*init.maxPacketLifeTime);
++            if (init.maxRetransmits)
++                i.reliability.maxRetransmits = *init.maxRetransmits;
++            i.negotiated = init.negotiated;
++            i.id = init.id;
++            i.protocol = init.protocol;
++            result = std::make_shared<ChannelImpl>(m_pc->createDataChannel(label, std::move(i)));
++        });
++        return result;
++    }
++
++    std::optional<Description> localDescription() const final
++    {
++        std::optional<Description> result;
++        std::string error;
++        attempt(error, [&] {
++            if (auto d = m_pc->localDescription())
++                result = Description { typeName(d->type()), std::string(*d) };
++        });
++        return result;
++    }
++
++    std::optional<Description> remoteDescription() const final
++    {
++        std::optional<Description> result;
++        std::string error;
++        attempt(error, [&] {
++            if (auto d = m_pc->remoteDescription())
++                result = Description { typeName(d->type()), std::string(*d) };
++        });
++        return result;
++    }
++
++    SignalingState signalingState() const final { return static_cast<SignalingState>(m_pc->signalingState()); }
++    bool negotiationNeeded() const final { return m_pc->negotiationNeeded(); }
++
++    void close() final
++    {
++        std::string error;
++        attempt(error, [&] { m_pc->close(); });
++    }
++
++    void resetCallbacks() final { m_pc->resetCallbacks(); }
++
++private:
++    std::shared_ptr<rtc::PeerConnection> m_pc;
++};
++
++} // namespace
++
++std::unique_ptr<Connection> Connection::create(const Configuration& configuration, Callbacks&& callbacks, std::string& error)
++{
++    std::unique_ptr<ConnectionImpl> result;
++    attempt(error, [&] {
++        initLogger();
++        rtc::Configuration c;
++        for (auto& server : configuration.iceServers) {
++            rtc::IceServer s(server.url);
++            if (!server.username.empty())
++                s.username = server.username;
++            if (!server.credential.empty())
++                s.password = server.credential;
++            c.iceServers.push_back(std::move(s));
++        }
++        if (configuration.relayOnly)
++            c.iceTransportPolicy = rtc::TransportPolicy::Relay;
++        // WebKit says when to negotiate (negotiationneeded, then the page's
++        // createOffer and setLocalDescription), not libdatachannel
++        c.disableAutoNegotiation = true;
++        result = std::make_unique<ConnectionImpl>(std::make_shared<rtc::PeerConnection>(std::move(c)));
++        result->setCallbacks(std::move(callbacks));
++    });
++    return result;
++}
++
++std::vector<std::string> mids(const std::string& sdp)
++{
++    std::vector<std::string> result;
++    std::istringstream in(sdp);
++    std::string line;
++    bool inMedia = false, haveMid = false;
++    while (std::getline(in, line)) {
++        if (!line.empty() && line.back() == '\r')
++            line.pop_back();
++        if (line.rfind("m=", 0) == 0) {
++            if (inMedia && !haveMid)
++                result.push_back(std::to_string(result.size()));
++            inMedia = true;
++            haveMid = false;
++        } else if (inMedia && !haveMid && line.rfind("a=mid:", 0) == 0) {
++            result.push_back(line.substr(6));
++            haveMid = true;
++        }
++    }
++    if (inMedia && !haveMid)
++        result.push_back(std::to_string(result.size()));
++    return result;
++}
++
++} // namespace LDC
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCConnection.h webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCConnection.h
+--- orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCConnection.h	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCConnection.h	2026-11-08 06:30:47.411415212 +0000
+@@ -0,0 +1,114 @@
++/*
++ * riscos: libdatachannel, seen from WebKit. WebKit is compiled without C++
++ * exceptions and libdatachannel throws them, so its calls are made in
++ * LDCConnection.cpp (compiled with -fexceptions) and come back here as
++ * true/false with an error message. Only standard C++ types cross: no
++ * WebKit headers in LDCConnection.cpp, no libdatachannel ones in WebKit.
++ *
++ * Callbacks come on libdatachannel's threads.
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit's WebRTC code.
++ */
++#pragma once
++
++#include <cstdint>
++#include <functional>
++#include <memory>
++#include <optional>
++#include <string>
++#include <vector>
++
++namespace LDC {
++
++struct IceServer {
++    std::string url; // stun:host:port, turn:host:port?transport=udp|tcp, turns:...
++    std::string username;
++    std::string credential;
++};
++
++struct Configuration {
++    std::vector<IceServer> iceServers;
++    bool relayOnly { false };
++};
++
++struct ChannelInit {
++    bool ordered { true };
++    std::optional<uint16_t> maxPacketLifeTime; // ms
++    std::optional<uint16_t> maxRetransmits;
++    std::string protocol;
++    bool negotiated { false };
++    std::optional<uint16_t> id;
++};
++
++class Channel {
++public:
++    struct Callbacks {
++        std::function<void()> open;
++        std::function<void()> closed;
++        std::function<void(std::string&&)> error;
++        std::function<void(std::string&&)> text;
++        std::function<void(std::vector<uint8_t>&&)> binary;
++        std::function<void()> bufferedAmountLow; // the send buffer has emptied
++    };
++
++    virtual ~Channel() = default;
++    virtual std::string label() const = 0;
++    virtual ChannelInit init() const = 0;
++    virtual std::optional<uint16_t> id() const = 0;
++    virtual bool isOpen() const = 0;
++    virtual bool isClosed() const = 0;
++    virtual size_t bufferedAmount() const = 0;
++    virtual bool sendText(const char*, size_t) = 0;
++    virtual bool sendBinary(const uint8_t*, size_t) = 0;
++    virtual void close() = 0;
++    // Messages that came before the callbacks were set are kept for them
++    virtual void setCallbacks(Callbacks&&) = 0;
++    virtual void resetCallbacks() = 0;
++};
++
++// libdatachannel's states, as numbers in its order
++enum class State { New, Connecting, Connected, Disconnected, Failed, Closed };
++enum class IceState { New, Checking, Connected, Completed, Failed, Disconnected, Closed };
++enum class GatheringState { New, InProgress, Complete };
++enum class SignalingState { Stable, HaveLocalOffer, HaveRemoteOffer, HaveLocalPranswer, HaveRemotePranswer };
++
++struct Description {
++    std::string type; // offer, answer, pranswer, rollback
++    std::string sdp;
++};
++
++class Connection {
++public:
++    struct Callbacks {
++        std::function<void(std::string&& candidate, std::string&& mid)> candidate;
++        std::function<void(State)> state;
++        std::function<void(IceState)> iceState;
++        std::function<void(GatheringState)> gatheringState;
++        std::function<void(SignalingState)> signalingState;
++        std::function<void(std::shared_ptr<Channel>&&)> channel; // opened by the other side
++    };
++
++    static std::unique_ptr<Connection> create(const Configuration&, Callbacks&&, std::string& error);
++    virtual ~Connection() = default;
++
++    virtual bool createOffer(std::string& sdp, std::string& error) = 0;
++    virtual bool createAnswer(std::string& sdp, std::string& error) = 0;
++    // type: offer, answer, pranswer, rollback, or empty (the one the state calls for)
++    virtual bool setLocalDescription(const std::string& type, std::string& error) = 0;
++    virtual bool setRemoteDescription(const Description&, std::string& error) = 0;
++    virtual bool addRemoteCandidate(const std::string& candidate, const std::string& mid, std::string& error) = 0;
++    virtual std::shared_ptr<Channel> createChannel(const std::string& label, const ChannelInit&, std::string& error) = 0;
++
++    virtual std::optional<Description> localDescription() const = 0;
++    virtual std::optional<Description> remoteDescription() const = 0;
++    virtual SignalingState signalingState() const = 0;
++    virtual bool negotiationNeeded() const = 0;
++
++    virtual void close() = 0;
++    virtual void resetCallbacks() = 0;
++};
++
++// The media sections' mids in an SDP, in order (an index is an m-line)
++std::vector<std::string> mids(const std::string& sdp);
++
++} // namespace LDC
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCDataChannelHandler.cpp webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCDataChannelHandler.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCDataChannelHandler.cpp	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCDataChannelHandler.cpp	2026-11-08 06:33:36.383421255 +0000
+@@ -0,0 +1,251 @@
++/*
++ * riscos: an RTCDataChannel's handler on a libdatachannel data channel.
++ * After GStreamerDataChannelHandler.
++ *
++ * Copyright (C) 2019-2022 Igalia S.L. (GStreamerDataChannelHandler)
++ * Copyright (c) 2026 Andrew Youll.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
++ * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
++ * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
++ * PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS
++ * OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
++ * OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
++ * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
++ * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
++ * ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++#include "config.h"
++#include "LDCDataChannelHandler.h"
++
++#if ENABLE(WEB_RTC) && USE(LIBDATACHANNEL)
++
++#include "RTCDataChannelHandlerClient.h"
++#include "RTCError.h"
++#include "ScriptExecutionContext.h"
++#include <wtf/MainThread.h>
++#include <wtf/text/CString.h>
++
++namespace WebCore {
++
++class LDCDataChannelHandler::Relay final : public ThreadSafeRefCounted<Relay> {
++public:
++    static Ref<Relay> create() { return adoptRef(*new Relay); }
++
++    struct StateChange {
++        RTCDataChannelState state;
++    };
++    struct Error {
++        String message;
++    };
++    struct BufferedAmountLow { };
++    using Message = std::variant<StateChange, Error, String, Vector<uint8_t>, BufferedAmountLow>;
++
++    void setClient(RTCDataChannelHandlerClient& client, ScriptExecutionContextIdentifier contextIdentifier)
++    {
++        Locker locker { m_lock };
++        m_client = client;
++        m_contextIdentifier = contextIdentifier;
++        auto pending = WTFMove(m_pending);
++        for (auto& message : pending)
++            post(WTFMove(message));
++    }
++
++    void detach()
++    {
++        Locker locker { m_lock };
++        m_client = std::nullopt;
++        m_detached = true;
++        m_pending.clear();
++    }
++
++    void setClosing()
++    {
++        Locker locker { m_lock };
++        m_closing = true;
++    }
++
++    // From libdatachannel's threads
++    void add(Message&& message)
++    {
++        Locker locker { m_lock };
++        if (m_detached)
++            return;
++        if (auto* change = std::get_if<StateChange>(&message)) {
++            if (change->state == m_lastState)
++                return;
++            // close() asked for: an open that was on its way no longer counts
++            if (change->state == RTCDataChannelState::Open && m_closing)
++                return;
++            m_lastState = change->state;
++        }
++        if (!m_client) {
++            m_pending.append(WTFMove(message));
++            return;
++        }
++        post(WTFMove(message));
++    }
++
++    // From the main thread: what libdatachannel sent at once from a send()
++    void sent(size_t length)
++    {
++        Locker locker { m_lock };
++        if (!m_client || !length)
++            return;
++        postTask([client = *m_client, length] {
++            if (!client)
++                return;
++            client->bufferedAmountIsDecreasing(std::min(length, client->bufferedAmount()));
++        });
++    }
++
++private:
++    void post(Message&& message) WTF_REQUIRES_LOCK(m_lock)
++    {
++        postTask([client = *m_client, message = WTFMove(message)]() mutable {
++            if (!client)
++                return;
++            switchOn(message, [&](StateChange& change) {
++                client->didChangeReadyState(change.state);
++            }, [&](Error& error) {
++                client->didDetectError(RTCError::create(RTCErrorDetailType::DataChannelFailure, WTFMove(error.message)));
++            }, [&](String& text) {
++                client->didReceiveStringData(text);
++            }, [&](Vector<uint8_t>& data) {
++                client->didReceiveRawData(data.data(), data.size());
++            }, [&](BufferedAmountLow) {
++                // libdatachannel's buffer has emptied: all that was counted
++                // as buffered has gone
++                if (auto amount = client->bufferedAmount())
++                    client->bufferedAmountIsDecreasing(amount);
++            });
++        });
++    }
++
++    void postTask(Function<void()>&& function) WTF_REQUIRES_LOCK(m_lock)
++    {
++        if (!m_contextIdentifier) {
++            callOnMainThread(WTFMove(function));
++            return;
++        }
++        ScriptExecutionContext::postTaskTo(m_contextIdentifier, WTFMove(function));
++    }
++
++    Lock m_lock;
++    std::optional<WeakPtr<RTCDataChannelHandlerClient>> m_client WTF_GUARDED_BY_LOCK(m_lock);
++    ScriptExecutionContextIdentifier m_contextIdentifier;
++    Vector<Message> m_pending WTF_GUARDED_BY_LOCK(m_lock);
++    std::optional<RTCDataChannelState> m_lastState WTF_GUARDED_BY_LOCK(m_lock);
++    bool m_closing WTF_GUARDED_BY_LOCK(m_lock) { false };
++    bool m_detached WTF_GUARDED_BY_LOCK(m_lock) { false };
++};
++
++LDC::ChannelInit LDCDataChannelHandler::toChannelInit(const RTCDataChannelInit& options)
++{
++    LDC::ChannelInit init;
++    init.ordered = options.ordered.value_or(true);
++    init.maxPacketLifeTime = options.maxPacketLifeTime;
++    init.maxRetransmits = options.maxRetransmits;
++    init.protocol = std::string(options.protocol.utf8().data());
++    init.negotiated = options.negotiated.value_or(false);
++    init.id = options.id;
++    return init;
++}
++
++LDCDataChannelHandler::LDCDataChannelHandler(std::shared_ptr<LDC::Channel>&& channel)
++    : m_channel(WTFMove(channel))
++    , m_relay(Relay::create())
++{
++    LDC::Channel::Callbacks callbacks;
++    callbacks.open = [relay = m_relay] { relay->add(Relay::StateChange { RTCDataChannelState::Open }); };
++    callbacks.closed = [relay = m_relay] { relay->add(Relay::StateChange { RTCDataChannelState::Closed }); };
++    callbacks.error = [relay = m_relay](std::string&& message) {
++        relay->add(Relay::Error { String::fromUTF8(message.c_str()) });
++    };
++    callbacks.text = [relay = m_relay](std::string&& text) {
++        relay->add(String::fromUTF8(text.data(), text.size()));
++    };
++    callbacks.binary = [relay = m_relay](std::vector<uint8_t>&& data) {
++        relay->add(Vector<uint8_t>(data.data(), data.size()));
++    };
++    callbacks.bufferedAmountLow = [relay = m_relay] { relay->add(Relay::BufferedAmountLow { }); };
++    // A channel the other side opened is open already
++    if (m_channel->isOpen())
++        m_relay->add(Relay::StateChange { RTCDataChannelState::Open });
++    m_channel->setCallbacks(WTFMove(callbacks));
++}
++
++LDCDataChannelHandler::~LDCDataChannelHandler()
++{
++    m_relay->detach();
++    m_channel->resetCallbacks();
++}
++
++RTCDataChannelInit LDCDataChannelHandler::dataChannelInit() const
++{
++    auto init = m_channel->init();
++    RTCDataChannelInit result;
++    result.ordered = init.ordered;
++    result.maxPacketLifeTime = init.maxPacketLifeTime;
++    result.maxRetransmits = init.maxRetransmits;
++    result.protocol = String::fromUTF8(init.protocol.c_str());
++    result.negotiated = init.negotiated;
++    result.id = init.id;
++    return result;
++}
++
++String LDCDataChannelHandler::label() const
++{
++    return String::fromUTF8(m_channel->label().c_str());
++}
++
++void LDCDataChannelHandler::setClient(RTCDataChannelHandlerClient& client, ScriptExecutionContextIdentifier contextIdentifier)
++{
++    m_relay->setClient(client, contextIdentifier);
++}
++
++bool LDCDataChannelHandler::sendStringData(const CString& text)
++{
++    auto before = m_channel->bufferedAmount();
++    if (!m_channel->sendText(text.data(), text.length()))
++        return false;
++    auto queued = m_channel->bufferedAmount() - std::min(before, m_channel->bufferedAmount());
++    m_relay->sent(text.length() - std::min(queued, text.length()));
++    return true;
++}
++
++bool LDCDataChannelHandler::sendRawData(const uint8_t* data, size_t length)
++{
++    auto before = m_channel->bufferedAmount();
++    if (!m_channel->sendBinary(data, length))
++        return false;
++    auto queued = m_channel->bufferedAmount() - std::min(before, m_channel->bufferedAmount());
++    m_relay->sent(length - std::min(queued, length));
++    return true;
++}
++
++void LDCDataChannelHandler::close()
++{
++    m_relay->setClosing();
++    m_channel->close();
++}
++
++std::optional<unsigned short> LDCDataChannelHandler::id() const
++{
++    return m_channel->id();
++}
++
++} // namespace WebCore
++
++#endif // ENABLE(WEB_RTC) && USE(LIBDATACHANNEL)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCDataChannelHandler.h webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCDataChannelHandler.h
+--- orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCDataChannelHandler.h	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCDataChannelHandler.h	2026-11-08 06:32:59.155419923 +0000
+@@ -0,0 +1,77 @@
++/*
++ * riscos: an RTCDataChannel's handler on a libdatachannel data channel.
++ * libdatachannel calls back on its own threads; what it says is kept until
++ * the RTCDataChannel is there, then posted to its context.
++ * After GStreamerDataChannelHandler.
++ *
++ * Copyright (C) 2019-2022 Igalia S.L. (GStreamerDataChannelHandler)
++ * Copyright (c) 2026 Andrew Youll.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
++ * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
++ * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
++ * PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS
++ * OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
++ * OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
++ * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
++ * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
++ * ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++#pragma once
++
++#if ENABLE(WEB_RTC) && USE(LIBDATACHANNEL)
++
++#include "LDCConnection.h"
++#include "RTCDataChannelHandler.h"
++#include "RTCDataChannelState.h"
++#include "ScriptExecutionContextIdentifier.h"
++#include <wtf/Lock.h>
++#include <wtf/ThreadSafeRefCounted.h>
++#include <wtf/Vector.h>
++#include <wtf/WeakPtr.h>
++#include <wtf/text/WTFString.h>
++
++namespace WebCore {
++
++class RTCDataChannelHandlerClient;
++
++class LDCDataChannelHandler final : public RTCDataChannelHandler {
++    WTF_MAKE_FAST_ALLOCATED;
++public:
++    explicit LDCDataChannelHandler(std::shared_ptr<LDC::Channel>&&);
++    ~LDCDataChannelHandler();
++
++    RTCDataChannelInit dataChannelInit() const;
++    String label() const;
++
++    static LDC::ChannelInit toChannelInit(const RTCDataChannelInit&);
++
++private:
++    // RTCDataChannelHandler
++    void setClient(RTCDataChannelHandlerClient&, ScriptExecutionContextIdentifier) final;
++    bool sendStringData(const CString&) final;
++    bool sendRawData(const uint8_t*, size_t) final;
++    void close() final;
++    std::optional<unsigned short> id() const final;
++
++    // What libdatachannel says, kept by an object of its own: its callbacks
++    // can come after this handler has gone
++    class Relay;
++    std::shared_ptr<LDC::Channel> m_channel;
++    RefPtr<Relay> m_relay;
++};
++
++} // namespace WebCore
++
++#endif // ENABLE(WEB_RTC) && USE(LIBDATACHANNEL)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCPeerConnectionBackend.cpp webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCPeerConnectionBackend.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCPeerConnectionBackend.cpp	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCPeerConnectionBackend.cpp	2026-11-08 10:50:50.388193923 +0000
+@@ -0,0 +1,567 @@
++/*
++ * riscos: RTCPeerConnection on libdatachannel (LDCPeerConnectionBackend.h).
++ *
++ * The offer/answer steps call libdatachannel at once (it builds SDP
++ * without waiting on the network) and report back in a task of their own.
++ * Candidates, states and the other side's data channels come on
++ * libdatachannel's threads and are posted to the main thread through
++ * LDCEndpoint, which outlives the backend for as long as a callback holds
++ * it.
++ *
++ * Host candidates are given as they are (as GStreamer's backend does), not
++ * hidden behind mDNS names.
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit's WebRTC code.
++ */
++#include "config.h"
++#include "LDCPeerConnectionBackend.h"
++
++#if ENABLE(WEB_RTC) && USE(LIBDATACHANNEL)
++
++#include "Document.h"
++#include "JSDOMPromiseDeferred.h"
++#include "JSRTCStatsReport.h"
++#include "LDCDataChannelHandler.h"
++#include "LDCTransportBackends.h"
++#include "Logging.h"
++#include "MediaEndpointConfiguration.h"
++#include "RTCIceCandidate.h"
++#include "RTCIceCandidateFields.h"
++#include "RTCPeerConnection.h"
++#include "RTCSessionDescription.h"
++#include "RTCStatsReport.h"
++#include <wtf/MainThread.h>
++#include <stdio.h>
++#include <wtf/text/StringBuilder.h>
++#include <wtf/text/StringToIntegerConversion.h>
++
++namespace WebCore {
++
++class LDCEndpoint : public ThreadSafeRefCounted<LDCEndpoint> {
++public:
++    static Ref<LDCEndpoint> create(LDCPeerConnectionBackend& backend) { return adoptRef(*new LDCEndpoint(backend)); }
++
++    // Main thread only
++    LDCPeerConnectionBackend* backend() const { return m_backend; }
++    void detach() { m_backend = nullptr; }
++
++    LDC::Connection::Callbacks callbacks()
++    {
++        LDC::Connection::Callbacks c;
++        c.candidate = [self = Ref { *this }](std::string&& candidate, std::string&& mid) {
++            callOnMainThread([self, candidate = String::fromUTF8(candidate.c_str()).isolatedCopy(), mid = String::fromUTF8(mid.c_str()).isolatedCopy()]() mutable {
++                if (auto* backend = self->backend())
++                    backend->onLocalCandidate(WTFMove(candidate), WTFMove(mid));
++            });
++        };
++        c.gatheringState = [self = Ref { *this }](LDC::GatheringState state) {
++            callOnMainThread([self, state] {
++                if (auto* backend = self->backend())
++                    backend->onGatheringState(state);
++            });
++        };
++        c.iceState = [self = Ref { *this }](LDC::IceState state) {
++            callOnMainThread([self, state] {
++                if (auto* backend = self->backend())
++                    backend->onIceState(state);
++            });
++        };
++        c.state = [self = Ref { *this }](LDC::State state) {
++            callOnMainThread([self, state] {
++                if (auto* backend = self->backend())
++                    backend->onState(state);
++            });
++        };
++        c.channel = [self = Ref { *this }](std::shared_ptr<LDC::Channel>&& channel) {
++            // The handler is made here, so that libdatachannel's open and
++            // first messages are kept for the RTCDataChannel to come
++            auto handler = makeUnique<LDCDataChannelHandler>(std::shared_ptr<LDC::Channel>(channel));
++            callOnMainThread([self, handler = WTFMove(handler)]() mutable {
++                if (auto* backend = self->backend())
++                    backend->onDataChannel(WTFMove(handler));
++            });
++        };
++        return c;
++    }
++
++private:
++    explicit LDCEndpoint(LDCPeerConnectionBackend& backend)
++        : m_backend(&backend)
++    {
++    }
++
++    LDCPeerConnectionBackend* m_backend;
++};
++
++static std::unique_ptr<PeerConnectionBackend> createLDCPeerConnectionBackend(RTCPeerConnection& peerConnection)
++{
++    return makeUnique<LDCPeerConnectionBackend>(peerConnection);
++}
++
++CreatePeerConnectionBackend PeerConnectionBackend::create = createLDCPeerConnectionBackend;
++
++LDCPeerConnectionBackend::LDCPeerConnectionBackend(RTCPeerConnection& peerConnection)
++    : PeerConnectionBackend(peerConnection)
++    , m_endpoint(LDCEndpoint::create(*this))
++    , m_transports(LDCTransports::create())
++{
++    disableICECandidateFiltering();
++}
++
++LDCPeerConnectionBackend::~LDCPeerConnectionBackend()
++{
++    m_endpoint->detach();
++    if (m_connection) {
++        m_connection->resetCallbacks();
++        m_connection->close();
++    }
++}
++
++static String toString(const std::string& s)
++{
++    return String::fromUTF8(s.data(), s.size());
++}
++
++static std::string toStd(const String& s)
++{
++    auto utf8 = s.utf8();
++    return std::string(utf8.data(), utf8.length());
++}
++
++bool LDCPeerConnectionBackend::setConfiguration(MediaEndpointConfiguration&& configuration)
++{
++    // libdatachannel takes its ICE servers once, when the connection is
++    // made: a later setConfiguration() keeps the first
++    if (m_connection)
++        return true;
++
++    LDC::Configuration c;
++    for (auto& server : configuration.iceServers) {
++        for (auto& url : server.urls) {
++            auto protocol = url.protocol();
++            // libdatachannel's ICE (libjuice) does STUN and TURN over UDP
++            // and TCP; turns: (TURN over TLS) isn't there
++            if (protocol != "stun"_s && protocol != "turn"_s)
++                continue;
++            c.iceServers.push_back({ toStd(url.string()), toStd(server.username), toStd(server.credential) });
++        }
++    }
++    c.relayOnly = configuration.iceTransportPolicy == RTCIceTransportPolicy::Relay;
++
++    std::string error;
++    m_connection = LDC::Connection::create(c, m_endpoint->callbacks(), error);
++    if (!m_connection) {
++        fprintf(stderr, "riscos: libdatachannel: %s\n", error.c_str()); // the task's log
++        return false;
++    }
++    return true;
++}
++
++static std::optional<RTCSdpType> toSdpType(const std::string& type)
++{
++    if (type == "offer")
++        return RTCSdpType::Offer;
++    if (type == "answer")
++        return RTCSdpType::Answer;
++    if (type == "pranswer")
++        return RTCSdpType::Pranswer;
++    if (type == "rollback")
++        return RTCSdpType::Rollback;
++    return std::nullopt;
++}
++
++static RTCSignalingState toSignalingState(LDC::SignalingState state)
++{
++    switch (state) {
++    case LDC::SignalingState::Stable: return RTCSignalingState::Stable;
++    case LDC::SignalingState::HaveLocalOffer: return RTCSignalingState::HaveLocalOffer;
++    case LDC::SignalingState::HaveRemoteOffer: return RTCSignalingState::HaveRemoteOffer;
++    case LDC::SignalingState::HaveLocalPranswer: return RTCSignalingState::HaveLocalPranswer;
++    case LDC::SignalingState::HaveRemotePranswer: return RTCSignalingState::HaveRemotePranswer;
++    }
++    return RTCSignalingState::Stable;
++}
++
++// libdatachannel keeps one local and one remote description; which of
++// them is pending follows from the signalling state
++std::optional<PeerConnectionBackend::DescriptionStates> LDCPeerConnectionBackend::descriptionStates() const
++{
++    if (!m_connection)
++        return std::nullopt;
++    DescriptionStates states;
++    auto signaling = m_connection->signalingState();
++    states.signalingState = m_closed ? RTCSignalingState::Closed : toSignalingState(signaling);
++    bool localPending = signaling == LDC::SignalingState::HaveLocalOffer || signaling == LDC::SignalingState::HaveLocalPranswer;
++    bool remotePending = signaling == LDC::SignalingState::HaveRemoteOffer || signaling == LDC::SignalingState::HaveRemotePranswer;
++    if (auto local = m_connection->localDescription()) {
++        if (localPending) {
++            states.pendingLocalDescriptionSdpType = toSdpType(local->type);
++            states.pendingLocalDescriptionSdp = toString(local->sdp);
++        } else {
++            states.currentLocalDescriptionSdpType = toSdpType(local->type);
++            states.currentLocalDescriptionSdp = toString(local->sdp);
++        }
++    }
++    if (auto remote = m_connection->remoteDescription()) {
++        if (remotePending) {
++            states.pendingRemoteDescriptionSdpType = toSdpType(remote->type);
++            states.pendingRemoteDescriptionSdp = toString(remote->sdp);
++        } else {
++            states.currentRemoteDescriptionSdpType = toSdpType(remote->type);
++            states.currentRemoteDescriptionSdp = toString(remote->sdp);
++        }
++    }
++    return states;
++}
++
++// An SCTP transport once a description has a data section
++std::unique_ptr<RTCSctpTransportBackend> LDCPeerConnectionBackend::sctpTransportBackend()
++{
++    auto hasApplication = [](const std::optional<LDC::Description>& d) {
++        return d && d->sdp.find("m=application") != std::string::npos;
++    };
++    if (!hasApplication(m_connection->localDescription()) && !hasApplication(m_connection->remoteDescription()))
++        return nullptr;
++    return makeUnique<LDCSctpTransportBackend>(m_transports.copyRef());
++}
++
++static Exception toException(const std::string& error, ExceptionCode code = ExceptionCode::OperationError)
++{
++    return Exception { code, toString(error) };
++}
++
++void LDCPeerConnectionBackend::doCreateOffer(RTCOfferOptions&&)
++{
++    std::string sdp, error;
++    if (!m_connection || !m_connection->createOffer(sdp, error)) {
++        callOnMainThread([this, weak = m_endpoint.copyRef(), error] {
++            if (weak->backend())
++                createOfferFailed(toException(error.empty() ? "no connection" : error));
++        });
++        return;
++    }
++    callOnMainThread([this, weak = m_endpoint.copyRef(), sdp = toString(sdp)]() mutable {
++        if (weak->backend())
++            createOfferSucceeded(WTFMove(sdp));
++    });
++}
++
++void LDCPeerConnectionBackend::doCreateAnswer(RTCAnswerOptions&&)
++{
++    std::string sdp, error;
++    if (!m_connection || !m_connection->remoteDescription()) {
++        callOnMainThread([this, weak = m_endpoint.copyRef()] {
++            if (weak->backend())
++                createAnswerFailed(Exception { ExceptionCode::InvalidStateError, "No remote description set"_s });
++        });
++        return;
++    }
++    if (!m_connection->createAnswer(sdp, error)) {
++        callOnMainThread([this, weak = m_endpoint.copyRef(), error] {
++            if (weak->backend())
++                createAnswerFailed(toException(error));
++        });
++        return;
++    }
++    callOnMainThread([this, weak = m_endpoint.copyRef(), sdp = toString(sdp)]() mutable {
++        if (weak->backend())
++            createAnswerSucceeded(WTFMove(sdp));
++    });
++}
++
++static const char* typeName(RTCSdpType type)
++{
++    switch (type) {
++    case RTCSdpType::Offer: return "offer";
++    case RTCSdpType::Answer: return "answer";
++    case RTCSdpType::Pranswer: return "pranswer";
++    case RTCSdpType::Rollback: return "rollback";
++    }
++    return "";
++}
++
++void LDCPeerConnectionBackend::doSetLocalDescription(const RTCSessionDescription* description)
++{
++    // libdatachannel makes the description itself (the one createOffer or
++    // createAnswer gave): only the type is passed on
++    std::string error;
++    std::string type = description ? typeName(description->type()) : "";
++    if (!m_connection || !m_connection->setLocalDescription(type, error)) {
++        callOnMainThread([this, weak = m_endpoint.copyRef(), error] {
++            if (weak->backend())
++                setLocalDescriptionFailed(toException(error.empty() ? "no connection" : error));
++        });
++        return;
++    }
++    m_isLocalDescriptionSet = true;
++    callOnMainThread([this, weak = m_endpoint.copyRef()] {
++        if (!weak->backend())
++            return;
++        setLocalDescriptionSucceeded(descriptionStates(), { }, sctpTransportBackend());
++    });
++}
++
++void LDCPeerConnectionBackend::doSetRemoteDescription(const RTCSessionDescription& description)
++{
++    std::string error;
++    LDC::Description d { typeName(description.type()), toStd(description.sdp()) };
++    if (!m_connection || !m_connection->setRemoteDescription(d, error)) {
++        callOnMainThread([this, weak = m_endpoint.copyRef(), error] {
++            if (weak->backend())
++                setRemoteDescriptionFailed(toException(error.empty() ? "no connection" : error));
++        });
++        return;
++    }
++    callOnMainThread([this, weak = m_endpoint.copyRef()] {
++        if (!weak->backend())
++            return;
++        setRemoteDescriptionSucceeded(descriptionStates(), { }, sctpTransportBackend());
++    });
++}
++
++void LDCPeerConnectionBackend::doAddIceCandidate(RTCIceCandidate& candidate, AddIceCandidateCallback&& callback)
++{
++    // An empty candidate: the other side has no more
++    if (candidate.candidate().isEmpty()) {
++        callback(descriptionStates());
++        return;
++    }
++    if (!m_connection) {
++        callback(Exception { ExceptionCode::InvalidStateError, "No connection"_s });
++        return;
++    }
++    // libdatachannel finds a candidate's section by mid
++    std::string mid = toStd(candidate.sdpMid());
++    if (mid.empty()) {
++        if (auto remote = m_connection->remoteDescription()) {
++            auto mids = LDC::mids(remote->sdp);
++            auto index = candidate.sdpMLineIndex().value_or(0);
++            if (index < mids.size())
++                mid = mids[index];
++        }
++    }
++    std::string error;
++    if (!m_connection->addRemoteCandidate(toStd(candidate.candidate()), mid, error)) {
++        callback(toException(error));
++        return;
++    }
++    callback(descriptionStates());
++}
++
++void LDCPeerConnectionBackend::onLocalCandidate(String&& candidate, String&& mid)
++{
++    if (m_closed)
++        return;
++    unsigned short index = 0;
++    if (auto local = m_connection->localDescription()) {
++        auto mids = LDC::mids(local->sdp);
++        auto stdMid = toStd(mid);
++        for (size_t i = 0; i < mids.size(); i++) {
++            if (mids[i] == stdMid) {
++                index = i;
++                break;
++            }
++        }
++    }
++    newICECandidate(WTFMove(candidate), WTFMove(mid), index, { }, descriptionStates());
++}
++
++void LDCPeerConnectionBackend::onGatheringState(LDC::GatheringState state)
++{
++    if (m_closed)
++        return;
++    switch (state) {
++    case LDC::GatheringState::New:
++        break;
++    case LDC::GatheringState::InProgress:
++        m_transports->setGatheringState(RTCIceGatheringState::Gathering);
++        iceGatheringStateChanged(RTCIceGatheringState::Gathering);
++        break;
++    case LDC::GatheringState::Complete:
++        m_transports->setGatheringState(RTCIceGatheringState::Complete);
++        doneGatheringCandidates();
++        break;
++    }
++}
++
++void LDCPeerConnectionBackend::onIceState(LDC::IceState state)
++{
++    if (m_closed)
++        return;
++    RTCIceTransportState s = RTCIceTransportState::New;
++    switch (state) {
++    case LDC::IceState::New: s = RTCIceTransportState::New; break;
++    case LDC::IceState::Checking: s = RTCIceTransportState::Checking; break;
++    case LDC::IceState::Connected: s = RTCIceTransportState::Connected; break;
++    case LDC::IceState::Completed: s = RTCIceTransportState::Completed; break;
++    case LDC::IceState::Failed: s = RTCIceTransportState::Failed; break;
++    case LDC::IceState::Disconnected: s = RTCIceTransportState::Disconnected; break;
++    case LDC::IceState::Closed: s = RTCIceTransportState::Closed; break;
++    }
++    m_transports->setIceState(s);
++}
++
++// libdatachannel's connection state is its DTLS and SCTP's together:
++// connected once both are up
++void LDCPeerConnectionBackend::onState(LDC::State state)
++{
++    if (m_closed)
++        return;
++    switch (state) {
++    case LDC::State::New:
++        break;
++    case LDC::State::Connecting:
++        m_transports->setDtlsState(RTCDtlsTransportState::Connecting);
++        break;
++    case LDC::State::Connected:
++        m_transports->setDtlsState(RTCDtlsTransportState::Connected);
++        m_transports->setSctpState(RTCSctpTransportState::Connected);
++        break;
++    case LDC::State::Disconnected:
++        break;
++    case LDC::State::Failed:
++        m_transports->setDtlsState(RTCDtlsTransportState::Failed);
++        m_transports->setSctpState(RTCSctpTransportState::Closed);
++        break;
++    case LDC::State::Closed:
++        m_transports->setDtlsState(RTCDtlsTransportState::Closed);
++        m_transports->setSctpState(RTCSctpTransportState::Closed);
++        break;
++    }
++}
++
++void LDCPeerConnectionBackend::onDataChannel(std::unique_ptr<LDCDataChannelHandler>&& handler)
++{
++    if (m_closed)
++        return;
++    auto label = handler->label();
++    auto init = handler->dataChannelInit();
++    newDataChannel(makeUniqueRefFromNonNullUniquePtr(WTFMove(handler)), WTFMove(label), WTFMove(init));
++}
++
++std::unique_ptr<RTCDataChannelHandler> LDCPeerConnectionBackend::createDataChannelHandler(const String& label, const RTCDataChannelInit& options)
++{
++    if (!m_connection)
++        return nullptr;
++    std::string error;
++    auto channel = m_connection->createChannel(toStd(label), LDCDataChannelHandler::toChannelInit(options), error);
++    if (!channel) {
++        fprintf(stderr, "riscos: libdatachannel: creating a data channel: %s\n", error.c_str());
++        return nullptr;
++    }
++    // The first data channel needs an SCTP section in the SDP: negotiate
++    if (!m_hasDataChannels) {
++        m_hasDataChannels = true;
++        negotiationNeeded();
++    }
++    return makeUnique<LDCDataChannelHandler>(WTFMove(channel));
++}
++
++void LDCPeerConnectionBackend::negotiationNeeded()
++{
++    auto id = ++m_negotiationNeededEventId;
++    callOnMainThread([this, weak = m_endpoint.copyRef(), id] {
++        if (weak->backend() && !m_closed)
++            markAsNeedingNegotiation(id);
++    });
++}
++
++bool LDCPeerConnectionBackend::isNegotiationNeeded(uint32_t eventId) const
++{
++    return eventId == m_negotiationNeededEventId && m_connection && m_connection->negotiationNeeded();
++}
++
++void LDCPeerConnectionBackend::getStats(Ref<DeferredPromise>&& promise)
++{
++    // No statistics from libdatachannel yet: an empty report
++    promise->resolve<IDLInterface<RTCStatsReport>>(RTCStatsReport::create([](auto&) { }));
++}
++
++void LDCPeerConnectionBackend::getStats(RTCRtpSender&, Ref<DeferredPromise>&& promise)
++{
++    getStats(WTFMove(promise));
++}
++
++void LDCPeerConnectionBackend::getStats(RTCRtpReceiver&, Ref<DeferredPromise>&& promise)
++{
++    getStats(WTFMove(promise));
++}
++
++void LDCPeerConnectionBackend::close()
++{
++    if (m_closed)
++        return;
++    m_closed = true;
++    if (m_connection) {
++        m_connection->resetCallbacks();
++        m_connection->close();
++    }
++}
++
++void LDCPeerConnectionBackend::doStop()
++{
++    close();
++    m_endpoint->detach();
++}
++
++// RTCIceCandidate's fields (foundation, address, port, type...) from a
++// candidate line, as GStreamer's backend parses them (RFC 8839 section 5.1):
++// "candidate:<foundation> <component> <transport> <priority> <address>
++// <port> typ <type> [raddr <a>] [rport <p>] [tcptype <t>] [ufrag <u>]..."
++std::optional<RTCIceCandidateFields> parseIceCandidateSDP(const String& sdp)
++{
++    if (!sdp.startsWith("candidate:"_s))
++        return std::nullopt;
++    auto tokens = sdp.substring(10).split(' ');
++    if (tokens.size() < 8)
++        return std::nullopt;
++    RTCIceCandidateFields fields;
++    fields.foundation = tokens[0];
++    auto component = parseInteger<unsigned>(tokens[1]);
++    auto priority = parseInteger<unsigned>(tokens[3]);
++    auto port = parseInteger<uint16_t>(tokens[5]);
++    if (!component || !priority || !port)
++        return std::nullopt;
++    fields.component = *component == 2 ? RTCIceComponent::Rtcp : RTCIceComponent::Rtp;
++    fields.priority = *priority;
++    auto transport = tokens[2].convertToASCIILowercase();
++    if (transport == "udp"_s)
++        fields.protocol = RTCIceProtocol::Udp;
++    else if (transport == "tcp"_s)
++        fields.protocol = RTCIceProtocol::Tcp;
++    fields.address = tokens[4];
++    fields.port = *port;
++    for (size_t i = 6; i + 1 < tokens.size(); i += 2) {
++        auto& key = tokens[i];
++        auto& value = tokens[i + 1];
++        if (key == "typ"_s) {
++            if (value == "host"_s)
++                fields.type = RTCIceCandidateType::Host;
++            else if (value == "srflx"_s)
++                fields.type = RTCIceCandidateType::Srflx;
++            else if (value == "prflx"_s)
++                fields.type = RTCIceCandidateType::Prflx;
++            else if (value == "relay"_s)
++                fields.type = RTCIceCandidateType::Relay;
++        } else if (key == "raddr"_s)
++            fields.relatedAddress = value;
++        else if (key == "rport"_s)
++            fields.relatedPort = parseInteger<uint16_t>(value);
++        else if (key == "tcptype"_s) {
++            if (value == "active"_s)
++                fields.tcpType = RTCIceTcpCandidateType::Active;
++            else if (value == "passive"_s)
++                fields.tcpType = RTCIceTcpCandidateType::Passive;
++            else if (value == "so"_s)
++                fields.tcpType = RTCIceTcpCandidateType::So;
++        } else if (key == "ufrag"_s)
++            fields.usernameFragment = value;
++    }
++    if (!fields.type)
++        return std::nullopt;
++    return fields;
++}
++
++} // namespace WebCore
++
++#endif // ENABLE(WEB_RTC) && USE(LIBDATACHANNEL)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCPeerConnectionBackend.h webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCPeerConnectionBackend.h
+--- orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCPeerConnectionBackend.h	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCPeerConnectionBackend.h	2026-11-08 06:59:25.724473704 +0000
+@@ -0,0 +1,75 @@
++/*
++ * riscos: RTCPeerConnection on libdatachannel (ICE by libjuice, DTLS by
++ * Mbed TLS, data channels by usrsctp). Data channels so far: no audio or
++ * video tracks.
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit's WebRTC code.
++ */
++#pragma once
++
++#if ENABLE(WEB_RTC) && USE(LIBDATACHANNEL)
++
++#include "LDCConnection.h"
++#include "PeerConnectionBackend.h"
++#include <wtf/ThreadSafeRefCounted.h>
++
++namespace WebCore {
++
++class LDCDataChannelHandler;
++class LDCEndpoint;
++class LDCTransports;
++
++class LDCPeerConnectionBackend final : public PeerConnectionBackend {
++    WTF_MAKE_FAST_ALLOCATED;
++public:
++    explicit LDCPeerConnectionBackend(RTCPeerConnection&);
++    ~LDCPeerConnectionBackend();
++
++private:
++    friend class LDCEndpoint;
++
++    void doCreateOffer(RTCOfferOptions&&) final;
++    void doCreateAnswer(RTCAnswerOptions&&) final;
++    void doSetLocalDescription(const RTCSessionDescription*) final;
++    void doSetRemoteDescription(const RTCSessionDescription&) final;
++    void doAddIceCandidate(RTCIceCandidate&, AddIceCandidateCallback&&) final;
++    void doStop() final;
++    void close() final;
++
++    std::unique_ptr<RTCDataChannelHandler> createDataChannelHandler(const String&, const RTCDataChannelInit&) final;
++    void restartIce() final { }
++    bool setConfiguration(MediaEndpointConfiguration&&) final;
++
++    void gatherDecoderImplementationName(Function<void(String&&)>&& callback) final { callback({ }); }
++    void getStats(Ref<DeferredPromise>&&) final;
++    void getStats(RTCRtpSender&, Ref<DeferredPromise>&&) final;
++    void getStats(RTCRtpReceiver&, Ref<DeferredPromise>&&) final;
++
++    bool isNegotiationNeeded(uint32_t) const final;
++    void emulatePlatformEvent(const String&) final { }
++    std::optional<bool> canTrickleIceCandidates() const final { return true; }
++    bool isLocalDescriptionSet() const final { return m_isLocalDescriptionSet; }
++
++    // On the main thread, from libdatachannel's callbacks (LDCEndpoint)
++    void onLocalCandidate(String&& candidate, String&& mid);
++    void onGatheringState(LDC::GatheringState);
++    void onIceState(LDC::IceState);
++    void onState(LDC::State);
++    void onDataChannel(std::unique_ptr<LDCDataChannelHandler>&&);
++
++    std::optional<DescriptionStates> descriptionStates() const;
++    std::unique_ptr<RTCSctpTransportBackend> sctpTransportBackend();
++    void negotiationNeeded();
++
++    Ref<LDCEndpoint> m_endpoint;
++    Ref<LDCTransports> m_transports;
++    std::unique_ptr<LDC::Connection> m_connection;
++    bool m_isLocalDescriptionSet { false };
++    bool m_hasDataChannels { false };
++    bool m_closed { false };
++    uint32_t m_negotiationNeededEventId { 0 };
++};
++
++} // namespace WebCore
++
++#endif // ENABLE(WEB_RTC) && USE(LIBDATACHANNEL)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCTransportBackends.cpp webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCTransportBackends.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCTransportBackends.cpp	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCTransportBackends.cpp	2026-11-08 06:34:38.443423474 +0000
+@@ -0,0 +1,153 @@
++/*
++ * riscos: the transports of a libdatachannel connection (LDCTransportBackends.h).
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit's WebRTC code.
++ */
++#include "config.h"
++#include "LDCTransportBackends.h"
++
++#if ENABLE(WEB_RTC) && USE(LIBDATACHANNEL)
++
++#include "RTCIceCandidate.h"
++#include <JavaScriptCore/ArrayBuffer.h>
++#include <wtf/MainThread.h>
++
++namespace WebCore {
++
++// The clients hear of each change in a task of its own, as from GStreamer's
++// transports (the RTC*Transport objects expect it later, not inside a call
++// of theirs)
++template<typename ClientType, typename F>
++static void notify(const Vector<WeakPtr<ClientType>>& clients, F&& f)
++{
++    for (auto& client : clients) {
++        callOnMainThread([client, f] {
++            if (client)
++                f(*client);
++        });
++    }
++}
++
++void LDCTransports::setIceState(RTCIceTransportState state)
++{
++    if (state == m_iceState)
++        return;
++    m_iceState = state;
++    notify(m_iceClients, [state](auto& client) { client.onStateChanged(state); });
++}
++
++void LDCTransports::setGatheringState(RTCIceGatheringState state)
++{
++    if (state == m_gatheringState)
++        return;
++    m_gatheringState = state;
++    notify(m_iceClients, [state](auto& client) { client.onGatheringStateChanged(state); });
++}
++
++void LDCTransports::setDtlsState(RTCDtlsTransportState state)
++{
++    if (state == m_dtlsState)
++        return;
++    m_dtlsState = state;
++    notify(m_dtlsClients, [state](auto& client) { client.onStateChanged(state, { }); });
++}
++
++void LDCTransports::setSctpState(RTCSctpTransportState state)
++{
++    if (state == m_sctpState)
++        return;
++    m_sctpState = state;
++    // usrsctp's limits as libdatachannel sets them: 256 KB messages, 1024
++    // streams each way
++    notify(m_sctpClients, [state](auto& client) { client.onStateChanged(state, 262144, 1024); });
++}
++
++void LDCTransports::addClient(RTCIceTransportBackend::Client& client)
++{
++    m_iceClients.append(client);
++    auto state = m_iceState;
++    auto gathering = m_gatheringState;
++    notify(Vector<WeakPtr<RTCIceTransportBackend::Client>> { client }, [state, gathering](auto& client) {
++        if (state != RTCIceTransportState::New)
++            client.onStateChanged(state);
++        if (gathering != RTCIceGatheringState::New)
++            client.onGatheringStateChanged(gathering);
++    });
++}
++
++void LDCTransports::addClient(RTCDtlsTransportBackend::Client& client)
++{
++    m_dtlsClients.append(client);
++    if (auto state = m_dtlsState; state != RTCDtlsTransportState::New)
++        notify(Vector<WeakPtr<RTCDtlsTransportBackend::Client>> { client }, [state](auto& client) { client.onStateChanged(state, { }); });
++}
++
++void LDCTransports::addClient(RTCSctpTransportBackend::Client& client)
++{
++    m_sctpClients.append(client);
++    if (auto state = m_sctpState; state != RTCSctpTransportState::Connecting)
++        notify(Vector<WeakPtr<RTCSctpTransportBackend::Client>> { client }, [state](auto& client) { client.onStateChanged(state, 262144, 1024); });
++}
++
++template<typename ClientType>
++static void removeFrom(Vector<WeakPtr<ClientType>>& clients, ClientType& client)
++{
++    clients.removeAllMatching([&](auto& c) { return !c || c.get() == &client; });
++}
++
++void LDCTransports::removeClient(RTCIceTransportBackend::Client& client) { removeFrom(m_iceClients, client); }
++void LDCTransports::removeClient(RTCDtlsTransportBackend::Client& client) { removeFrom(m_dtlsClients, client); }
++void LDCTransports::removeClient(RTCSctpTransportBackend::Client& client) { removeFrom(m_sctpClients, client); }
++
++void LDCIceTransportBackend::registerClient(Client& client)
++{
++    m_client = client;
++    m_transports->addClient(client);
++}
++
++void LDCIceTransportBackend::unregisterClient()
++{
++    if (m_client)
++        m_transports->removeClient(*m_client);
++    m_client = nullptr;
++}
++
++UniqueRef<RTCIceTransportBackend> LDCDtlsTransportBackend::iceTransportBackend()
++{
++    return makeUniqueRef<LDCIceTransportBackend>(m_transports.copyRef());
++}
++
++void LDCDtlsTransportBackend::registerClient(Client& client)
++{
++    m_client = client;
++    m_transports->addClient(client);
++}
++
++void LDCDtlsTransportBackend::unregisterClient()
++{
++    if (m_client)
++        m_transports->removeClient(*m_client);
++    m_client = nullptr;
++}
++
++UniqueRef<RTCDtlsTransportBackend> LDCSctpTransportBackend::dtlsTransportBackend()
++{
++    return makeUniqueRef<LDCDtlsTransportBackend>(m_transports.copyRef());
++}
++
++void LDCSctpTransportBackend::registerClient(Client& client)
++{
++    m_client = client;
++    m_transports->addClient(client);
++}
++
++void LDCSctpTransportBackend::unregisterClient()
++{
++    if (m_client)
++        m_transports->removeClient(*m_client);
++    m_client = nullptr;
++}
++
++} // namespace WebCore
++
++#endif // ENABLE(WEB_RTC) && USE(LIBDATACHANNEL)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCTransportBackends.h webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCTransportBackends.h
+--- orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCTransportBackends.h	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCTransportBackends.h	2026-11-08 06:34:23.287422932 +0000
+@@ -0,0 +1,96 @@
++/*
++ * riscos: the SCTP, DTLS and ICE transports of a libdatachannel
++ * connection, for RTCSctpTransport, RTCDtlsTransport and RTCIceTransport
++ * (and so RTCPeerConnection's connectionState). A libdatachannel
++ * connection has one of each (everything bundled); LDCTransports keeps
++ * their states, set from the connection's callbacks on the main thread.
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit's WebRTC code.
++ */
++#pragma once
++
++#if ENABLE(WEB_RTC) && USE(LIBDATACHANNEL)
++
++#include "RTCDtlsTransportBackend.h"
++#include "RTCDtlsTransportState.h"
++#include "RTCIceGatheringState.h"
++#include "RTCIceTransportBackend.h"
++#include "RTCIceTransportState.h"
++#include "RTCSctpTransportBackend.h"
++#include "RTCSctpTransportState.h"
++#include <wtf/RefCounted.h>
++#include <wtf/Vector.h>
++#include <wtf/WeakPtr.h>
++
++namespace WebCore {
++
++class LDCTransports : public RefCounted<LDCTransports> {
++public:
++    static Ref<LDCTransports> create() { return adoptRef(*new LDCTransports); }
++
++    void setIceState(RTCIceTransportState);
++    void setGatheringState(RTCIceGatheringState);
++    void setDtlsState(RTCDtlsTransportState);
++    void setSctpState(RTCSctpTransportState);
++
++    void addClient(RTCIceTransportBackend::Client&);
++    void addClient(RTCDtlsTransportBackend::Client&);
++    void addClient(RTCSctpTransportBackend::Client&);
++    void removeClient(RTCIceTransportBackend::Client&);
++    void removeClient(RTCDtlsTransportBackend::Client&);
++    void removeClient(RTCSctpTransportBackend::Client&);
++
++private:
++    RTCIceTransportState m_iceState { RTCIceTransportState::New };
++    RTCIceGatheringState m_gatheringState { RTCIceGatheringState::New };
++    RTCDtlsTransportState m_dtlsState { RTCDtlsTransportState::New };
++    RTCSctpTransportState m_sctpState { RTCSctpTransportState::Connecting };
++    Vector<WeakPtr<RTCIceTransportBackend::Client>> m_iceClients;
++    Vector<WeakPtr<RTCDtlsTransportBackend::Client>> m_dtlsClients;
++    Vector<WeakPtr<RTCSctpTransportBackend::Client>> m_sctpClients;
++};
++
++class LDCIceTransportBackend final : public RTCIceTransportBackend {
++    WTF_MAKE_FAST_ALLOCATED;
++public:
++    explicit LDCIceTransportBackend(Ref<LDCTransports>&& transports) : m_transports(WTFMove(transports)) { }
++    ~LDCIceTransportBackend() { unregisterClient(); }
++private:
++    const void* backend() const final { return m_transports.ptr(); }
++    void registerClient(Client&) final;
++    void unregisterClient() final;
++    Ref<LDCTransports> m_transports;
++    WeakPtr<Client> m_client;
++};
++
++class LDCDtlsTransportBackend final : public RTCDtlsTransportBackend {
++    WTF_MAKE_FAST_ALLOCATED;
++public:
++    explicit LDCDtlsTransportBackend(Ref<LDCTransports>&& transports) : m_transports(WTFMove(transports)) { }
++    ~LDCDtlsTransportBackend() { unregisterClient(); }
++private:
++    const void* backend() const final { return m_transports.ptr(); }
++    UniqueRef<RTCIceTransportBackend> iceTransportBackend() final;
++    void registerClient(Client&) final;
++    void unregisterClient() final;
++    Ref<LDCTransports> m_transports;
++    WeakPtr<Client> m_client;
++};
++
++class LDCSctpTransportBackend final : public RTCSctpTransportBackend {
++    WTF_MAKE_FAST_ALLOCATED;
++public:
++    explicit LDCSctpTransportBackend(Ref<LDCTransports>&& transports) : m_transports(WTFMove(transports)) { }
++    ~LDCSctpTransportBackend() { unregisterClient(); }
++private:
++    const void* backend() const final { return m_transports.ptr(); }
++    UniqueRef<RTCDtlsTransportBackend> dtlsTransportBackend() final;
++    void registerClient(Client&) final;
++    void unregisterClient() final;
++    Ref<LDCTransports> m_transports;
++    WeakPtr<Client> m_client;
++};
++
++} // namespace WebCore
++
++#endif // ENABLE(WEB_RTC) && USE(LIBDATACHANNEL)
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/PlatformGTK.cmake webkitgtk-2.44.0/Source/WebCore/PlatformGTK.cmake
 --- orig/webkitgtk-2.44.0/Source/WebCore/PlatformGTK.cmake	2024-03-16 06:45:49.944672000 +0000
-+++ webkitgtk-2.44.0/Source/WebCore/PlatformGTK.cmake	2026-11-07 23:18:45.191460047 +0000
-@@ -181,3 +181,13 @@
++++ webkitgtk-2.44.0/Source/WebCore/PlatformGTK.cmake	2026-11-08 07:58:51.787824957 +0000
+@@ -181,3 +181,45 @@
          ${LIBDRM_LIBRARIES}
      )
  endif ()
@@ -604,6 +2326,38 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/PlatformGTK.cmake webkitgtk-2.44.
 +    )
 +    list(APPEND WebCore_SOURCES
 +        platform/graphics/reel/MediaPlayerPrivateReel.cpp
++    )
++    # Web Audio: out through SharedSoundBuffer, files decoded and FFTs done
++    # by riscos-ffmpeg's FFmpeg
++    if (ENABLE_WEB_AUDIO)
++        list(APPEND WebCore_SOURCES
++            platform/audio/riscos/AudioDestinationRISCOS.cpp
++            platform/audio/riscos/AudioFileReaderRISCOS.cpp
++            platform/audio/riscos/FFTFrameRISCOS.cpp
++        )
++    endif ()
++endif ()
++
++# riscos: WebRTC by libdatachannel (Modules/mediastream/libdatachannel), and
++# no capture devices (camera, microphone, screen) yet
++if (USE_LIBDATACHANNEL)
++    list(APPEND WebCore_PRIVATE_INCLUDE_DIRECTORIES
++        "${WEBCORE_DIR}/Modules/mediastream/libdatachannel"
++    )
++    list(APPEND WebCore_SYSTEM_INCLUDE_DIRECTORIES
++        "${LIBDATACHANNEL_INCLUDE_DIR}"
++    )
++    # The one file that calls libdatachannel, which throws C++ exceptions
++    # (WebKit is built without them)
++    set_source_files_properties(Modules/mediastream/libdatachannel/LDCConnection.cpp PROPERTIES
++        COMPILE_OPTIONS "-fexceptions;-DRTC_STATIC"
++    )
++    list(APPEND WebCore_SOURCES
++        Modules/mediastream/libdatachannel/LDCConnection.cpp
++        Modules/mediastream/libdatachannel/LDCDataChannelHandler.cpp
++        Modules/mediastream/libdatachannel/LDCPeerConnectionBackend.cpp
++        Modules/mediastream/libdatachannel/LDCTransportBackends.cpp
++        platform/mediastream/riscos/RealtimeMediaSourceCenterRISCOS.cpp
 +    )
 +endif ()
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/css/SelectorCheckerTestFunctions.h webkitgtk-2.44.0/Source/WebCore/css/SelectorCheckerTestFunctions.h
@@ -653,6 +2407,22 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/dom/FullscreenManager.h webkitgtk
  #include "LayoutRect.h"
  #include "Page.h"
  #include <wtf/Deque.h>
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/html/HTMLCanvasElement.cpp webkitgtk-2.44.0/Source/WebCore/html/HTMLCanvasElement.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/html/HTMLCanvasElement.cpp	2024-03-16 06:47:05.624925100 +0000
++++ webkitgtk-2.44.0/Source/WebCore/html/HTMLCanvasElement.cpp	2026-11-08 09:32:21.088778012 +0000
+@@ -103,6 +103,12 @@
+ #include "VideoFrameGStreamer.h"
+ #endif
+ 
++#if (ENABLE(MEDIA_STREAM) || ENABLE(WEB_CODECS)) && !USE(GSTREAMER) && !PLATFORM(COCOA)
++// riscos: no GStreamer (reelcore): toVideoFrame() returns no frame, but
++// RefPtr<VideoFrame> still needs the class
++#include "VideoFrame.h"
++#endif
++
+ #if PLATFORM(COCOA)
+ #include "GPUAvailability.h"
+ #include "VideoFrameCV.h"
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/inspector/agents/InspectorDOMAgent.cpp webkitgtk-2.44.0/Source/WebCore/inspector/agents/InspectorDOMAgent.cpp
 --- orig/webkitgtk-2.44.0/Source/WebCore/inspector/agents/InspectorDOMAgent.cpp	2024-03-16 06:45:50.260671600 +0000
 +++ webkitgtk-2.44.0/Source/WebCore/inspector/agents/InspectorDOMAgent.cpp	2026-10-22 12:55:47.369947010 +0100
@@ -684,6 +2454,798 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/GStreamer.cmake webkitgt
      list(APPEND WebCore_PRIVATE_INCLUDE_DIRECTORIES
          "${WEBCORE_DIR}/Modules/mediastream/gstreamer"
          "${WEBCORE_DIR}/platform/graphics/gstreamer"
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/audio/FFTFrame.h webkitgtk-2.44.0/Source/WebCore/platform/audio/FFTFrame.h
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/audio/FFTFrame.h	2024-03-16 06:45:50.380671500 +0000
++++ webkitgtk-2.44.0/Source/WebCore/platform/audio/FFTFrame.h	2026-11-08 07:57:41.450519126 +0000
+@@ -104,6 +104,16 @@
+     DSPSplitComplex m_frame;
+ #endif
+ 
++#if USE(REEL)
++    // riscos: FFmpeg's av_tx real FFTs (FFTFrameRISCOS.cpp)
++    void* m_forward { nullptr };
++    void* m_inverse { nullptr };
++    void* m_forwardFn { nullptr };
++    void* m_inverseFn { nullptr };
++    UniqueArray<float> m_complexData; // fftSize / 2 + 1 complex values
++    void createTransforms();
++#endif
++
+ #if USE(GSTREAMER)
+     GstFFTF32* m_fft;
+     GstFFTF32* m_inverseFft;
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/audio/HRTFElevation.cpp webkitgtk-2.44.0/Source/WebCore/platform/audio/HRTFElevation.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/audio/HRTFElevation.cpp	2024-03-16 06:45:50.380671500 +0000
++++ webkitgtk-2.44.0/Source/WebCore/platform/audio/HRTFElevation.cpp	2026-11-08 10:59:34.372946174 +0000
+@@ -30,6 +30,14 @@
+ 
+ #if ENABLE(WEB_AUDIO)
+ 
++// riscos: reelcore's Web Audio decodes the concatenated responses
++// (Composite.wav, in WebKitGTK's resources) as GStreamer's does; without
++// this, 240 separate resources are looked for and the HRTF panner is silent.
++// Here rather than in WTF's PlatformUse.h, which everything includes.
++#if USE(REEL) && !defined(USE_CONCATENATED_IMPULSE_RESPONSES)
++#define USE_CONCATENATED_IMPULSE_RESPONSES 1
++#endif
++
+ #include "HRTFElevation.h"
+ 
+ #include "AudioBus.h"
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/audio/glib/MediaSessionManagerGLib.h webkitgtk-2.44.0/Source/WebCore/platform/audio/glib/MediaSessionManagerGLib.h
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/audio/glib/MediaSessionManagerGLib.h	2024-03-16 06:45:50.388671400 +0000
++++ webkitgtk-2.44.0/Source/WebCore/platform/audio/glib/MediaSessionManagerGLib.h	2026-11-08 11:11:16.463905130 +0000
+@@ -103,7 +103,13 @@
+     const std::unique_ptr<NowPlayingManager> m_nowPlayingManager;
+     HashMap<MediaSessionIdentifier, std::unique_ptr<MediaSessionGLib>> m_sessions;
+ 
++#if OS(RISCOS)
++    // riscos: no D-Bus. Looking for the session bus spawned dbus-launch and
++    // waited, so a page's first AudioContext never returned.
++    bool m_dbusNotificationsEnabled { false };
++#else
+     bool m_dbusNotificationsEnabled { true };
++#endif
+ };
+ 
+ } // namespace WebCore
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/audio/riscos/AudioDestinationRISCOS.cpp webkitgtk-2.44.0/Source/WebCore/platform/audio/riscos/AudioDestinationRISCOS.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/audio/riscos/AudioDestinationRISCOS.cpp	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/platform/audio/riscos/AudioDestinationRISCOS.cpp	2026-11-08 08:22:21.195208683 +0000
+@@ -0,0 +1,288 @@
++/*
++ * riscos: Web Audio's output through SharedSoundBuffer
++ * (AudioDestinationRISCOS.h). The SWIs are as midisynth's output_ssb.c
++ * and RDPClient's c/Sound, which are known to work: OpenStream with a
++ * block size, ReturnStreamHandle (the StreamManager stream), SetBuffer,
++ * SampleRate in 1/1024 Hz, Volume full, paused until two blocks are
++ * queued; queued bytes are BufferStats R0 - R1.
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
++ */
++#include "config.h"
++#include "AudioDestinationRISCOS.h"
++
++#if ENABLE(WEB_AUDIO) && USE(REEL)
++
++#include "AudioIOCallback.h"
++#include "AudioUtilities.h"
++#include "Logging.h"
++#include <kernel.h>
++#include <stdio.h>
++#include <wtf/MainThread.h>
++#include <wtf/MonotonicTime.h>
++
++namespace WebCore {
++
++static constexpr int XSharedSoundBuffer_OpenStream = 0x20000 | 0x55FC0;
++static constexpr int XSharedSoundBuffer_CloseStream = 0x20000 | 0x55FC1;
++static constexpr int XSharedSoundBuffer_Volume = 0x20000 | 0x55FC4;
++static constexpr int XSharedSoundBuffer_SampleRate = 0x20000 | 0x55FC5;
++static constexpr int XSharedSoundBuffer_Pause = 0x20000 | 0x55FC9;
++static constexpr int XSharedSoundBuffer_ReturnStreamHandle = 0x20000 | 0x55FCE;
++static constexpr int XStreamManager_AddBlock = 0x20000 | 0x57282;
++static constexpr int XStreamManager_SetBuffer = 0x20000 | 0x57287;
++static constexpr int XStreamManager_BufferStats = 0x20000 | 0x57288;
++
++static constexpr unsigned blockFrames = 1024; // 8 render quanta
++static constexpr unsigned frameBytes = 4; // 16-bit left, 16-bit right
++static constexpr unsigned blockBytes = blockFrames * frameBytes;
++static constexpr unsigned queueMilliseconds = 100;
++
++Ref<AudioDestination> AudioDestination::create(AudioIOCallback& callback, const String&, unsigned numberOfInputChannels, unsigned numberOfOutputChannels, float sampleRate)
++{
++    // No sound input yet (getUserMedia finds no microphone)
++    UNUSED_PARAM(numberOfInputChannels);
++    return adoptRef(*new AudioDestinationRISCOS(callback, numberOfOutputChannels, sampleRate));
++}
++
++// SharedSoundBuffer converts to SharedSound's rate; 48 kHz is what the
++// Pi's sound runs at, so usually nothing is converted
++float AudioDestination::hardwareSampleRate()
++{
++    return 48000;
++}
++
++unsigned long AudioDestination::maxChannelCount()
++{
++    return 2;
++}
++
++AudioDestinationRISCOS::AudioDestinationRISCOS(AudioIOCallback& callback, unsigned numberOfOutputChannels, float sampleRate)
++    : AudioDestination(callback, sampleRate)
++    , m_renderBus(AudioBus::create(std::max(1u, numberOfOutputChannels), blockFrames, true))
++    , m_block(blockFrames * 2)
++{
++    auto quantum = AudioUtilities::renderQuantumSize;
++    for (size_t offset = 0; offset < blockFrames; offset += quantum) {
++        auto view = AudioBus::create(m_renderBus->numberOfChannels(), quantum, false);
++        for (unsigned c = 0; c < m_renderBus->numberOfChannels(); c++)
++            view->setChannelMemory(c, m_renderBus->channel(c)->mutableData() + offset, quantum);
++        m_quanta.append(WTFMove(view));
++    }
++}
++
++AudioDestinationRISCOS::~AudioDestinationRISCOS()
++{
++    {
++        Locker locker { m_lock };
++        m_running = false;
++        m_condition.notifyAll();
++    }
++    if (m_thread)
++        m_thread->waitForCompletion();
++    closeStream();
++}
++
++unsigned AudioDestinationRISCOS::framesPerBuffer() const
++{
++    return AudioUtilities::renderQuantumSize;
++}
++
++bool AudioDestinationRISCOS::openStream()
++{
++    if (m_ssb)
++        return true;
++    _kernel_swi_regs r;
++    r.r[0] = 2; // R2 holds the block size
++    r.r[1] = reinterpret_cast<int>("WebKit Web Audio");
++    r.r[2] = blockBytes;
++    if (auto* e = _kernel_swi(XSharedSoundBuffer_OpenStream, &r, &r)) {
++        fprintf(stderr, "riscos: Web Audio: no SharedSoundBuffer (%s)\n", e->errmess); // the task's log
++        return false;
++    }
++    m_ssb = r.r[0];
++    r.r[0] = m_ssb;
++    if (_kernel_swi(XSharedSoundBuffer_ReturnStreamHandle, &r, &r)) {
++        closeStream();
++        return false;
++    }
++    m_stream = r.r[0];
++    int target = static_cast<int>(sampleRate()) * frameBytes * queueMilliseconds / 1000;
++    r.r[0] = m_stream;
++    r.r[1] = std::max<int>(target, blockBytes * 2) * 4;
++    _kernel_swi(XStreamManager_SetBuffer, &r, &r);
++    r.r[0] = m_ssb;
++    r.r[1] = static_cast<int>(sampleRate()) * 1024;
++    _kernel_swi(XSharedSoundBuffer_SampleRate, &r, &r);
++    r.r[0] = m_ssb;
++    r.r[1] = static_cast<int>(0xFFFFFFFFu); // Web Audio applies its own gain
++    _kernel_swi(XSharedSoundBuffer_Volume, &r, &r);
++    r.r[0] = m_ssb;
++    r.r[1] = 0; // paused until two blocks are queued
++    _kernel_swi(XSharedSoundBuffer_Pause, &r, &r);
++    m_unpaused = false;
++    return true;
++}
++
++void AudioDestinationRISCOS::closeStream()
++{
++    if (!m_ssb)
++        return;
++    _kernel_swi_regs r;
++    r.r[0] = m_ssb;
++    _kernel_swi(XSharedSoundBuffer_CloseStream, &r, &r);
++    m_ssb = 0;
++    m_stream = 0;
++}
++
++int AudioDestinationRISCOS::queuedBytes()
++{
++    _kernel_swi_regs r;
++    r.r[0] = m_stream;
++    if (_kernel_swi(XStreamManager_BufferStats, &r, &r))
++        return -1;
++    return r.r[0] - r.r[1];
++}
++
++void AudioDestinationRISCOS::setPlaying(bool playing)
++{
++    if (m_isPlaying == playing)
++        return;
++    m_isPlaying = playing;
++    callOnMainThread([protectedThis = Ref { *this }, playing] {
++        Locker locker { protectedThis->m_callbackLock };
++        if (protectedThis->m_callback && protectedThis->m_isPlaying == playing)
++            protectedThis->m_callback->isPlayingDidChange();
++    });
++}
++
++void AudioDestinationRISCOS::start(Function<void(Function<void()>&&)>&& dispatchToRenderThread, CompletionHandler<void(bool)>&& completionHandler)
++{
++    {
++        Locker locker { m_dispatchLock };
++        m_dispatchToRenderThread = WTFMove(dispatchToRenderThread);
++    }
++    if (m_thread) {
++        completionHandler(true);
++        return;
++    }
++    if (!openStream()) {
++        completionHandler(false);
++        return;
++    }
++    {
++        Locker locker { m_lock };
++        m_running = true;
++    }
++    m_thread = Thread::create("WebKit: Web Audio", [protectedThis = Ref { *this }] {
++        protectedThis->renderLoop();
++    }, ThreadType::Audio, Thread::QOS::UserInteractive);
++    setPlaying(true);
++    completionHandler(true);
++}
++
++void AudioDestinationRISCOS::stop(CompletionHandler<void(bool)>&& completionHandler)
++{
++    {
++        Locker locker { m_lock };
++        m_running = false;
++        m_condition.notifyAll();
++    }
++    if (m_thread) {
++        m_thread->waitForCompletion();
++        m_thread = nullptr;
++    }
++    {
++        Locker locker { m_dispatchLock };
++        m_dispatchToRenderThread = nullptr;
++    }
++    // A new stream next time: what was queued is let go
++    closeStream();
++    setPlaying(false);
++    completionHandler(true);
++}
++
++void AudioDestinationRISCOS::renderQuantum(size_t frameOffset)
++{
++    auto quantum = AudioUtilities::renderQuantumSize;
++    // The bus is the block's 1024 frames; one quantum is rendered at a time
++    // into a view of it
++    auto* view = m_quanta[frameOffset / quantum].get();
++
++    AudioIOPosition position;
++    position.position = Seconds(static_cast<double>(m_framesRendered) / sampleRate());
++    position.timestamp = MonotonicTime::now();
++    callRenderCallback(nullptr, view, quantum, position);
++    m_framesRendered += quantum;
++}
++
++void AudioDestinationRISCOS::renderLoop()
++{
++    int target = std::max<int>(static_cast<int>(sampleRate()) * frameBytes * queueMilliseconds / 1000, blockBytes * 2);
++    for (;;) {
++        {
++            Locker locker { m_lock };
++            if (!m_running)
++                return;
++        }
++        int queued = queuedBytes();
++        int blocks = 0;
++        while (queued >= 0 && queued < target && blocks < 8) {
++            for (size_t frame = 0; frame < blockFrames; frame += AudioUtilities::renderQuantumSize) {
++                bool dispatched = false;
++                {
++                    Locker locker { m_dispatchLock };
++                    if (m_dispatchToRenderThread) {
++                        {
++                            Locker doneLocker { m_doneLock };
++                            m_done = false;
++                        }
++                        m_dispatchToRenderThread([protectedThis = Ref { *this }, frame] {
++                            protectedThis->renderQuantum(frame);
++                            Locker doneLocker { protectedThis->m_doneLock };
++                            protectedThis->m_done = true;
++                            protectedThis->m_doneCondition.notifyOne();
++                        });
++                        dispatched = true;
++                    }
++                }
++                if (dispatched) {
++                    Locker doneLocker { m_doneLock };
++                    while (!m_done)
++                        m_doneCondition.wait(m_doneLock);
++                } else
++                    renderQuantum(frame);
++            }
++            // Float to 16-bit stereo (a mono destination plays on both sides)
++            auto* left = m_renderBus->channel(0)->data();
++            auto* right = m_renderBus->numberOfChannels() > 1 ? m_renderBus->channel(1)->data() : left;
++            for (unsigned i = 0; i < blockFrames; i++) {
++                m_block[i * 2] = static_cast<int16_t>(std::clamp(left[i], -1.0f, 1.0f) * 32767.0f);
++                m_block[i * 2 + 1] = static_cast<int16_t>(std::clamp(right[i], -1.0f, 1.0f) * 32767.0f);
++            }
++            _kernel_swi_regs r;
++            r.r[0] = m_stream;
++            r.r[1] = reinterpret_cast<int>(m_block.data());
++            r.r[2] = blockBytes;
++            if (_kernel_swi(XStreamManager_AddBlock, &r, &r)) // copies the block
++                break;
++            queued += blockBytes;
++            blocks++;
++        }
++        if (!m_unpaused && queued >= static_cast<int>(blockBytes * 2)) {
++            _kernel_swi_regs r;
++            r.r[0] = m_ssb;
++            r.r[1] = 1; // play
++            _kernel_swi(XSharedSoundBuffer_Pause, &r, &r);
++            m_unpaused = true;
++        }
++        // About a fifth of the queue plays in this time
++        Locker locker { m_lock };
++        if (m_running)
++            m_condition.waitFor(m_lock, 20_ms);
++    }
++}
++
++} // namespace WebCore
++
++#endif // ENABLE(WEB_AUDIO) && USE(REEL)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/audio/riscos/AudioDestinationRISCOS.h webkitgtk-2.44.0/Source/WebCore/platform/audio/riscos/AudioDestinationRISCOS.h
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/audio/riscos/AudioDestinationRISCOS.h	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/platform/audio/riscos/AudioDestinationRISCOS.h	2026-11-08 07:56:38.202934630 +0000
+@@ -0,0 +1,70 @@
++/*
++ * riscos: Web Audio's output through SharedSoundBuffer (John Duffell's
++ * SharedSoundBuffer 0.07 and StreamManager 0.03, on SharedSound), mixed
++ * with other programs' sound, as riscos-ffmpeg's reelcore plays a page's
++ * <video> and <audio>.
++ *
++ * A thread of its own keeps about 100 ms queued, in blocks of 1024
++ * frames (8 of Web Audio's 128-frame quanta), 16-bit stereo.
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
++ */
++#pragma once
++
++#if ENABLE(WEB_AUDIO) && USE(REEL)
++
++#include "AudioBus.h"
++#include "AudioDestination.h"
++#include <wtf/Condition.h>
++#include <wtf/Lock.h>
++#include <wtf/ThreadSafeRefCounted.h>
++#include <wtf/Threading.h>
++
++namespace WebCore {
++
++class AudioDestinationRISCOS final : public AudioDestination, public ThreadSafeRefCounted<AudioDestinationRISCOS> {
++public:
++    AudioDestinationRISCOS(AudioIOCallback&, unsigned numberOfOutputChannels, float sampleRate);
++    ~AudioDestinationRISCOS();
++
++    void ref() const final { ThreadSafeRefCounted<AudioDestinationRISCOS>::ref(); }
++    void deref() const final { ThreadSafeRefCounted<AudioDestinationRISCOS>::deref(); }
++
++    void start(Function<void(Function<void()>&&)>&& dispatchToRenderThread, CompletionHandler<void(bool)>&&) final;
++    void stop(CompletionHandler<void(bool)>&&) final;
++    bool isPlaying() final { return m_isPlaying; }
++    unsigned framesPerBuffer() const final;
++
++private:
++    bool openStream();
++    void closeStream();
++    int queuedBytes();
++    void renderLoop();
++    void renderQuantum(size_t frameOffset);
++    void setPlaying(bool);
++
++    RefPtr<AudioBus> m_renderBus;
++    Vector<RefPtr<AudioBus>> m_quanta; // views of m_renderBus, a quantum each
++    Vector<int16_t> m_block;
++    int m_ssb { 0 };
++    int m_stream { 0 };
++    bool m_unpaused { false };
++    std::atomic<bool> m_isPlaying { false };
++    uint64_t m_framesRendered { 0 };
++
++    RefPtr<Thread> m_thread;
++    Lock m_lock;
++    Condition m_condition;
++    bool m_running WTF_GUARDED_BY_LOCK(m_lock) { false };
++
++    // With an AudioWorklet, the quanta are rendered on its thread
++    Lock m_dispatchLock;
++    Function<void(Function<void()>&&)> m_dispatchToRenderThread WTF_GUARDED_BY_LOCK(m_dispatchLock);
++    Lock m_doneLock;
++    Condition m_doneCondition;
++    bool m_done WTF_GUARDED_BY_LOCK(m_doneLock) { false };
++};
++
++} // namespace WebCore
++
++#endif // ENABLE(WEB_AUDIO) && USE(REEL)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/audio/riscos/AudioFileReaderRISCOS.cpp webkitgtk-2.44.0/Source/WebCore/platform/audio/riscos/AudioFileReaderRISCOS.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/audio/riscos/AudioFileReaderRISCOS.cpp	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/platform/audio/riscos/AudioFileReaderRISCOS.cpp	2026-11-08 07:58:58.697247844 +0000
+@@ -0,0 +1,222 @@
++/*
++ * riscos: Web Audio's decodeAudioData() (and the HRTF responses the panner
++ * loads, Composite.wav) by FFmpeg from riscos-ffmpeg's devkit, as for
++ * reelcore, in place of GStreamer: any sound FFmpeg reads (WAV, MP3, AAC,
++ * Ogg Vorbis, Opus, FLAC...), from memory, resampled by libswresample to
++ * planar float at the rate asked for.
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
++ */
++#include "config.h"
++
++#if ENABLE(WEB_AUDIO) && USE(REEL)
++
++#include "AudioFileReader.h"
++
++#include "AudioBus.h"
++#include "Logging.h"
++#include <wtf/Vector.h>
++
++extern "C" {
++#include <libavcodec/avcodec.h>
++#include <libavformat/avformat.h>
++#include <libavutil/opt.h>
++#include <libswresample/swresample.h>
++}
++
++namespace WebCore {
++
++namespace {
++
++struct Memory {
++    const uint8_t* data;
++    size_t size;
++    size_t position;
++};
++
++int readMemory(void* opaque, uint8_t* buffer, int size)
++{
++    auto* m = static_cast<Memory*>(opaque);
++    size_t left = m->size - m->position;
++    if (!left)
++        return AVERROR_EOF;
++    size_t n = std::min<size_t>(left, size);
++    memcpy(buffer, m->data + m->position, n);
++    m->position += n;
++    return static_cast<int>(n);
++}
++
++int64_t seekMemory(void* opaque, int64_t offset, int whence)
++{
++    auto* m = static_cast<Memory*>(opaque);
++    if (whence == AVSEEK_SIZE)
++        return m->size;
++    int64_t base = 0;
++    switch (whence & ~AVSEEK_FORCE) {
++    case SEEK_SET: base = 0; break;
++    case SEEK_CUR: base = m->position; break;
++    case SEEK_END: base = m->size; break;
++    default: return -1;
++    }
++    int64_t to = base + offset;
++    if (to < 0 || static_cast<uint64_t>(to) > m->size)
++        return -1;
++    m->position = to;
++    return to;
++}
++
++// Everything FFmpeg allocated, freed however the decoding ends
++struct Decoder {
++    AVIOContext* io { nullptr };
++    AVFormatContext* format { nullptr };
++    AVCodecContext* codec { nullptr };
++    SwrContext* swr { nullptr };
++    AVPacket* packet { nullptr };
++    AVFrame* frame { nullptr };
++
++    ~Decoder()
++    {
++        av_frame_free(&frame);
++        av_packet_free(&packet);
++        swr_free(&swr);
++        avcodec_free_context(&codec);
++        avformat_close_input(&format);
++        if (io) {
++            av_freep(&io->buffer);
++            avio_context_free(&io);
++        }
++    }
++};
++
++} // namespace
++
++RefPtr<AudioBus> createBusFromInMemoryAudioFile(const void* data, size_t dataSize, bool mixToMono, float sampleRate)
++{
++    Memory memory { static_cast<const uint8_t*>(data), dataSize, 0 };
++    Decoder d;
++
++    constexpr int ioSize = 32768;
++    auto* ioBuffer = static_cast<uint8_t*>(av_malloc(ioSize));
++    if (!ioBuffer)
++        return nullptr;
++    d.io = avio_alloc_context(ioBuffer, ioSize, 0, &memory, readMemory, nullptr, seekMemory);
++    if (!d.io) {
++        av_free(ioBuffer);
++        return nullptr;
++    }
++    d.format = avformat_alloc_context();
++    if (!d.format)
++        return nullptr;
++    d.format->pb = d.io;
++    d.format->flags |= AVFMT_FLAG_CUSTOM_IO;
++    if (avformat_open_input(&d.format, nullptr, nullptr, nullptr) < 0) {
++        // avformat_open_input frees the context when it fails
++        d.format = nullptr;
++        return nullptr;
++    }
++    if (avformat_find_stream_info(d.format, nullptr) < 0)
++        return nullptr;
++
++    const AVCodec* codec = nullptr;
++    int stream = av_find_best_stream(d.format, AVMEDIA_TYPE_AUDIO, -1, -1, &codec, 0);
++    if (stream < 0 || !codec)
++        return nullptr;
++    d.codec = avcodec_alloc_context3(codec);
++    if (!d.codec || avcodec_parameters_to_context(d.codec, d.format->streams[stream]->codecpar) < 0)
++        return nullptr;
++    d.codec->thread_count = 1;
++    if (avcodec_open2(d.codec, codec, nullptr) < 0)
++        return nullptr;
++
++    int inRate = d.codec->sample_rate;
++    int inChannels = d.codec->ch_layout.nb_channels;
++    if (inRate <= 0 || inChannels <= 0)
++        return nullptr;
++    int outRate = sampleRate > 0 ? static_cast<int>(sampleRate) : inRate;
++    int outChannels = mixToMono ? 1 : std::min(inChannels, 32); // Web Audio's most channels
++
++    AVChannelLayout inLayout;
++    if (d.codec->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC)
++        av_channel_layout_default(&inLayout, inChannels);
++    else
++        av_channel_layout_copy(&inLayout, &d.codec->ch_layout);
++    AVChannelLayout outLayout;
++    if (outChannels == inChannels)
++        av_channel_layout_copy(&outLayout, &inLayout);
++    else
++        av_channel_layout_default(&outLayout, outChannels);
++    int ret = swr_alloc_set_opts2(&d.swr, &outLayout, AV_SAMPLE_FMT_FLTP, outRate,
++        &inLayout, d.codec->sample_fmt, inRate, 0, nullptr);
++    av_channel_layout_uninit(&inLayout);
++    av_channel_layout_uninit(&outLayout);
++    if (ret < 0 || swr_init(d.swr) < 0)
++        return nullptr;
++
++    d.packet = av_packet_alloc();
++    d.frame = av_frame_alloc();
++    if (!d.packet || !d.frame)
++        return nullptr;
++
++    Vector<Vector<float>> channels(outChannels);
++    Vector<float*> planes(outChannels);
++    auto convert = [&](const uint8_t** in, int inFrames) -> bool {
++        int room = swr_get_out_samples(d.swr, inFrames);
++        if (room <= 0)
++            return true;
++        for (int c = 0; c < outChannels; c++) {
++            channels[c].grow(channels[c].size() + room);
++            planes[c] = channels[c].data() + channels[c].size() - room;
++        }
++        int got = swr_convert(d.swr, reinterpret_cast<uint8_t**>(planes.data()), room, in, inFrames);
++        if (got < 0)
++            return false;
++        for (int c = 0; c < outChannels; c++)
++            channels[c].shrink(channels[c].size() - room + got);
++        return true;
++    };
++    auto receiveFrames = [&]() -> bool {
++        for (;;) {
++            int r = avcodec_receive_frame(d.codec, d.frame);
++            if (r == AVERROR(EAGAIN) || r == AVERROR_EOF)
++                return true;
++            if (r < 0)
++                return false;
++            bool ok = convert(const_cast<const uint8_t**>(d.frame->extended_data), d.frame->nb_samples);
++            av_frame_unref(d.frame);
++            if (!ok)
++                return false;
++        }
++    };
++
++    while (av_read_frame(d.format, d.packet) >= 0) {
++        if (d.packet->stream_index == stream) {
++            if (avcodec_send_packet(d.codec, d.packet) < 0) {
++                av_packet_unref(d.packet);
++                break; // keep what was decoded so far
++            }
++            if (!receiveFrames()) {
++                av_packet_unref(d.packet);
++                break;
++            }
++        }
++        av_packet_unref(d.packet);
++    }
++    avcodec_send_packet(d.codec, nullptr);
++    receiveFrames();
++    convert(nullptr, 0); // what the resampler still holds
++
++    size_t frames = channels[0].size();
++    if (!frames)
++        return nullptr;
++    auto bus = AudioBus::create(outChannels, frames);
++    if (!bus)
++        return nullptr;
++    bus->setSampleRate(outRate);
++    for (int c = 0; c < outChannels; c++)
++        memcpy(bus->channel(c)->mutableData(), channels[c].data(), frames * sizeof(float));
++    return bus;
++}
++
++} // namespace WebCore
++
++#endif // ENABLE(WEB_AUDIO) && USE(REEL)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/audio/riscos/FFTFrameRISCOS.cpp webkitgtk-2.44.0/Source/WebCore/platform/audio/riscos/FFTFrameRISCOS.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/audio/riscos/FFTFrameRISCOS.cpp	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/platform/audio/riscos/FFTFrameRISCOS.cpp	2026-11-08 07:58:09.710222573 +0000
+@@ -0,0 +1,141 @@
++/*
++ * riscos: Web Audio's FFTs by FFmpeg's av_tx (real FFTs), from
++ * riscos-ffmpeg's libavutil (linked for reelcore already), in place of
++ * GStreamer's gst_fft.
++ *
++ * The frequency data is kept as WebKit's shared FFT code expects it
++ * (FFTFrame::multiply, PeriodicWave, the analyser): fftSize / 2 values,
++ * with the Nyquist component's real part in imagData()[0] (the DC
++ * component's imaginary part is always 0). The forward FFT isn't scaled;
++ * the inverse is scaled by 1 / fftSize, so forward then inverse gives the
++ * input back, as with GStreamer.
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
++ */
++#include "config.h"
++
++#if ENABLE(WEB_AUDIO) && USE(REEL)
++
++#include "FFTFrame.h"
++
++#include <wtf/MathExtras.h>
++
++extern "C" {
++#include <libavutil/tx.h>
++}
++
++namespace WebCore {
++
++static constexpr int minFFTPow2Size = 2;
++static constexpr int maxFFTPow2Size = 24;
++
++void FFTFrame::createTransforms()
++{
++    if (!m_FFTSize)
++        return;
++    float scale = 1.0f;
++    AVTXContext* context = nullptr;
++    av_tx_fn function = nullptr;
++    if (!av_tx_init(&context, &function, AV_TX_FLOAT_RDFT, 0, m_FFTSize, &scale, AV_TX_UNALIGNED)) {
++        m_forward = context;
++        m_forwardFn = reinterpret_cast<void*>(function);
++    }
++    scale = 1.0f / m_FFTSize;
++    context = nullptr;
++    if (!av_tx_init(&context, &function, AV_TX_FLOAT_RDFT, 1, m_FFTSize, &scale, AV_TX_UNALIGNED)) {
++        m_inverse = context;
++        m_inverseFn = reinterpret_cast<void*>(function);
++    }
++    RELEASE_ASSERT(m_forward && m_inverse);
++}
++
++FFTFrame::FFTFrame(unsigned fftSize)
++    : m_FFTSize(fftSize)
++    , m_log2FFTSize(static_cast<unsigned>(log2(fftSize)))
++    , m_complexData(makeUniqueArray<float>((fftSize / 2 + 1) * 2))
++    , m_realData(fftSize / 2)
++    , m_imagData(fftSize / 2)
++{
++    createTransforms();
++}
++
++FFTFrame::FFTFrame()
++    : m_FFTSize(0)
++    , m_log2FFTSize(0)
++{
++}
++
++FFTFrame::FFTFrame(const FFTFrame& frame)
++    : m_FFTSize(frame.m_FFTSize)
++    , m_log2FFTSize(frame.m_log2FFTSize)
++    , m_complexData(makeUniqueArray<float>((frame.m_FFTSize / 2 + 1) * 2))
++    , m_realData(frame.m_FFTSize / 2)
++    , m_imagData(frame.m_FFTSize / 2)
++{
++    createTransforms();
++    memcpy(realData().data(), frame.realData().data(), sizeof(float) * realData().size());
++    memcpy(imagData().data(), frame.imagData().data(), sizeof(float) * imagData().size());
++}
++
++void FFTFrame::initialize()
++{
++}
++
++FFTFrame::~FFTFrame()
++{
++    auto* forward = static_cast<AVTXContext*>(m_forward);
++    auto* inverse = static_cast<AVTXContext*>(m_inverse);
++    av_tx_uninit(&forward);
++    av_tx_uninit(&inverse);
++}
++
++void FFTFrame::doFFT(const float* data)
++{
++    unsigned half = m_FFTSize / 2;
++    auto function = reinterpret_cast<av_tx_fn>(m_forwardFn);
++    // av_tx's input is const in practice for the forward transform
++    function(static_cast<AVTXContext*>(m_forward), m_complexData.get(), const_cast<float*>(data), sizeof(float));
++    float* real = m_realData.data();
++    float* imag = m_imagData.data();
++    const float* c = m_complexData.get();
++    for (unsigned i = 0; i < half; i++) {
++        real[i] = c[2 * i];
++        imag[i] = c[2 * i + 1];
++    }
++    // Packed: the Nyquist component (real) where the DC component's
++    // imaginary part (0) was
++    imag[0] = c[2 * half];
++}
++
++void FFTFrame::doInverseFFT(float* data)
++{
++    unsigned half = m_FFTSize / 2;
++    const float* real = m_realData.data();
++    const float* imag = m_imagData.data();
++    float* c = m_complexData.get();
++    c[0] = real[0];
++    c[1] = 0;
++    for (unsigned i = 1; i < half; i++) {
++        c[2 * i] = real[i];
++        c[2 * i + 1] = imag[i];
++    }
++    c[2 * half] = imag[0];
++    c[2 * half + 1] = 0;
++    auto function = reinterpret_cast<av_tx_fn>(m_inverseFn);
++    // Scaled by 1 / fftSize (createTransforms); the input is overwritten
++    function(static_cast<AVTXContext*>(m_inverse), data, c, sizeof(AVComplexFloat));
++}
++
++int FFTFrame::minFFTSize()
++{
++    return 1 << minFFTPow2Size;
++}
++
++int FFTFrame::maxFFTSize()
++{
++    return 1 << maxFFTPow2Size;
++}
++
++} // namespace WebCore
++
++#endif // ENABLE(WEB_AUDIO) && USE(REEL)
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/MediaPlayer.cpp webkitgtk-2.44.0/Source/WebCore/platform/graphics/MediaPlayer.cpp
 --- orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/MediaPlayer.cpp	2024-03-16 06:45:50.432671300 +0000
 +++ webkitgtk-2.44.0/Source/WebCore/platform/graphics/MediaPlayer.cpp	2026-11-07 23:18:45.186696664 +0000
@@ -1481,6 +4043,174 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/riscos/Platform
 +} // namespace WebCore
 +
 +#endif
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/RealtimeMediaSource.cpp webkitgtk-2.44.0/Source/WebCore/platform/mediastream/RealtimeMediaSource.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/RealtimeMediaSource.cpp	2024-03-16 06:45:50.540671000 +0000
++++ webkitgtk-2.44.0/Source/WebCore/platform/mediastream/RealtimeMediaSource.cpp	2026-11-08 09:54:13.240728519 +0000
+@@ -58,6 +58,10 @@
+ #include "VideoFrameGStreamer.h"
+ #endif
+ 
++#if !USE(GSTREAMER) && !PLATFORM(COCOA)
++#include "VideoFrame.h" // riscos: VideoFrame and VideoFrameRotation, without GStreamer
++#endif
++
+ namespace WebCore {
+ 
+ struct VideoFrameAdaptor {
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/RealtimeMediaSourceCenterRISCOS.cpp webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/RealtimeMediaSourceCenterRISCOS.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/RealtimeMediaSourceCenterRISCOS.cpp	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/RealtimeMediaSourceCenterRISCOS.cpp	2026-11-08 06:36:04.851426564 +0000
+@@ -0,0 +1,90 @@
++/*
++ * riscos: no capture devices yet. WebRTC (ENABLE_WEB_RTC) needs
++ * ENABLE_MEDIA_STREAM, whose capture factories GTK's port gets from
++ * GStreamer; on RISC OS there is no camera interface, and the microphone
++ * isn't done. getUserMedia() and getDisplayMedia() find no devices.
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
++ */
++#include "config.h"
++
++#if ENABLE(MEDIA_STREAM) && USE(LIBDATACHANNEL)
++#include "RealtimeMediaSourceCenter.h"
++
++#include "CaptureDeviceManager.h"
++#include "DisplayCaptureManager.h"
++#include "RealtimeMediaSourceFactory.h"
++#include <wtf/NeverDestroyed.h>
++
++namespace WebCore {
++
++namespace {
++
++class NoCaptureDevices final : public CaptureDeviceManager {
++public:
++    const Vector<CaptureDevice>& captureDevices() final { return m_devices; }
++private:
++    Vector<CaptureDevice> m_devices;
++};
++
++class NoDisplays final : public DisplayCaptureManager {
++public:
++    const Vector<CaptureDevice>& captureDevices() final { return m_devices; }
++private:
++    Vector<CaptureDevice> m_devices;
++};
++
++CaptureSourceOrError noDevice()
++{
++    return CaptureSourceOrError { CaptureSourceError { "No capture devices on RISC OS yet"_s, MediaAccessDenialReason::NoCaptureDevices } };
++}
++
++class NoAudioCapture final : public AudioCaptureFactory {
++public:
++    CaptureSourceOrError createAudioCaptureSource(const CaptureDevice&, MediaDeviceHashSalts&&, const MediaConstraints*, PageIdentifier) final { return noDevice(); }
++    CaptureDeviceManager& audioCaptureDeviceManager() final { return m_manager; }
++    const Vector<CaptureDevice>& speakerDevices() const final { return m_speakers; }
++private:
++    NoCaptureDevices m_manager;
++    Vector<CaptureDevice> m_speakers;
++};
++
++class NoVideoCapture final : public VideoCaptureFactory {
++public:
++    CaptureSourceOrError createVideoCaptureSource(const CaptureDevice&, MediaDeviceHashSalts&&, const MediaConstraints*, PageIdentifier) final { return noDevice(); }
++    CaptureDeviceManager& videoCaptureDeviceManager() final { return m_manager; }
++private:
++    NoCaptureDevices m_manager;
++};
++
++class NoDisplayCapture final : public DisplayCaptureFactory {
++public:
++    CaptureSourceOrError createDisplayCaptureSource(const CaptureDevice&, MediaDeviceHashSalts&&, const MediaConstraints*, PageIdentifier) final { return noDevice(); }
++    DisplayCaptureManager& displayCaptureDeviceManager() final { return m_manager; }
++private:
++    NoDisplays m_manager;
++};
++
++} // namespace
++
++AudioCaptureFactory& RealtimeMediaSourceCenter::defaultAudioCaptureFactory()
++{
++    static NeverDestroyed<NoAudioCapture> factory;
++    return factory.get();
++}
++
++VideoCaptureFactory& RealtimeMediaSourceCenter::defaultVideoCaptureFactory()
++{
++    static NeverDestroyed<NoVideoCapture> factory;
++    return factory.get();
++}
++
++DisplayCaptureFactory& RealtimeMediaSourceCenter::defaultDisplayCaptureFactory()
++{
++    static NeverDestroyed<NoDisplayCapture> factory;
++    return factory.get();
++}
++
++} // namespace WebCore
++
++#endif // ENABLE(MEDIA_STREAM) && USE(LIBDATACHANNEL)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mock/MockRealtimeAudioSource.cpp webkitgtk-2.44.0/Source/WebCore/platform/mock/MockRealtimeAudioSource.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/mock/MockRealtimeAudioSource.cpp	2024-03-16 06:45:50.552671200 +0000
++++ webkitgtk-2.44.0/Source/WebCore/platform/mock/MockRealtimeAudioSource.cpp	2026-11-08 09:54:40.900719907 +0000
+@@ -53,22 +53,11 @@
+ namespace WebCore {
+ 
+ #if !PLATFORM(MAC) && !PLATFORM(IOS_FAMILY) && !USE(GSTREAMER)
+-CaptureSourceOrError MockRealtimeAudioSource::create(String&& deviceID, String&& name, MediaDeviceHashSalts&& hashSalts, const MediaConstraints* constraints, PageIdentifier)
++CaptureSourceOrError MockRealtimeAudioSource::create(String&&, AtomString&&, MediaDeviceHashSalts&&, const MediaConstraints*, PageIdentifier)
+ {
+-#ifndef NDEBUG
+-    auto device = MockRealtimeMediaSourceCenter::mockDeviceWithPersistentID(deviceID);
+-    ASSERT(device);
+-    if (!device)
+-        return { "No mock microphone device"_s };
+-#endif
+-
+-    auto source = adoptRef(*new MockRealtimeAudioSource(WTFMove(deviceID), WTFMove(name), WTFMove(hashSalts)));
+-    if (constraints) {
+-        if (auto error = source->applyConstraints(*constraints))
+-            return CaptureSourceOrError({ WTFMove(error->invalidConstraint), MediaAccessDenialReason::InvalidConstraint });
+-    }
+-
+-    return CaptureSourceOrError(WTFMove(source));
++    // riscos: this port-independent version had gone out of date upstream
++    // (only Cocoa and GStreamer have mock sources); no mock microphone here
++    return CaptureSourceOrError { CaptureSourceError { "No mock microphone device"_s, MediaAccessDenialReason::NoCaptureDevices } };
+ }
+ #endif
+ 
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mock/MockRealtimeVideoSource.cpp webkitgtk-2.44.0/Source/WebCore/platform/mock/MockRealtimeVideoSource.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/mock/MockRealtimeVideoSource.cpp	2024-03-16 06:45:50.552671200 +0000
++++ webkitgtk-2.44.0/Source/WebCore/platform/mock/MockRealtimeVideoSource.cpp	2026-11-08 09:54:40.904674119 +0000
+@@ -52,22 +52,11 @@
+ namespace WebCore {
+ 
+ #if !PLATFORM(MAC) && !PLATFORM(IOS_FAMILY) && !USE(GSTREAMER)
+-CaptureSourceOrError MockRealtimeVideoSource::create(String&& deviceID, AtomString&& name, MediaDeviceHashSalts&& hashSalts, const MediaConstraints* constraints, PageIdentifier pageIdentifier)
++CaptureSourceOrError MockRealtimeVideoSource::create(String&&, AtomString&&, MediaDeviceHashSalts&&, const MediaConstraints*, PageIdentifier)
+ {
+-#ifndef NDEBUG
+-    auto device = MockRealtimeMediaSourceCenter::mockDeviceWithPersistentID(deviceID);
+-    ASSERT(device);
+-    if (!device)
+-        return { "No mock camera device"_s };
+-#endif
+-
+-    auto source = adoptRef(*new MockRealtimeVideoSource(WTFMove(deviceID), WTFMove(name), WTFMove(hashSalts), pageIdentifier));
+-    if (constraints) {
+-        if (auto error = source->applyConstraints(*constraints))
+-            return CaptureSourceOrError({ WTFMove(error->invalidConstraint), MediaAccessDenialReason::InvalidConstraint });
+-    }
+-
+-    return CaptureSourceOrError(RealtimeVideoSource::create(WTFMove(source)));
++    // riscos: this port-independent version had gone out of date upstream
++    // (only Cocoa and GStreamer have mock sources); no mock camera here
++    return CaptureSourceOrError { CaptureSourceError { "No mock camera device"_s, MediaAccessDenialReason::NoCaptureDevices } };
+ }
+ #endif
+ 
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/unix/SharedMemoryUnix.cpp webkitgtk-2.44.0/Source/WebCore/platform/unix/SharedMemoryUnix.cpp
 --- orig/webkitgtk-2.44.0/Source/WebCore/platform/unix/SharedMemoryUnix.cpp	2024-03-16 06:45:50.572671200 +0000
 +++ webkitgtk-2.44.0/Source/WebCore/platform/unix/SharedMemoryUnix.cpp	2026-11-01 07:49:34.089433300 +0000
@@ -2536,6 +5266,30 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/InjectedBundle/Injected
  #include <WebCore/MediaPlayerEnums.h>
  #include <wtf/Forward.h>
  
+diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/Storage/RemoteWorkerLibWebRTCProvider.h webkitgtk-2.44.0/Source/WebKit/WebProcess/Storage/RemoteWorkerLibWebRTCProvider.h
+--- orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/Storage/RemoteWorkerLibWebRTCProvider.h	2024-03-16 06:45:51.160670300 +0000
++++ webkitgtk-2.44.0/Source/WebKit/WebProcess/Storage/RemoteWorkerLibWebRTCProvider.h	2026-11-08 10:44:55.260725856 +0000
+@@ -31,6 +31,8 @@
+ #include <WebCore/LibWebRTCProvider.h>
+ #elif USE(GSTREAMER_WEBRTC)
+ #include <WebCore/GStreamerWebRTCProvider.h>
++#else
++#include <WebCore/WebRTCProvider.h> // riscos: libdatachannel's backend uses the plain provider
+ #endif
+ 
+ namespace WebKit {
+@@ -39,8 +41,10 @@
+ 
+ #if USE(LIBWEBRTC)
+ using LibWebRTCProviderBase = WebCore::LibWebRTCProvider;
+-#else
++#elif USE(GSTREAMER_WEBRTC)
+ using LibWebRTCProviderBase = WebCore::GStreamerWebRTCProvider;
++#else
++using LibWebRTCProviderBase = WebCore::WebRTCProvider;
+ #endif
+ 
+ class RemoteWorkerLibWebRTCProvider final : public LibWebRTCProviderBase {
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp	2024-03-16 06:45:51.188670200 +0000
 +++ webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp	2026-11-01 18:09:35.710438667 +0000
@@ -2627,16 +5381,33 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  
 diff -ruN orig/webkitgtk-2.44.0/Source/cmake/GStreamerChecks.cmake webkitgtk-2.44.0/Source/cmake/GStreamerChecks.cmake
 --- orig/webkitgtk-2.44.0/Source/cmake/GStreamerChecks.cmake	2024-03-16 06:45:51.284670000 +0000
-+++ webkitgtk-2.44.0/Source/cmake/GStreamerChecks.cmake	2026-11-07 23:14:43.017404777 +0000
-@@ -1,4 +1,7 @@
++++ webkitgtk-2.44.0/Source/cmake/GStreamerChecks.cmake	2026-11-08 07:59:09.734305925 +0000
+@@ -1,4 +1,9 @@
 -if (ENABLE_VIDEO OR ENABLE_WEB_AUDIO)
 +# riscos: USE_REEL plays media with reelcore (FFmpeg) instead of GStreamer
 +if (USE_REEL)
 +    SET_AND_EXPOSE_TO_BUILD(USE_REEL TRUE)
++    # No GStreamer at all: not its MediaRecorder either
++    SET_AND_EXPOSE_TO_BUILD(USE_GSTREAMER_TRANSCODER FALSE)
 +elseif (ENABLE_VIDEO OR ENABLE_WEB_AUDIO)
  
      if (PORT STREQUAL "WPE")
          find_package(WPEBackend_fdo 1.9.0)
+@@ -68,7 +73,13 @@
+       endif ()
+ endif ()
+ 
+-if (ENABLE_MEDIA_STREAM AND ENABLE_WEB_RTC)
++if (ENABLE_MEDIA_STREAM AND ENABLE_WEB_RTC AND USE_LIBDATACHANNEL)
++    # riscos: WebRTC by libdatachannel (on Mbed TLS), in place of GStreamer
++    # and libwebrtc
++    SET_AND_EXPOSE_TO_BUILD(USE_LIBDATACHANNEL TRUE)
++    SET_AND_EXPOSE_TO_BUILD(USE_LIBWEBRTC FALSE)
++    SET_AND_EXPOSE_TO_BUILD(USE_GSTREAMER_WEBRTC FALSE)
++elseif (ENABLE_MEDIA_STREAM AND ENABLE_WEB_RTC)
+     if (USE_GSTREAMER_WEBRTC)
+         SET_AND_EXPOSE_TO_BUILD(USE_LIBWEBRTC FALSE)
+ 
 diff -ruN orig/webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake
 --- orig/webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake	2024-03-16 06:45:51.284670000 +0000
 +++ webkitgtk-2.44.0/Source/cmake/OptionsJSCOnly.cmake	2026-10-21 18:53:05.465634811 +0100
@@ -3144,7 +5915,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.4
  void browser_tab_toggle_inspector(BrowserTab *tab)
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c	2024-03-16 06:45:51.328670000 +0000
-+++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c	2026-11-08 03:06:51.627462046 +0000
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c	2026-11-08 08:33:54.685095604 +0000
 @@ -33,6 +33,9 @@
  #include "BrowserDownloadsBar.h"
  #include "BrowserSettingsDialog.h"
@@ -3155,7 +5926,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  #include <gdk/gdkkeysyms.h>
  #include <string.h>
  
-@@ -67,6 +70,10 @@
+@@ -67,13 +70,21 @@
      guint resetEntryProgressTimeoutId;
      gchar *sessionFile;
      GdkRGBA backgroundColor;
@@ -3166,7 +5937,18 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  };
  
  struct _BrowserWindowClass {
-@@ -379,6 +386,9 @@
+     GtkApplicationWindowClass parent;
+ };
+ 
++#ifdef __riscos__
++static const char *defaultWindowTitle = "Strada"; /* riscos: the application's name */
++#else
+ static const char *defaultWindowTitle = "WebKitGTK MiniBrowser";
++#endif
+ static const gdouble minimumZoomLevel = 0.5;
+ static const gdouble maximumZoomLevel = 3;
+ static const gdouble defaultZoomLevel = 1;
+@@ -379,6 +390,9 @@
  {
      BrowserWindow *window = BROWSER_WINDOW(userData);
      browserWindowSaveSession(window);
@@ -3176,7 +5958,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  
      GSList *webViews = NULL;
      int n = gtk_notebook_get_n_pages(GTK_NOTEBOOK(window->notebook));
-@@ -548,6 +558,13 @@
+@@ -548,6 +562,13 @@
  
  static void webViewMouseTargetChanged(WebKitWebView *webView, WebKitHitTestResult *hitTestResult, guint mouseModifiers, BrowserWindow *window)
  {
@@ -3190,7 +5972,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
      if (!webkit_hit_test_result_context_is_link(hitTestResult)) {
          browserWindowSetStatusText(window, NULL);
          return;
-@@ -783,7 +800,13 @@
+@@ -783,7 +804,13 @@
          return;
  
      browser_window_append_view(window, WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,
@@ -3204,7 +5986,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  #if GTK_CHECK_VERSION(3, 98, 0)
          "network-session", window->networkSession,
  #endif
-@@ -1250,6 +1273,210 @@
+@@ -1250,6 +1277,210 @@
  #endif
  }
  
@@ -3415,7 +6197,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint tabIndex, BrowserWindow *window)
  {
      if (window->activeTab == tab)
-@@ -1292,6 +1519,11 @@
+@@ -1292,6 +1523,11 @@
      g_signal_connect(webView, "load-failed", G_CALLBACK(webViewLoadFailed), window);
      g_signal_connect(webView, "decide-policy", G_CALLBACK(webViewDecidePolicy), window);
      g_signal_connect(webView, "mouse-target-changed", G_CALLBACK(webViewMouseTargetChanged), window);
@@ -3427,7 +6209,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
      g_signal_connect(webView, "notify::zoom-level", G_CALLBACK(webViewZoomLevelChanged), window);
      g_signal_connect(webView, "notify::favicon", G_CALLBACK(faviconChanged), window);
      g_signal_connect(webView, "enter-fullscreen", G_CALLBACK(webViewEnterFullScreen), window);
-@@ -1341,6 +1573,18 @@
+@@ -1341,6 +1577,18 @@
      g_object_unref(sectionItem);
      g_object_unref(section);
  
@@ -3446,7 +6228,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
      section = g_menu_new();
      g_menu_insert(section, -1, "_New Private Window", "win.open-private-window");
      g_menu_insert(section, -1, "_Print…", "win.print");
-@@ -1358,8 +1602,12 @@
+@@ -1358,8 +1606,12 @@
      g_object_unref(menu);
  
      gtk_menu_button_set_popover(GTK_MENU_BUTTON(parent), popover);
@@ -3459,7 +6241,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  static const GActionEntry actions[] = {
      { "reload", reloadPage, NULL, NULL, NULL, { 0 } },
      { "reload-no-cache", reloadPageIgnoringCache, NULL, NULL, NULL, { 0 } },
-@@ -1381,6 +1629,14 @@
+@@ -1381,6 +1633,14 @@
      { "print", printPage, NULL, NULL, NULL, { 0 } },
      { "close", browserWindowTryCloseCurrentWebView, NULL, NULL, NULL, { 0 } },
      { "quit", browserWindowTryClose, NULL, NULL, NULL, { 0 } },
@@ -3474,7 +6256,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  };
  
  static void browser_window_init(BrowserWindow *window)
-@@ -1439,6 +1695,9 @@
+@@ -1439,6 +1699,9 @@
      g_signal_connect_swapped(window->uriEntry, "activate", G_CALLBACK(activateUriEntryCallback), (gpointer)window);
      gtk_entry_set_icon_activatable(GTK_ENTRY(window->uriEntry), GTK_ENTRY_ICON_PRIMARY, FALSE);
      updateUriEntryIcon(window);
@@ -3484,7 +6266,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  #if GTK_CHECK_VERSION(3, 98, 5)
      gtk_box_append(GTK_BOX(toolbar), window->uriEntry);
  #else
-@@ -1594,6 +1853,17 @@
+@@ -1594,6 +1857,17 @@
      browser_tab_load_uri(window->activeTab, uri);
  }
  
@@ -3543,7 +6325,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/CMakeLists.txt webkitgtk-2
      BrowserSettingsDialog.c
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2024-03-16 06:45:51.328670000 +0000
-+++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2026-11-08 02:27:16.854705299 +0000
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2026-11-08 08:33:54.678783090 +0000
 @@ -39,7 +39,7 @@
  #include <webkit2/webkit2.h>
  #endif
@@ -3590,7 +6372,22 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
      if (editorMode)
          webkit_web_view_set_editable(webView, TRUE);
  
-@@ -931,6 +952,22 @@
+@@ -653,7 +674,13 @@
+ 
+     path = webkit_uri_scheme_request_get_path(request);
+     if (!g_strcmp0(path, "minibrowser")) {
+-        contents = g_strdup_printf("<html><body><h1>WebKitGTK MiniBrowser</h1><p>The test browser of WebKitGTK</p><p>WebKit version: %d.%d.%d</p></body></html>",
++        contents = g_strdup_printf(
++#ifdef __riscos__
++            "<html><body><h1>Strada</h1><p>A web browser for RISC OS: WebKitGTK's MiniBrowser</p>"
++#else
++            "<html><body><h1>WebKitGTK MiniBrowser</h1><p>The test browser of WebKitGTK</p>"
++#endif
++            "<p>WebKit version: %d.%d.%d</p></body></html>",
+             webkit_get_major_version(),
+             webkit_get_minor_version(),
+             webkit_get_micro_version());
+@@ -931,6 +958,22 @@
          browser_window_set_background_color(mainWindow, backgroundColor);
  
      GtkWidget *firstTab = NULL;
@@ -3613,7 +6410,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
      if (uriArguments) {
          int i;
  
-@@ -972,8 +1009,220 @@
+@@ -972,8 +1015,227 @@
      gtk_widget_show(GTK_WIDGET(mainWindow));
  }
  
@@ -3621,6 +6418,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
 +/* riscos: settings, fonts, the Log and file names as riscos-gtk programs
 +   have them (<MiniBrowser$Dir> is set by !Run) */
 +#include <riscos-gtk/app.h>
++#include <gdk/riscos/gdkriscoswimp.h>
 +/* GIO's TLS (https) through RISC OS's AcornSSL module (riscos-webkit's
 +   gio-acornssl) */
 +#include <gio-acornssl.h>
@@ -3792,6 +6590,12 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
 +            given[i] = g_strdup((*argv)[i]);
 +
 +    riscos_gtk_app_init("MiniBrowser", argc, argv);
++    /* The application is !Strada; MiniBrowser stays the name inside it
++       (MiniBrowser$Dir, <Choices$Write>.MiniBrowser, the scrap folder).
++       riscos-gtk names the Wimp task after the application name. */
++    g_set_application_name("Strada");
++    gdk_riscos_iconbar_set_sprite("!strada");
++    gdk_riscos_iconbar_set_info("Strada", "Web browser (WebKit)", "Andrew Youll", NULL);
 +
 +    for (int i = 1; i < count; i++) {
 +        if (given[i] && *argc == count)
@@ -3834,7 +6638,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
  #if ENABLE_DEVELOPER_MODE
      g_setenv("WEBKIT_INJECTED_BUNDLE_PATH", WEBKIT_INJECTED_BUNDLE_PATH, FALSE);
  #endif
-@@ -989,7 +1238,7 @@
+@@ -989,7 +1251,7 @@
  #if !GTK_CHECK_VERSION(3, 98, 0)
      g_option_context_add_group(context, gtk_get_option_group(TRUE));
  #endif
@@ -3843,7 +6647,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
      g_option_context_add_group(context, gst_init_get_option_group());
  #endif
  
-@@ -997,6 +1246,11 @@
+@@ -997,6 +1259,14 @@
      webkit_settings_set_enable_developer_extras(webkitSettings, TRUE);
      webkit_settings_set_enable_webgl(webkitSettings, TRUE);
      webkit_settings_set_enable_media_stream(webkitSettings, TRUE);
@@ -3851,6 +6655,9 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
 +    /* riscos: pages drawn by the processor into shared memory, for now
 +       (no EGL compositing until riscos-mesa's surfaceless display is checked) */
 +    webkit_settings_set_hardware_acceleration_policy(webkitSettings, WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER);
++    /* riscos: RTCPeerConnection and data channels (libdatachannel), in the
++       WEBRTC=1 build; off in WebKitGTK unless asked for */
++    webkit_settings_set_enable_webrtc(webkitSettings, TRUE);
 +#endif
      if (!addSettingsGroupToContext(context, webkitSettings))
          g_clear_object(&webkitSettings);

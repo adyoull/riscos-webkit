@@ -1,6 +1,7 @@
 #!/bin/sh -e
 # WebKitGTK 2.44 (GTK 3) for RISC OS, on the riscos-gtk SDK, with a small
-# feature set to start: no media (video, audio, WebRTC), no WebGL, no
+# feature set to start: no media (video, audio, WebRTC; see MEDIA and
+# WEBRTC below), no WebGL, no
 # sandbox, no spell-check. JavaScript through WebKit's JIT (baseline and
 # DFG; WebKit's 32-bit ARM JIT needs the whole build to be Thumb-2), or with
 # JIT=0 interpreted only (CLoop, ARM code), in a build folder of its own.
@@ -35,13 +36,27 @@ if [ "${MEDIA:-0}" = 1 ]; then
   B=$B-media
   REEL_DEVKIT=${REEL_DEVKIT:-$WORK/ffmpeg-devkit}
   [ -f "$REEL_DEVKIT/lib/libreelcore.a" ] || { echo "no riscos-ffmpeg devkit in $REEL_DEVKIT" >&2; exit 1; }
-  MEDIA_OPTS="-DENABLE_VIDEO=ON -DENABLE_MEDIA_SOURCE=ON -DUSE_REEL=ON -DUSE_GSTREAMER_GL=OFF -DUSE_GSTREAMER_TEXT_SINK=OFF"
+  # Web Audio too: output through SharedSoundBuffer, decoding and FFTs by
+  # FFmpeg (Source/WebCore/platform/audio/riscos)
+  MEDIA_OPTS="-DENABLE_VIDEO=ON -DENABLE_MEDIA_SOURCE=ON -DENABLE_WEB_AUDIO=ON -DUSE_REEL=ON -DUSE_GSTREAMER_GL=OFF -DUSE_GSTREAMER_TEXT_SINK=OFF"
   INC_REEL="-isystem $REEL_DEVKIT/include"
   # reelcore's SDL2 audio calls, answered "no SDL" (build/reel/sdl-none.c)
   mkdir -p "$WORK"
   NOSDL=$WORK/reel-sdl-none.o
   [ "$NOSDL" -nt build/reel/sdl-none.c ] || arm-riscos-gnueabihf-gcc -O2 -c build/reel/sdl-none.c -o "$NOSDL" || exit 1
   MEDIA_LIBS="$NOSDL -L$REEL_DEVKIT/lib -lreelcore -lavformat -lavfilter -lavcodec -lpostproc -lswscale -lswresample -lavutil -lvcdec -lhevcdec -ldav1d -lopus -lvorbisenc -lvorbis -logg -lmp3lame -lx264 -lz"
+fi
+# WEBRTC=1 (with MEDIA=1): RTCPeerConnection and data channels by
+# libdatachannel (build/build-webrtc-deps.sh: Mbed TLS, libjuice, usrsctp,
+# libSRTP), in a build folder of its own. No capture devices yet.
+RTC_OPTS="-DENABLE_MEDIA_STREAM=OFF -DENABLE_WEB_RTC=OFF"
+RTC_LIBS=
+if [ "${WEBRTC:-0}" = 1 ]; then
+  [ "${MEDIA:-0}" = 1 ] || { echo "WEBRTC=1 needs MEDIA=1" >&2; exit 1; }
+  [ -f "$P/lib/libdatachannel.a" ] || { echo "run build/build-webrtc-deps.sh first" >&2; exit 1; }
+  B=$B-rtc
+  RTC_OPTS="-DENABLE_MEDIA_STREAM=ON -DENABLE_WEB_RTC=ON -DUSE_LIBDATACHANNEL=ON -DUSE_GSTREAMER_WEBRTC=OFF -DLIBDATACHANNEL_INCLUDE_DIR=$P/include/libdatachannel"
+  RTC_LIBS="-ldatachannel -ljuice -lusrsctp -lsrtp2 -lmbedtls -lmbedx509 -lmbedcrypto"
 fi
 SRC=$S/webkitgtk-$WEBKIT_VERSION
 step=${1:-all}
@@ -69,7 +84,7 @@ fi
 # every library's full --static list goes at the end of every link line.
 PCS="gtk+-3.0 libsoup-3.0 libxml-2.0 sqlite3 libwebp libwebpdemux harfbuzz-icu icu-uc icu-i18n egl glesv2 epoxy libgcrypt libtasn1 libpsl libnghttp2 fontconfig freetype2 libpng libjpeg zlib"
 # gio-acornssl (build/build-gio-acornssl.sh) first: it needs GIO.
-STATIC_LIBS="$MEDIA_LIBS -lgio-acornssl $($PKG_CONFIG --libs $PCS | sed "s/ -pthread//g") -lgpg-error -lstdc++ -lm"
+STATIC_LIBS="$RTC_LIBS $MEDIA_LIBS -lgio-acornssl $($PKG_CONFIG --libs $PCS | sed "s/ -pthread//g") -lgpg-error -lstdc++ -lm"
 MAP="-fmacro-prefix-map=$SRC=webkit-$WEBKIT_VERSION -fmacro-prefix-map=$B=build -ffile-prefix-map=$SRC=webkit-$WEBKIT_VERSION -ffile-prefix-map=$B=build"
 INC="-isystem $UL_INC ${INC_REEL:-}"
 # Each function and object in a section of its own, and the link keeps only
@@ -96,8 +111,8 @@ cmake -G Ninja -S "$SRC" -B "$B" \
   -DUSE_JPEGXL=OFF \
   -DENABLE_BUBBLEWRAP_SANDBOX=OFF -DENABLE_GAMEPAD=OFF -DENABLE_SPELLCHECK=OFF \
   -DENABLE_WEBDRIVER=OFF -DENABLE_PDFJS=OFF -DENABLE_MINIBROWSER=ON \
-  $MEDIA_OPTS -DENABLE_WEB_AUDIO=OFF -DENABLE_MEDIA_STREAM=OFF \
-  -DENABLE_WEB_RTC=OFF -DENABLE_WEB_CODECS=OFF -DENABLE_SPEECH_SYNTHESIS=OFF \
+  -DENABLE_WEB_AUDIO=OFF $MEDIA_OPTS $RTC_OPTS \
+  -DENABLE_WEB_CODECS=OFF -DENABLE_SPEECH_SYNTHESIS=OFF \
   -DENABLE_WEBGL=OFF -DENABLE_XSLT=OFF -DENABLE_GEOLOCATION=OFF \
   -DENABLE_ACCESSIBILITY=OFF \
   $ENGINE \

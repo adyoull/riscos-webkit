@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<!-- riscos-webkit: Web Audio checks that don't need ears. Offline rendering
+     (an oscillator, a convolver, the HRTF panner), the analyser's FFT,
+     decodeAudioData of a WAV made here, and a live AudioContext playing a
+     tone (heard, if SharedSoundBuffer is there). Copyright (c) 2026 Andrew
+     Youll. BSD-2-Clause. -->
+<html><head><meta charset="utf-8"><title>Web Audio checks</title>
+<style>
+body { font: 16px sans-serif; margin: 16px; }
+h1 { font-size: 22px; }
+#result { font-size: 28px; font-weight: bold; margin: 12px 0; }
+.pass { color: #080; } .fail { color: #c00; }
+li { margin: 4px 0; }
+</style></head>
+<body>
+<h1>Web Audio</h1>
+<button id="play" style="font-size:20px">Play a tone (live check)</button>
+<div id="result">Running…</div>
+<ol id="checks"></ol>
+<script>
+let failures = 0;
+function check(name, ok, detail) {
+  const li = document.createElement('li');
+  li.className = ok ? 'pass' : 'fail';
+  li.textContent = (ok ? 'PASS ' : 'FAIL ') + name + (detail ? ' — ' + detail : '');
+  document.getElementById('checks').appendChild(li);
+  if (!ok) failures++;
+}
+const rms = (a, from = 0, to = a.length) => { let s = 0; for (let i = from; i < to; i++) s += a[i] * a[i]; return Math.sqrt(s / (to - from)); };
+
+// A WAV file (16-bit mono, 44.1 kHz, a 440 Hz tone), for decodeAudioData
+function makeWav() {
+  const rate = 44100, n = rate / 2, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+  const str = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  str(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); str(8, 'WAVEfmt '); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.round(Math.sin(2 * Math.PI * 440 * i / rate) * 16000), true);
+  return buf;
+}
+
+async function run() {
+  check('AudioContext exists', !!window.AudioContext, typeof window.AudioContext);
+  const t0 = performance.now();
+
+  // 1. Offline oscillator: 1 kHz sine at 48 kHz, amplitude 0.5
+  {
+    const ctx = new OfflineAudioContext(1, 4800, 48000);
+    const osc = ctx.createOscillator(); const g = ctx.createGain(); g.gain.value = 0.5;
+    osc.frequency.value = 1000; osc.connect(g).connect(ctx.destination); osc.start();
+    const b = await ctx.startRendering(); const d = b.getChannelData(0);
+    const r = rms(d, 480);
+    check('Offline oscillator, 1 kHz sine', Math.abs(r - 0.5 / Math.SQRT2) < 0.01, 'RMS ' + r.toFixed(4) + ' (0.3536 expected)');
+  }
+
+  // 2. Analyser FFT (the FFT): a 3 kHz tone's peak bin
+  {
+    const ctx = new OfflineAudioContext(1, 48000, 48000);
+    const osc = ctx.createOscillator(); osc.frequency.value = 3000;
+    const an = ctx.createAnalyser(); an.fftSize = 2048; an.smoothingTimeConstant = 0;
+    osc.connect(an).connect(ctx.destination); osc.start();
+    const bins = new Float32Array(an.frequencyBinCount);
+    await ctx.startRendering(); // the analyser keeps the last 2048 samples
+    an.getFloatFrequencyData(bins);
+    let best = 0; for (let i = 1; i < bins.length; i++) if (bins[i] > bins[best]) best = i;
+    const expected = Math.round(3000 / (48000 / 2048));
+    check('Analyser FFT peak', Math.abs(best - expected) <= 1, 'bin ' + best + ' (' + expected + ' expected), ' + bins[best].toFixed(1) + ' dB');
+  }
+
+  // 3. Convolver: an impulse response of a single 0.5 at sample <at>
+  //    delays and halves the input. WebKit convolves the first 128 frames of
+  //    a response directly (DirectConvolver, its shared code) and the rest
+  //    by FFT (here, FFmpeg's): one check each.
+  for (const [at, name] of [[200, 'Convolver, FFT stage (echo at 200)'], [100, 'Convolver, direct stage (echo at 100; WebKit\'s shared code)']]) {
+    const ctx = new OfflineAudioContext(1, 9600, 48000);
+    const ir = ctx.createBuffer(1, 512, 48000); ir.getChannelData(0)[at] = 0.5;
+    const conv = ctx.createConvolver(); conv.normalize = false; conv.buffer = ir;
+    const src = ctx.createBufferSource(); const b = ctx.createBuffer(1, 4800, 48000);
+    b.getChannelData(0)[1000] = 1; src.buffer = b;
+    src.connect(conv).connect(ctx.destination); src.start();
+    const out = (await ctx.startRendering()).getChannelData(0);
+    let peak = 0; for (let i = 0; i < out.length; i++) if (Math.abs(out[i]) > Math.abs(out[peak])) peak = i;
+    let sum = 0; for (let i = 0; i < out.length; i++) sum += out[i];
+    const near = [-2, -1, 1, 2].map((d) => out[peak + d].toFixed(3)).join(' ');
+    check(name, peak == 1000 + at && Math.abs(out[peak] - 0.5) < 0.01, 'peak ' + out[peak].toFixed(4) + ' at ' + peak + ' (0.5 at ' + (1000 + at) + ' expected); around it ' + near + '; sum ' + sum.toFixed(4) + ', ' + b.numberOfChannels + '-channel source');
+  }
+
+  // 4. HRTF panner (loads the HRTF responses, Composite.wav, by the decoder)
+  {
+    const ctx = new OfflineAudioContext(2, 48000, 48000);
+    const osc = ctx.createOscillator(); osc.frequency.value = 500;
+    const p = ctx.createPanner(); p.panningModel = 'HRTF'; p.positionX.value = 5; p.positionZ.value = 0;
+    osc.connect(p).connect(ctx.destination); osc.start();
+    const b = await ctx.startRendering();
+    const l = rms(b.getChannelData(0), 24000), r = rms(b.getChannelData(1), 24000);
+    check('HRTF panner, source on the right', r > l * 1.5 && r > 0.01, 'left ' + l.toFixed(4) + ', right ' + r.toFixed(4));
+  }
+
+  // 5. decodeAudioData of a WAV, resampled to the context's 48 kHz
+  {
+    const ctx = new OfflineAudioContext(1, 48000, 48000);
+    const b = await ctx.decodeAudioData(makeWav());
+    const d = b.getChannelData(0);
+    check('decodeAudioData (WAV, 44.1 to 48 kHz)', b.sampleRate == 48000 && Math.abs(b.duration - 0.5) < 0.01 && Math.abs(rms(d, 1000, d.length - 1000) - 16000 / 32768 / Math.SQRT2) < 0.02,
+      b.sampleRate + ' Hz, ' + b.duration.toFixed(3) + ' s, ' + b.numberOfChannels + ' channel(s)');
+  }
+
+  // 6. A live context, from a click (sound starts only from a user gesture):
+  //    a one-second tone (heard through SharedSoundBuffer)
+  check('Offline checks done; click "Play a tone" for the live one', true);
+  await new Promise((resolve) => {
+    document.getElementById('play').onclick = () => {
+      const ctx = new AudioContext();
+      const osc = ctx.createOscillator(); const g = ctx.createGain(); g.gain.value = 0.2;
+      osc.connect(g).connect(ctx.destination);
+      osc.start(); osc.stop(ctx.currentTime + 1);
+      ctx.resume().catch(() => { });
+      check('AudioContext sample rate', ctx.sampleRate > 0, ctx.sampleRate + ' Hz');
+      setTimeout(() => {
+        check('AudioContext runs (currentTime moves)', ctx.currentTime > 0.5, 'state ' + ctx.state + ', currentTime ' + ctx.currentTime.toFixed(2) + ' s');
+        resolve();
+      }, 2000);
+    };
+  });
+
+  const r = document.getElementById('result');
+  r.textContent = (failures ? 'FAIL: ' + failures + ' check(s)' : 'PASS: all checks') + ' in ' + Math.round(performance.now() - t0) + ' ms';
+  r.className = failures ? 'fail' : 'pass';
+  document.title = (failures ? 'FAIL' : 'PASS') + ': Web Audio';
+}
+run().catch((e) => { check('exception', false, String(e)); document.getElementById('result').textContent = 'FAIL: ' + e; document.title = 'FAIL: Web Audio'; });
+</script>
+</body></html>

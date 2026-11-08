@@ -1,0 +1,247 @@
+--- a/deps/libjuice/src/random.c
++++ b/deps/libjuice/src/random.c
+@@ -49,6 +49,23 @@
+ 	return !status ? 0 : -1;
+ }
+ 
++#elif defined(__riscos__)
++
++#include <stdio.h>
++
++// RISC OS: the CryptRandom module, through UnixLib's /dev/urandom
++static int random_bytes(void *buf, size_t size) {
++	FILE *f = fopen("/dev/urandom", "rb");
++	if (!f) {
++		JLOG_WARN("Opening /dev/urandom failed");
++		return -1;
++	}
++	setbuf(f, NULL);
++	size_t n = fread(buf, 1, size, f);
++	fclose(f);
++	return n == size ? 0 : -1;
++}
++
+ #else
+ static int random_bytes(void *buf, size_t size) {
+ 	(void)buf;
+--- a/deps/libjuice/src/socket.h
++++ b/deps/libjuice/src/socket.h
+@@ -81,8 +81,11 @@
+ #define NO_PMTUDISC
+ #endif
+ 
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || defined(__riscos__) // RISC OS: no getifaddrs, SIOCGIFCONF instead
+ #define NO_IFADDRS
++#ifndef AI_ADDRCONFIG
++#define AI_ADDRCONFIG 0
++#endif
+ #else
+ #include <ifaddrs.h>
+ #endif
+--- a/deps/libjuice/src/udp.c
++++ b/deps/libjuice/src/udp.c
+@@ -546,6 +546,63 @@
+ 
+ 	freeifaddrs(ifas);
+ 
++#elif defined(__riscos__)
++	// RISC OS: the Internet module's SIOCGIFCONF is BSD 4.4's, request 36
++	// (UnixLib's header has another number), its records variable length
++	// (sa_len). Failing that, the address the default route goes from.
++	char buf[4096];
++	struct ifconf ifc;
++	memset(&ifc, 0, sizeof(ifc));
++	ifc.ifc_len = sizeof(buf);
++	ifc.ifc_buf = buf;
++	if (ioctlsocket(sock, _IOWR('i', 36, struct ifconf), &ifc) == 0 ||
++	    (ifc.ifc_len = sizeof(buf), ioctlsocket(sock, SIOCGIFCONF, &ifc) == 0)) {
++		char *p = buf, *e = buf + ifc.ifc_len;
++		while (p + IFNAMSIZ + sizeof(struct sockaddr) <= e) {
++			struct sockaddr *sa = (struct sockaddr *)(p + IFNAMSIZ);
++			size_t salen = sa->sa_len > sizeof(struct sockaddr) ? sa->sa_len : sizeof(struct sockaddr);
++			socklen_t len;
++			if (sa->sa_family == AF_INET && !addr_is_local(sa) && (len = addr_get_len(sa)) > 0 &&
++			    !has_duplicate_addr(sa, records, current - records)) {
++				++ret;
++				if (current != end) {
++					memcpy(&current->addr, sa, len);
++					current->len = len;
++					addr_set_port((struct sockaddr *)&current->addr, port);
++					++current;
++				}
++			}
++			p += IFNAMSIZ + salen;
++		}
++	} else {
++		JLOG_WARN("ioctl for SIOCGIFCONF failed, errno=%d", sockerrno);
++	}
++	if (ret == 0) {
++		struct sockaddr_in sin;
++		memset(&sin, 0, sizeof(sin));
++		sin.sin_len = sizeof(sin);
++		sin.sin_family = AF_INET;
++		sin.sin_port = htons(9);
++		sin.sin_addr.s_addr = htonl(0xC0000201); // 192.0.2.1, a documentation address: no packet is sent
++		socket_t s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
++		struct sockaddr_in local;
++		socklen_t local_len = sizeof(local);
++		if (s != INVALID_SOCKET && connect(s, (const struct sockaddr *)&sin, sizeof(sin)) == 0 &&
++		    getsockname(s, (struct sockaddr *)&local, &local_len) == 0 &&
++		    !addr_is_local((struct sockaddr *)&local) && local.sin_addr.s_addr != 0) {
++			++ret;
++			if (current != end) {
++				memcpy(&current->addr, &local, sizeof(local));
++				current->len = sizeof(local);
++				addr_set_port((struct sockaddr *)&current->addr, port);
++				++current;
++			}
++		} else {
++			JLOG_WARN("No local address from the default route, errno=%d", sockerrno);
++		}
++		if (s != INVALID_SOCKET)
++			closesocket(s);
++	}
+ #else // NO_IFADDRS defined
+ 	char buf[4096];
+ 	struct ifconf ifc;
+--- a/deps/usrsctp/usrsctplib/CMakeLists.txt
++++ b/deps/usrsctp/usrsctplib/CMakeLists.txt
+@@ -79,7 +79,7 @@
+ 	set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wno-deprecated-declarations")
+ endif ()
+ 
+-if (CMAKE_SYSTEM_NAME MATCHES "Linux")
++if (CMAKE_SYSTEM_NAME MATCHES "Linux" OR CMAKE_SYSTEM_NAME MATCHES "RISCOS")
+ 	add_definitions(-D_GNU_SOURCE)
+ endif ()
+ 
+--- a/deps/usrsctp/usrsctplib/netinet/sctp_os_userspace.h
++++ b/deps/usrsctp/usrsctplib/netinet/sctp_os_userspace.h
+@@ -516,7 +516,7 @@
+ #if !defined(_WIN32)
+ #include <netinet/ip6.h>
+ #endif
+-#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__linux__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(_WIN32) || defined(__EMSCRIPTEN__)
++#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__linux__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(_WIN32) || defined(__EMSCRIPTEN__) || defined(__riscos__)
+ #include "user_ip6_var.h"
+ #else
+ #include <netinet6/ip6_var.h>
+@@ -1152,7 +1152,7 @@
+ 	        in.s_addr == htonl(INADDR_ANY));
+ }
+ 
+-#if defined(__APPLE__) || defined(__DragonFly__) || defined(__linux__) || defined(__native_client__) || defined(__NetBSD__) || defined(_WIN32) || defined(__Fuchsia__) || defined(__EMSCRIPTEN__)
++#if defined(__APPLE__) || defined(__DragonFly__) || defined(__linux__) || defined(__native_client__) || defined(__NetBSD__) || defined(_WIN32) || defined(__Fuchsia__) || defined(__EMSCRIPTEN__) || defined(__riscos__)
+ int
+ timingsafe_bcmp(const void *, const void *, size_t);
+ #endif
+--- a/deps/usrsctp/usrsctplib/netinet/sctp_userspace.c
++++ b/deps/usrsctp/usrsctplib/netinet/sctp_userspace.c
+@@ -137,7 +137,7 @@
+ }
+ #endif
+ 
+-#if defined(__APPLE__) || defined(__DragonFly__) || defined(__linux__) || defined(__native_client__) || defined(__NetBSD__) || defined(__QNX__) || defined(_WIN32) || defined(__Fuchsia__) || defined(__EMSCRIPTEN__)
++#if defined(__APPLE__) || defined(__DragonFly__) || defined(__linux__) || defined(__native_client__) || defined(__NetBSD__) || defined(__QNX__) || defined(_WIN32) || defined(__Fuchsia__) || defined(__EMSCRIPTEN__) || defined(__riscos__)
+ int
+ timingsafe_bcmp(const void *b1, const void *b2, size_t n)
+ {
+--- a/deps/usrsctp/usrsctplib/netinet/sctp_usrreq.c
++++ b/deps/usrsctp/usrsctplib/netinet/sctp_usrreq.c
+@@ -7953,7 +7953,7 @@
+ #if defined(__Userspace__)
+ 	/* TODO __Userspace__ falls into this code for IPv6 stuff at the moment... */
+ #endif
+-#if !defined(_WIN32) && !defined(__linux__) && !defined(__EMSCRIPTEN__)
++#if !defined(_WIN32) && !defined(__linux__) && !defined(__EMSCRIPTEN__) && !defined(__riscos__)
+ 	switch (addr->sa_family) {
+ #ifdef INET6
+ 	case AF_INET6:
+--- a/deps/usrsctp/usrsctplib/user_environment.c
++++ b/deps/usrsctp/usrsctplib/user_environment.c
+@@ -172,7 +172,7 @@
+ {
+ 	return;
+ }
+-#elif (defined(__ANDROID__) && (__ANDROID_API__ < 28)) || defined(__QNX__) || defined(__EMSCRIPTEN__)
++#elif (defined(__ANDROID__) && (__ANDROID_API__ < 28)) || defined(__QNX__) || defined(__EMSCRIPTEN__) || defined(__riscos__)
+ #include <fcntl.h>
+ 
+ static int fd = -1;
+--- a/deps/usrsctp/usrsctplib/user_ip6_var.h
++++ b/deps/usrsctp/usrsctplib/user_ip6_var.h
+@@ -87,7 +87,7 @@
+ #if defined(_WIN32)
+ #define s6_addr16 u.Word
+ #endif
+-#if !defined(_WIN32) && !defined(__linux__) && !defined(__EMSCRIPTEN__)
++#if !defined(_WIN32) && !defined(__linux__) && !defined(__EMSCRIPTEN__) && !defined(__riscos__)
+ #define s6_addr8  __u6_addr.__u6_addr8
+ #define s6_addr16 __u6_addr.__u6_addr16
+ #define s6_addr32 __u6_addr.__u6_addr32
+--- a/deps/usrsctp/usrsctplib/user_socketvar.h
++++ b/deps/usrsctp/usrsctplib/user_socketvar.h
+@@ -54,7 +54,7 @@
+ #define SS_CANTRCVMORE 0x020
+ #define SS_CANTSENDMORE 0x010
+ 
+-#if defined(__APPLE__) || defined(__DragonFly__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(_WIN32) || defined(__native_client__)
++#if defined(__APPLE__) || defined(__DragonFly__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(_WIN32) || defined(__native_client__) || defined(__riscos__)
+ #define UIO_MAXIOV 1024
+ #define ERESTART (-1)
+ #endif
+--- a/deps/usrsctp/usrsctplib/usrsctp.h
++++ b/deps/usrsctp/usrsctplib/usrsctp.h
+@@ -120,7 +120,8 @@
+  * tune with other sockaddr_* structures.
+  */
+ #if defined(__APPLE__) || defined(__Bitrig__) || defined(__DragonFly__) || \
+-    defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
++    defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || \
++    defined(__riscos__) /* RISC OS: BSD 4.4 sockaddrs (sa_len, then an 8-bit family) */
+ struct sockaddr_conn {
+ 	uint8_t sconn_len;
+ 	uint8_t sconn_family;
+--- a/src/candidate.cpp
++++ b/src/candidate.cpp
+@@ -50,6 +50,10 @@
+ 
+ } // namespace
+ 
++#ifndef AI_ADDRCONFIG // RISC OS (UnixLib)
++#define AI_ADDRCONFIG 0
++#endif
++
+ namespace rtc {
+ 
+ Candidate::Candidate()
+--- a/src/impl/init.cpp
++++ b/src/impl/init.cpp
+@@ -119,6 +119,11 @@
+ #endif
+ 
+ 	int concurrency = std::thread::hardware_concurrency();
++#ifdef __riscos__
++	// RISC OS: one processor; UnixLib's answer here isn't one, and
++	// starting that many threads failed (EAGAIN)
++	concurrency = 1;
++#endif
+ 	int count = std::max(concurrency, MIN_THREADPOOL_SIZE);
+ 	PLOG_DEBUG << "Spawning " << count << " threads";
+ 	ThreadPool::Instance().spawn(count);
+--- a/src/impl/socket.hpp
++++ b/src/impl/socket.hpp
+@@ -81,8 +81,11 @@
+ #define NO_PMTUDISC
+ #endif
+ 
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || defined(__riscos__) // RISC OS: no getifaddrs
+ #define NO_IFADDRS
++#ifndef AI_ADDRCONFIG
++#define AI_ADDRCONFIG 0
++#endif
+ #else
+ #include <ifaddrs.h>
+ #endif

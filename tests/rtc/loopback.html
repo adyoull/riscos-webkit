@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<!-- riscos-webkit: two RTCPeerConnections on one page, a data channel
+     between them; each step is shown on the page. Copyright (c) 2026 Andrew
+     Youll. BSD-2-Clause. -->
+<html><head><meta charset="utf-8"><title>WebRTC data channel (loopback)</title>
+<style>
+body { font: 16px sans-serif; margin: 16px; }
+h1 { font-size: 22px; }
+#result { font-size: 28px; font-weight: bold; margin: 12px 0; }
+.pass { color: #080; } .fail { color: #c00; }
+#log { font: 13px monospace; white-space: pre-wrap; }
+</style></head>
+<body>
+<h1>WebRTC data channel, two peers on this page</h1>
+<div id="result">Running…</div>
+<div id="log"></div>
+<script>
+const log = (s) => { document.getElementById('log').textContent += s + '\n'; };
+const result = (ok, s) => { const r = document.getElementById('result'); r.textContent = s; r.className = ok ? 'pass' : 'fail'; document.title = (ok ? 'PASS' : 'FAIL') + ': WebRTC'; };
+async function run() {
+  if (!window.RTCPeerConnection) { result(false, 'FAIL: no RTCPeerConnection'); return; }
+  const pc1 = new RTCPeerConnection(), pc2 = new RTCPeerConnection();
+  for (const [n, pc] of [['pc1', pc1], ['pc2', pc2]]) {
+    pc.onconnectionstatechange = () => log(n + ' connectionState ' + pc.connectionState);
+    pc.oniceconnectionstatechange = () => log(n + ' iceConnectionState ' + pc.iceConnectionState);
+  }
+  pc1.onicecandidate = (e) => { if (e.candidate) { log('pc1 candidate ' + e.candidate.candidate); pc2.addIceCandidate(e.candidate); } };
+  pc2.onicecandidate = (e) => { if (e.candidate) { log('pc2 candidate ' + e.candidate.candidate); pc1.addIceCandidate(e.candidate); } };
+  const t0 = performance.now();
+  let got = 0;
+  pc2.ondatachannel = (e) => {
+    const ch = e.channel;
+    log('pc2 got channel "' + ch.label + '"');
+    ch.onmessage = (m) => { log('pc2 received: ' + m.data); got |= 1; ch.send('Hello from pc2'); };
+  };
+  const ch1 = pc1.createDataChannel('test');
+  ch1.onopen = () => { log('pc1 channel open after ' + Math.round(performance.now() - t0) + ' ms'); ch1.send('Hello from pc1'); };
+  ch1.onmessage = (m) => {
+    log('pc1 received: ' + m.data); got |= 2;
+    if (got == 3) result(true, 'PASS: messages both ways in ' + Math.round(performance.now() - t0) + ' ms');
+  };
+  const offer = await pc1.createOffer();
+  log('offer: ' + offer.sdp.split('\n').length + ' lines');
+  await pc1.setLocalDescription(offer);
+  await pc2.setRemoteDescription(offer);
+  const answer = await pc2.createAnswer();
+  await pc2.setLocalDescription(answer);
+  await pc1.setRemoteDescription(answer);
+  log('signalingState ' + pc1.signalingState + ' / ' + pc2.signalingState);
+  setTimeout(() => { if (got != 3) result(false, 'FAIL: no messages after 60 s (got=' + got + ')'); }, 60000);
+}
+run().catch((e) => { log(String(e)); result(false, 'FAIL: ' + e); });
+</script>
+</body></html>
