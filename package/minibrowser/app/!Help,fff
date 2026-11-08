@@ -19,9 +19,13 @@ In this build:
    Web Audio, and WebRTC: data channels and video calls (H.264 sent and
    received, VP8 received, the other side heard). Sound needs SharedSound,
    StreamManager and SharedSoundBuffer (John Duffell's; not included).
- - Cameras: "RISC OS test pattern", and, under RISC OS for Linux running
-   natively, Linux's webcams. No microphone yet ("Silence"). A page can
-   share the screen ("RISC OS screen"). Strada asks first each time.
+ - Cameras: a phone, over your network: run IP Webcam (or DroidCam) on
+   it, start its server, then give its address, e.g.
+     *Set MiniBrowser$Camera http://192.168.1.20:8080/video
+   (put the line in !Boot's Choices to keep it). Also, under RISC OS for
+   Linux running natively, Linux's webcams, and "RISC OS test pattern".
+   No microphone yet ("Silence"). A page can share the screen ("RISC OS
+   screen"). Strada asks first each time.
  - Pages are drawn by the processor (no OpenGL).
  - Each of the three tasks loads the whole program, so it needs a few
    hundred MB of free memory.

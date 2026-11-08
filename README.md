@@ -31,8 +31,9 @@ coding assistant on this port.
 - WebRTC (`MEDIA=1 WEBRTC=1`), by libdatachannel on Mbed TLS: data
   channels, and video calls with Google Chrome both ways (H.264 sent and
   received, VP8 received, the other side's Opus sound played), screen
-  sharing, and cameras (a test pattern; Linux's webcams under RISC OS for
-  Linux running natively) (below).
+  sharing, and cameras (a phone running IP Webcam or DroidCam, over the
+  network; Linux's webcams under RISC OS for Linux running natively; a test
+  pattern) (below).
 
 Not yet: a microphone (calls send no sound), a camera on RISC OS itself,
 YouTube and other Media Source Extensions sites (they need a
@@ -220,7 +221,14 @@ in WebKitGTK's source), so there's a third,
 - Strada is always the DTLS client (`setup:active`, also in its offers):
   Mbed TLS as a DTLS server can't take a ClientHello in fragments, and
   Chrome 157's comes in fragments (`patches/libdatachannel-riscos.diff`);
-- capture (`platform/mediastream/riscos/`): cameras are Linux's V4L2
+- capture (`platform/mediastream/riscos/`): a network camera when
+  `MiniBrowser$Camera` is an http:// address (`*Set MiniBrowser$Camera
+  http://192.168.1.20:8080/video` for IP Webcam on Android, port 4747 for
+  DroidCam; `http://user:pass@host:port/video` with a login):
+  `NetworkCameraSourceRISCOS` reads the MJPEG stream on a thread of its own
+  (plain sockets, each JPEG found by the part's Content-Length or its
+  markers, only the newest decoded), and it comes first, as the default
+  (`tests/rtc/mjpeg-server.py` stands in for the phone); cameras are also Linux's V4L2
   webcams when RISC OS runs natively on Linux (`LinuxCameraSourceRISCOS`:
   YUYV or MJPEG through `IXSupport_LinuxSyscall`, as LinuxCodec does; QEMU
   doesn't pass the ioctls on, so it's untested here) and "RISC OS test
@@ -241,7 +249,8 @@ the build machine, whose fake camera is the other side): Strada calling
 and Strada answering both pass (each side shows the other's 640 x 480
 H.264; Strada's x264 manages about 1.5 pictures a second under QEMU's
 emulation), VP8 from Chrome is shown, and sharing the RISC OS screen
-(1152 x 720) passes. `tests/rtc/camera.html` shows the test pattern in a
+(1152 x 720) passes. With `MiniBrowser$Camera` set to
+`mjpeg-server.py`'s stream, Strada calls Chrome with that picture. `tests/rtc/camera.html` shows the test pattern in a
 `<video>` and a canvas. `getUserMedia()` needs a secure page: http:// is
 one only for localhost, so the kit opens the pages as files with
 `&server=http://10.0.2.2:8000` (`signal-server.py` allows that). WebKit's GTK service-worker provider and `parseIceCandidateSDP`
@@ -353,6 +362,6 @@ Each task's output goes to `<Wimp$ScrapDir>.MiniBrowser.Log`,
   `?role=answer` in, say, Chromium on the build machine); `call.html`, a
   video call (`?role=offer|answer`, `&screen=1` to share the screen,
   `&codec=vp8`); `camera.html`, `getUserMedia()` into a `<video>` and a
-  canvas.
+  canvas; `mjpeg-server.py`, an MJPEG stream as IP Webcam serves one.
 - `package/minibrowser/Test/index.html`: the browser's own start page
   (layout, text, JavaScript checks, canvas, a form).

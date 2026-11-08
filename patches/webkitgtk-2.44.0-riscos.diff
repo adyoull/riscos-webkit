@@ -3571,8 +3571,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachanne
 +#endif // ENABLE(WEB_RTC) && USE(LIBDATACHANNEL)
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/PlatformGTK.cmake webkitgtk-2.44.0/Source/WebCore/PlatformGTK.cmake
 --- orig/webkitgtk-2.44.0/Source/WebCore/PlatformGTK.cmake	2024-03-16 06:45:49.944672000 +0000
-+++ webkitgtk-2.44.0/Source/WebCore/PlatformGTK.cmake	2026-11-08 12:18:19.857703222 +0000
-@@ -181,3 +181,60 @@
++++ webkitgtk-2.44.0/Source/WebCore/PlatformGTK.cmake	2026-11-08 15:22:12.221968931 +0000
+@@ -181,3 +181,61 @@
          ${LIBDRM_LIBRARIES}
      )
  endif ()
@@ -3594,6 +3594,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/PlatformGTK.cmake webkitgtk-2.44.
 +        list(APPEND WebCore_SOURCES
 +            platform/mediastream/riscos/LinuxCameraSourceRISCOS.cpp
 +            platform/mediastream/riscos/MediaPlayerPrivateMediaStreamRISCOS.cpp
++            platform/mediastream/riscos/NetworkCameraSourceRISCOS.cpp
 +            platform/mediastream/riscos/RealtimeIncomingSourcesRISCOS.cpp
 +            platform/mediastream/riscos/ScreenCaptureSourceRISCOS.cpp
 +            platform/mediastream/riscos/TestPatternSourceRISCOS.cpp
@@ -5370,8 +5371,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/RealtimeMedi
  struct VideoFrameAdaptor {
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/LinuxCameraSourceRISCOS.cpp webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/LinuxCameraSourceRISCOS.cpp
 --- orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/LinuxCameraSourceRISCOS.cpp	1970-01-01 01:00:00.000000000 +0100
-+++ webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/LinuxCameraSourceRISCOS.cpp	2026-11-08 12:18:19.795225895 +0000
-@@ -0,0 +1,439 @@
++++ webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/LinuxCameraSourceRISCOS.cpp	2026-11-08 15:41:51.398151821 +0000
+@@ -0,0 +1,445 @@
 +/*
 + * riscos: Linux's webcams under RISC OS for Linux (LinuxCameraSourceRISCOS.h).
 + *
@@ -5582,10 +5583,15 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/Linux
 +        RealtimeMediaSourceSupportedConstraints supported;
 +        supported.setSupportsWidth(true);
 +        supported.setSupportsHeight(true);
++        supported.setSupportsFrameRate(true);
 +        supported.setSupportsDeviceId(true);
 +        RealtimeMediaSourceCapabilities capabilities(supported);
-+        capabilities.setWidth(CapabilityRange(m_size.width(), m_size.width()));
-+        capabilities.setHeight(CapabilityRange(m_size.height(), m_size.height()));
++        // Ranges, not the one size it gives: a page's usual ideals (640 x 480
++        // at 30) then fit, and a real camera comes before the test pattern
++        // (WebKit picks the camera that fits best)
++        capabilities.setWidth(CapabilityRange(160, 1920));
++        capabilities.setHeight(CapabilityRange(120, 1080));
++        capabilities.setFrameRate(CapabilityRange(1.0, 30.0));
 +        capabilities.setDeviceId(hashedId());
 +        m_capabilities = WTFMove(capabilities);
 +    }
@@ -5598,6 +5604,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/Linux
 +        RealtimeMediaSourceSupportedConstraints supported;
 +        supported.setSupportsWidth(true);
 +        supported.setSupportsHeight(true);
++        supported.setSupportsFrameRate(true);
 +        supported.setSupportsDeviceId(true);
 +        RealtimeMediaSourceSettings settings;
 +        auto size = this->size();
@@ -6336,6 +6343,511 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/Media
 +    std::atomic<bool> m_framePending { false };
 +    std::atomic<unsigned> m_frames { 0 };
 +    IntSize m_size;
++};
++
++} // namespace WebCore
++
++#endif // ENABLE(MEDIA_STREAM) && USE(REEL)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/NetworkCameraSourceRISCOS.cpp webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/NetworkCameraSourceRISCOS.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/NetworkCameraSourceRISCOS.cpp	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/NetworkCameraSourceRISCOS.cpp	2026-11-08 15:41:51.397312730 +0000
+@@ -0,0 +1,411 @@
++/*
++ * riscos: an MJPEG-over-HTTP camera (NetworkCameraSourceRISCOS.h).
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
++ */
++#include "config.h"
++#include "NetworkCameraSourceRISCOS.h"
++
++#if ENABLE(MEDIA_STREAM) && USE(REEL)
++
++#include "RealtimeMediaSourceCapabilities.h"
++#include "VideoFrameRISCOS.h"
++#include "VideoFrameTimeMetadata.h"
++#include <kernel.h>
++#include <netdb.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/select.h>
++#include <sys/socket.h>
++#include <unistd.h>
++#include <wtf/MainThread.h>
++#include <wtf/text/Base64.h>
++
++extern "C" {
++#include <libavcodec/avcodec.h>
++#include <libswscale/swscale.h>
++}
++
++namespace WebCore {
++
++namespace {
++
++struct Address {
++    std::string host;
++    std::string port { "80" };
++    std::string path { "/" };
++    std::string credentials; // user:password, if any
++};
++
++// http://[user:password@]host[:port][/path]
++std::optional<Address> parseAddress(const char* text)
++{
++    std::string s(text);
++    while (!s.empty() && (s.back() == ' ' || s.back() == '\r' || s.back() == '\n'))
++        s.pop_back();
++    if (s.rfind("http://", 0))
++        return std::nullopt;
++    s = s.substr(7);
++    Address address;
++    auto slash = s.find('/');
++    std::string authority = s.substr(0, slash);
++    if (slash != std::string::npos)
++        address.path = s.substr(slash);
++    auto at = authority.rfind('@');
++    if (at != std::string::npos) {
++        address.credentials = authority.substr(0, at);
++        authority = authority.substr(at + 1);
++    }
++    auto colon = authority.rfind(':');
++    if (colon != std::string::npos) {
++        address.port = authority.substr(colon + 1);
++        authority = authority.substr(0, colon);
++    }
++    address.host = authority;
++    if (address.host.empty())
++        return std::nullopt;
++    return address;
++}
++
++// The RISC OS system variable itself (OS_ReadVarVal), not UnixLib's
++// environment, which a task started before the *Set wouldn't see
++const char* cameraVariable()
++{
++    static thread_local char value[512];
++    if (_kernel_getenv("MiniBrowser$Camera", value, sizeof(value)) || !value[0])
++        return nullptr;
++    return value;
++}
++
++// A JPEG starts FF D8 FF and ends FF D9
++size_t findStart(const Vector<uint8_t>& data, size_t from)
++{
++    for (size_t i = from; i + 2 < data.size(); i++) {
++        if (data[i] == 0xFF && data[i + 1] == 0xD8 && data[i + 2] == 0xFF)
++            return i;
++    }
++    return notFound;
++}
++
++size_t findEnd(const Vector<uint8_t>& data, size_t from)
++{
++    for (size_t i = from; i + 1 < data.size(); i++) {
++        if (data[i] == 0xFF && data[i + 1] == 0xD9)
++            return i + 2;
++    }
++    return notFound;
++}
++
++// The part's Content-Length, from the headers just before a picture
++std::optional<size_t> partLength(const Vector<uint8_t>& data, size_t from, size_t to)
++{
++    static const char name[] = "content-length:";
++    size_t n = sizeof(name) - 1;
++    for (size_t i = from; i + n < to; i++) {
++        size_t j = 0;
++        while (j < n && tolower(data[i + j]) == name[j])
++            j++;
++        if (j < n)
++            continue;
++        size_t k = i + n, value = 0;
++        bool digits = false;
++        while (k < to && data[k] == ' ')
++            k++;
++        while (k < to && data[k] >= '0' && data[k] <= '9') {
++            value = value * 10 + (data[k++] - '0');
++            digits = true;
++        }
++        if (digits && value)
++            return value;
++    }
++    return std::nullopt;
++}
++
++} // namespace
++
++std::optional<CaptureDevice> NetworkCameraSourceRISCOS::camera()
++{
++    const char* value = cameraVariable();
++    if (!value)
++        return std::nullopt;
++    auto address = parseAddress(value);
++    if (!address) {
++        fprintf(stderr, "webrtc: MiniBrowser$Camera isn't an http:// address: %s\n", value);
++        return std::nullopt;
++    }
++    return CaptureDevice(deviceID, CaptureDevice::DeviceType::Camera, makeString("Network camera ("_s, String::fromUTF8(address->host.c_str()), ")"_s), emptyString(), true, true);
++}
++
++Ref<NetworkCameraSourceRISCOS> NetworkCameraSourceRISCOS::create(const CaptureDevice& device, MediaDeviceHashSalts&& salts, PageIdentifier page)
++{
++    return adoptRef(*new NetworkCameraSourceRISCOS(device, WTFMove(salts), page));
++}
++
++NetworkCameraSourceRISCOS::NetworkCameraSourceRISCOS(const CaptureDevice& device, MediaDeviceHashSalts&& salts, PageIdentifier page)
++    : RealtimeMediaSource(device, WTFMove(salts), page)
++{
++    if (const char* value = cameraVariable())
++        m_address = CString(value);
++    setSize(m_size);
++    setFrameRate(15);
++}
++
++NetworkCameraSourceRISCOS::~NetworkCameraSourceRISCOS()
++{
++    stopProducingData();
++}
++
++const RealtimeMediaSourceCapabilities& NetworkCameraSourceRISCOS::capabilities()
++{
++    if (!m_capabilities) {
++        RealtimeMediaSourceSupportedConstraints supported;
++        supported.setSupportsWidth(true);
++        supported.setSupportsHeight(true);
++        supported.setSupportsFrameRate(true);
++        supported.setSupportsDeviceId(true);
++        RealtimeMediaSourceCapabilities capabilities(supported);
++        auto size = this->size();
++        // Ranges, not the one size it gives: a page's usual ideals (640 x 480
++        // at 30) then fit, and a real camera comes before the test pattern
++        // (WebKit picks the camera that fits best)
++        capabilities.setWidth(CapabilityRange(160, 1920));
++        capabilities.setHeight(CapabilityRange(120, 1080));
++        capabilities.setFrameRate(CapabilityRange(1.0, 30.0));
++        capabilities.setDeviceId(hashedId());
++        m_capabilities = WTFMove(capabilities);
++    }
++    return *m_capabilities;
++}
++
++const RealtimeMediaSourceSettings& NetworkCameraSourceRISCOS::settings()
++{
++    if (!m_settings) {
++        RealtimeMediaSourceSupportedConstraints supported;
++        supported.setSupportsWidth(true);
++        supported.setSupportsHeight(true);
++        supported.setSupportsFrameRate(true);
++        supported.setSupportsDeviceId(true);
++        RealtimeMediaSourceSettings settings;
++        auto size = this->size();
++        settings.setWidth(size.width());
++        settings.setHeight(size.height());
++        settings.setFrameRate(15);
++        settings.setDeviceId(hashedId());
++        settings.setLabel(name());
++        settings.setSupportedConstraints(supported);
++        m_settings = WTFMove(settings);
++    }
++    return *m_settings;
++}
++
++void NetworkCameraSourceRISCOS::startProducingData()
++{
++    if (m_running)
++        return;
++    m_running = true;
++    m_started = MonotonicTime::now();
++    m_thread = Thread::create("Strada network camera"_s, [protectedThis = Ref { *this }] {
++        protectedThis->run();
++    });
++}
++
++void NetworkCameraSourceRISCOS::stopProducingData()
++{
++    if (!m_running)
++        return;
++    m_running = false;
++    if (m_thread) {
++        if (&Thread::current() != m_thread.get())
++            m_thread->waitForCompletion();
++        m_thread = nullptr;
++    }
++}
++
++// Connects and asks for the stream; true once the camera has said 200
++bool NetworkCameraSourceRISCOS::connect()
++{
++    auto address = parseAddress(m_address.data());
++    if (!address)
++        return false;
++    struct addrinfo hints { };
++    hints.ai_family = AF_INET;
++    hints.ai_socktype = SOCK_STREAM;
++    struct addrinfo* found = nullptr;
++    if (getaddrinfo(address->host.c_str(), address->port.c_str(), &hints, &found) || !found)
++        return false;
++    m_socket = socket(found->ai_family, found->ai_socktype, found->ai_protocol);
++    bool connected = m_socket >= 0 && !::connect(m_socket, found->ai_addr, found->ai_addrlen);
++    freeaddrinfo(found);
++    if (!connected)
++        return false;
++
++    // HTTP/1.0: no chunked encoding, the stream just runs until closed
++    std::string request = "GET " + address->path + " HTTP/1.0\r\nHost: " + address->host + "\r\nUser-Agent: Strada\r\nAccept: multipart/x-mixed-replace, image/jpeg\r\n";
++    if (!address->credentials.empty()) {
++        auto encoded = base64EncodeToString(std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(address->credentials.data()), address->credentials.size())).utf8();
++        request += "Authorization: Basic " + std::string(encoded.data()) + "\r\n";
++    }
++    request += "\r\n";
++    if (send(m_socket, request.data(), request.size(), 0) != static_cast<ssize_t>(request.size()))
++        return false;
++
++    // The status line: "HTTP/1.x 200 ..."
++    char status[64];
++    size_t n = 0;
++    while (n < sizeof(status) - 1) {
++        fd_set read;
++        FD_ZERO(&read);
++        FD_SET(m_socket, &read);
++        struct timeval wait { 5, 0 };
++        if (select(m_socket + 1, &read, nullptr, nullptr, &wait) <= 0)
++            return false;
++        if (recv(m_socket, status + n, 1, 0) != 1)
++            return false;
++        if (status[n++] == '\n')
++            break;
++    }
++    status[n] = 0;
++    if (!strstr(status, " 200")) {
++        fprintf(stderr, "webrtc: the network camera said: %s", status);
++        return false;
++    }
++    return true;
++}
++
++void NetworkCameraSourceRISCOS::run()
++{
++    bool everConnected = false;
++    while (m_running) {
++        if (connect()) {
++            everConnected = true;
++            readStream();
++        } else if (!everConnected) {
++            fprintf(stderr, "webrtc: no network camera at %s\n", m_address.data());
++            if (m_socket >= 0)
++                ::close(m_socket);
++            m_socket = -1;
++            callOnMainThread([weakThis = ThreadSafeWeakPtr { *this }] {
++                if (auto protectedThis = weakThis.get())
++                    protectedThis->captureFailed();
++            });
++            break;
++        }
++        if (m_socket >= 0)
++            ::close(m_socket);
++        m_socket = -1;
++        // Lost: try again in 2 seconds (the phone's screen went off, say)
++        for (int i = 0; i < 20 && m_running; i++)
++            usleep(100000);
++    }
++    if (m_decoder)
++        avcodec_free_context(&m_decoder);
++    if (m_frame)
++        av_frame_free(&m_frame);
++    if (m_packet)
++        av_packet_free(&m_packet);
++    if (m_scaler) {
++        sws_freeContext(m_scaler);
++        m_scaler = nullptr;
++    }
++}
++
++// Reads until the stream ends or the source stops; each time round, the
++// newest whole picture is decoded and the rest dropped
++void NetworkCameraSourceRISCOS::readStream()
++{
++    Vector<uint8_t> data;
++    uint8_t chunk[16384];
++    while (m_running) {
++        fd_set read;
++        FD_ZERO(&read);
++        FD_SET(m_socket, &read);
++        struct timeval wait { 0, 250000 };
++        int ready = select(m_socket + 1, &read, nullptr, nullptr, &wait);
++        if (ready < 0)
++            return;
++        if (!ready)
++            continue;
++        ssize_t got = recv(m_socket, chunk, sizeof(chunk), 0);
++        if (got <= 0)
++            return;
++        data.append(std::span<const uint8_t>(chunk, got));
++
++        size_t newestStart = notFound, newestEnd = notFound, consumed = 0;
++        for (;;) {
++            size_t start = findStart(data, consumed);
++            if (start == notFound)
++                break;
++            size_t end;
++            if (auto length = partLength(data, consumed, start))
++                end = start + *length <= data.size() ? start + *length : notFound;
++            else
++                end = findEnd(data, start + 2);
++            if (end == notFound)
++                break;
++            newestStart = start;
++            newestEnd = end;
++            consumed = end;
++        }
++        if (newestStart != notFound)
++            picture(data.data() + newestStart, newestEnd - newestStart);
++        if (consumed)
++            data.remove(0, consumed);
++        // A stream that isn't pictures (a web page, say): don't grow for ever
++        if (data.size() > 8 * 1024 * 1024)
++            data.clear();
++    }
++}
++
++void NetworkCameraSourceRISCOS::picture(const uint8_t* jpeg, size_t size)
++{
++    if (!m_decoder) {
++        auto* decoder = avcodec_find_decoder(AV_CODEC_ID_MJPEG);
++        if (!decoder || !(m_decoder = avcodec_alloc_context3(decoder)))
++            return;
++        if (avcodec_open2(m_decoder, decoder, nullptr) < 0) {
++            avcodec_free_context(&m_decoder);
++            return;
++        }
++        m_frame = av_frame_alloc();
++        m_packet = av_packet_alloc();
++    }
++    m_packet->data = const_cast<uint8_t*>(jpeg);
++    m_packet->size = size;
++    int sent = avcodec_send_packet(m_decoder, m_packet);
++    m_packet->data = nullptr;
++    m_packet->size = 0;
++    if (sent < 0 || avcodec_receive_frame(m_decoder, m_frame) < 0)
++        return;
++    IntSize size2(m_frame->width & ~1, m_frame->height & ~1);
++    if (size2.isEmpty())
++        return;
++    m_scaler = sws_getCachedContext(m_scaler, size2.width(), size2.height(), static_cast<AVPixelFormat>(m_frame->format),
++        size2.width(), size2.height(), AV_PIX_FMT_BGRA, SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
++    if (!m_scaler)
++        return;
++    size_t stride = size2.width() * 4;
++    Vector<uint8_t> bgra(stride * size2.height());
++    uint8_t* out[1] = { bgra.data() };
++    int outStride[1] = { static_cast<int>(stride) };
++    sws_scale(m_scaler, m_frame->data, m_frame->linesize, 0, size2.height(), out, outStride);
++    if (size2 != m_size) {
++        m_size = size2;
++        callOnMainThread([weakThis = ThreadSafeWeakPtr { *this }, size2] {
++            if (auto protectedThis = weakThis.get()) {
++                protectedThis->m_capabilities = std::nullopt;
++                protectedThis->setIntrinsicSize(size2);
++                protectedThis->setSize(size2);
++            }
++        });
++    }
++    auto now = MonotonicTime::now();
++    auto frame = VideoFrameRISCOS::create(MediaTime::createWithDouble((now - m_started).seconds()), size2, WTFMove(bgra), stride);
++    VideoFrameTimeMetadata metadata;
++    metadata.captureTime = now.secondsSinceEpoch();
++    videoFrameAvailable(frame.get(), metadata);
++}
++
++} // namespace WebCore
++
++#endif // ENABLE(MEDIA_STREAM) && USE(REEL)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/NetworkCameraSourceRISCOS.h webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/NetworkCameraSourceRISCOS.h
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/NetworkCameraSourceRISCOS.h	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/NetworkCameraSourceRISCOS.h	2026-11-08 15:21:13.432858565 +0000
+@@ -0,0 +1,86 @@
++/*
++ * riscos: a phone (or any IP camera) as a getUserMedia() camera. Apps such
++ * as IP Webcam and DroidCam on Android offer the phone's camera on the
++ * local network as MJPEG over HTTP: a multipart/x-mixed-replace stream of
++ * JPEG pictures. The address is given in a system variable, e.g.
++ *
++ *   *Set MiniBrowser$Camera http://192.168.1.20:8080/video
++ *
++ * (IP Webcam: port 8080, /video; DroidCam: port 4747, /video; a user name
++ * and password go in the address, http://user:pass@host:port/video). The
++ * camera is then "Network camera (<host>)", the first in the list.
++ *
++ * A thread of the source's own reads the stream (plain sockets: http only,
++ * as these apps serve on the local network), finds each JPEG by its start
++ * and end markers (so the multipart headers don't matter), and decodes the
++ * newest with FFmpeg: when decoding is slower than the phone sends, older
++ * pictures are skipped rather than queued.
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
++ */
++#pragma once
++
++#if ENABLE(MEDIA_STREAM) && USE(REEL)
++
++#include "CaptureDevice.h"
++#include "RealtimeMediaSource.h"
++#include "RealtimeMediaSourceSettings.h"
++#include <wtf/ThreadSafeWeakPtr.h>
++#include <wtf/Threading.h>
++
++struct AVCodecContext;
++struct AVFrame;
++struct AVPacket;
++struct SwsContext;
++
++namespace WebCore {
++
++class NetworkCameraSourceRISCOS final : public RealtimeMediaSource, public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<NetworkCameraSourceRISCOS, WTF::DestructionThread::MainRunLoop> {
++public:
++    static constexpr ASCIILiteral deviceID = "riscos-network-camera"_s;
++    // The camera MiniBrowser$Camera names, if it's set to an http:// address
++    static std::optional<CaptureDevice> camera();
++
++    static Ref<NetworkCameraSourceRISCOS> create(const CaptureDevice&, MediaDeviceHashSalts&&, PageIdentifier);
++    ~NetworkCameraSourceRISCOS();
++
++    void ref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::ref(); }
++    void deref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::deref(); }
++    ThreadSafeWeakPtrControlBlock& controlBlock() const final { return ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::controlBlock(); }
++
++private:
++    NetworkCameraSourceRISCOS(const CaptureDevice&, MediaDeviceHashSalts&&, PageIdentifier);
++
++    bool isCaptureSource() const final { return true; }
++    CaptureDevice::DeviceType deviceType() const final { return CaptureDevice::DeviceType::Camera; }
++    void startProducingData() final;
++    void stopProducingData() final;
++    const RealtimeMediaSourceCapabilities& capabilities() final;
++    const RealtimeMediaSourceSettings& settings() final;
++    void settingsDidChange(OptionSet<RealtimeMediaSourceSettings::Flag>) final { m_settings = std::nullopt; }
++
++    // On m_thread
++    void run();
++    bool connect();
++    void readStream();
++    void picture(const uint8_t*, size_t);
++
++    CString m_address;
++    int m_socket { -1 };
++    RefPtr<Thread> m_thread;
++    std::atomic<bool> m_running { false };
++    MonotonicTime m_started;
++    IntSize m_size { 640, 480 };
++
++    AVCodecContext* m_decoder { nullptr };
++    AVFrame* m_frame { nullptr };
++    AVPacket* m_packet { nullptr };
++    SwsContext* m_scaler { nullptr };
++
++    std::optional<RealtimeMediaSourceSettings> m_settings;
++    std::optional<RealtimeMediaSourceCapabilities> m_capabilities;
 +};
 +
 +} // namespace WebCore
@@ -7121,13 +7633,14 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/Realt
 +#endif // ENABLE(MEDIA_STREAM) && USE(REEL)
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/RealtimeMediaSourceCenterRISCOS.cpp webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/RealtimeMediaSourceCenterRISCOS.cpp
 --- orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/RealtimeMediaSourceCenterRISCOS.cpp	1970-01-01 01:00:00.000000000 +0100
-+++ webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/RealtimeMediaSourceCenterRISCOS.cpp	2026-11-08 14:52:49.834022517 +0000
-@@ -0,0 +1,144 @@
++++ webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/RealtimeMediaSourceCenterRISCOS.cpp	2026-11-08 15:33:38.838699173 +0000
+@@ -0,0 +1,165 @@
 +/*
 + * riscos: the capture devices. WebRTC (ENABLE_WEB_RTC) needs
 + * ENABLE_MEDIA_STREAM, whose capture factories GTK's port gets from
 + * GStreamer. RISC OS has no camera interface for the browser, and its
-+ * sound input isn't done: getUserMedia() finds Linux's webcams when RISC OS
++ * sound input isn't done: getUserMedia() finds a network camera (a phone
++ * running IP Webcam: NetworkCameraSourceRISCOS.h), Linux's webcams when RISC OS
 + * runs natively on Linux (LinuxCameraSourceRISCOS.h), a test-pattern camera
 + * and a silent microphone (TestPatternSourceRISCOS.h), so that calls can
 + * start and send video. getDisplayMedia() finds the screen
@@ -7144,8 +7657,10 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/Realt
 +#include "DisplayCaptureManager.h"
 +#include "RealtimeMediaSourceFactory.h"
 +#include "LinuxCameraSourceRISCOS.h"
++#include "NetworkCameraSourceRISCOS.h"
 +#include "ScreenCaptureSourceRISCOS.h"
 +#include "TestPatternSourceRISCOS.h"
++#include <stdio.h>
 +#include <wtf/NeverDestroyed.h>
 +
 +namespace WebCore {
@@ -7201,25 +7716,43 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/Realt
 +    Vector<CaptureDevice> m_speakers;
 +};
 +
-+// Linux's cameras first (the first is the default), then the test pattern
++// A network camera (MiniBrowser$Camera: a phone with IP Webcam, say) first,
++// then Linux's cameras (the first is the default), then the test pattern.
++// MiniBrowser$Camera is read each time, so setting it needs no restart.
 +class Cameras final : public CaptureDeviceManager {
 +public:
 +    const Vector<CaptureDevice>& captureDevices() final
 +    {
-+        if (m_devices.isEmpty()) {
-+            m_devices = LinuxCameraSourceRISCOS::cameras();
++        m_devices.clear();
++        {
++            if (auto network = NetworkCameraSourceRISCOS::camera())
++                m_devices.append(WTFMove(*network));
++            for (auto& camera : LinuxCameraSourceRISCOS::cameras()) {
++                auto device = camera;
++                device.setIsDefault(m_devices.isEmpty());
++                m_devices.append(WTFMove(device));
++            }
 +            m_devices.append(CaptureDevice(TestPatternSourceRISCOS::deviceID, CaptureDevice::DeviceType::Camera, "RISC OS test pattern"_s, emptyString(), true, m_devices.isEmpty()));
++        }
++        // The task's log says which cameras there are, when that changes
++        if (m_devices.size() != m_lastCount) {
++            m_lastCount = m_devices.size();
++            for (auto& device : m_devices)
++                fprintf(stderr, "webrtc: camera \"%s\"%s\n", device.label().utf8().data(), device.isDefault() ? " (default)" : "");
 +        }
 +        return m_devices;
 +    }
 +private:
 +    Vector<CaptureDevice> m_devices;
++    size_t m_lastCount { 0 };
 +};
 +
 +class NoVideoCapture final : public VideoCaptureFactory {
 +public:
 +    CaptureSourceOrError createVideoCaptureSource(const CaptureDevice& device, MediaDeviceHashSalts&& salts, const MediaConstraints*, PageIdentifier page) final
 +    {
++        if (device.persistentId() == NetworkCameraSourceRISCOS::deviceID)
++            return CaptureSourceOrError(NetworkCameraSourceRISCOS::create(device, WTFMove(salts), page));
 +        if (LinuxCameraSourceRISCOS::isLinuxCamera(device.persistentId()))
 +            return CaptureSourceOrError(LinuxCameraSourceRISCOS::create(device, WTFMove(salts), page));
 +        if (device.persistentId() != TestPatternSourceRISCOS::deviceID)
