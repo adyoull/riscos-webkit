@@ -4,7 +4,12 @@ folder's pages, and passes signalling messages between two pages:
 POST /signal/<to> stores a message for page <to>, GET /signal/<me> waits
 (up to 20 s) for the next one for <me> (204 if none).
 
-  tests/rtc/signal-server.py [port]     (default 8000, all addresses)
+  tests/rtc/signal-server.py [port [tls-port]]   (default 8000, all addresses)
+
+With a tls-port, the same pages and messages are on HTTPS too, with a
+certificate of its own made at start (openssl): getUserMedia() and
+getDisplayMedia() need a secure page, which plain http is only on
+localhost. Strada takes the certificate with --ignore-tls-errors.
 
 Copyright (c) 2026 Andrew Youll. BSD-2-Clause."""
 import http.server, os, queue, sys, threading
@@ -22,6 +27,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def end_headers(self):
         self.send_header('Cache-Control', 'no-store')
+        # Pages opened from files (origin "null") post and poll here too
+        self.send_header('Access-Control-Allow-Origin', '*')
         super().end_headers()
 
     def do_GET(self):
@@ -48,4 +55,19 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, fmt, *args):
         sys.stderr.write('%s %s\n' % (self.address_string(), fmt % args))
 
-http.server.ThreadingHTTPServer(('', int(sys.argv[1]) if len(sys.argv) > 1 else 8000), Handler).serve_forever()
+port = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
+if len(sys.argv) > 2:
+    import ssl, subprocess, tempfile
+    folder = tempfile.mkdtemp()
+    cert, key = os.path.join(folder, 'cert.pem'), os.path.join(folder, 'key.pem')
+    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '30',
+                    '-subj', '/CN=riscos-webkit test', '-keyout', key, '-out', cert],
+                   check=True, capture_output=True)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    # TLS 1.2: what RISC OS's AcornSSL speaks
+    context.maximum_version = ssl.TLSVersion.TLSv1_2
+    tls = http.server.ThreadingHTTPServer(('', int(sys.argv[2])), Handler)
+    tls.socket = context.wrap_socket(tls.socket, server_side=True)
+    threading.Thread(target=tls.serve_forever, daemon=True).start()
+http.server.ThreadingHTTPServer(('', port), Handler).serve_forever()

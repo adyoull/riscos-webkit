@@ -216,6 +216,27 @@
  namespace rtc {
  
  Candidate::Candidate()
+--- a/src/impl/icetransport.cpp
++++ b/src/impl/icetransport.cpp
+@@ -194,8 +194,18 @@
+ 	// RFC 5763: The endpoint that is the offerer MUST use the setup attribute value of
+ 	// setup:actpass.
+ 	// See https://www.rfc-editor.org/rfc/rfc5763.html#section-5
++#if defined(__riscos__) && USE_MBEDTLS
++	// riscos: this side is always the DTLS client (setup:active in an offer, which browsers
++	// accept): Mbed TLS as a DTLS server can't take a ClientHello that comes in fragments, and
++	// Chrome's (with its DTLS 1.3 key shares) does.
++	Description desc(string(sdp), type,
++	                 type == Description::Type::Offer && mRole == Description::Role::ActPass
++	                     ? Description::Role::Active
++	                     : mRole);
++#else
+ 	Description desc(string(sdp), type,
+ 	                 type == Description::Type::Offer ? Description::Role::ActPass : mRole);
++#endif
+ 	desc.addIceOption("trickle");
+ 	return desc;
+ }
 --- a/src/impl/init.cpp
 +++ b/src/impl/init.cpp
 @@ -119,6 +119,11 @@

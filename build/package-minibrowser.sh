@@ -146,11 +146,13 @@ if [ "${WEBRTC:-0}" = 1 ]; then
   cp "$R/mbedtls/LICENSE" "$A/Licences/WebRTC/MbedTLS,fff"
   cat >> "$A/Licences/ReadMe,fff" <<EOT
 
-WebRTC (RTCPeerConnection, data channels): libdatachannel and libjuice
+WebRTC (RTCPeerConnection, data channels, calls): libdatachannel and libjuice
   (MPL 2.0), usrsctp and libSRTP (BSD), plog (MIT), Mbed TLS (Apache 2.0):
   see Licences.WebRTC. libdatachannel's and libjuice's files changed for
   RISC OS are in riscos-webkit's patches/libdatachannel-riscos.diff; their
   source, as the MPL 2.0 asks, is available from the author on request.
+  Calls' pictures are encoded by x264 (GPL 2) and decoded by FFmpeg, as in
+  Licences.Media.
 EOT
 fi
 

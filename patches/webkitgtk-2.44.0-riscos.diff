@@ -612,8 +612,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/PeerConnectio
      : m_peerConnection(peerConnection)
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCConnection.cpp webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCConnection.cpp
 --- orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCConnection.cpp	1970-01-01 01:00:00.000000000 +0100
-+++ webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCConnection.cpp	2026-11-08 06:36:48.983428143 +0000
-@@ -0,0 +1,336 @@
++++ webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCConnection.cpp	2026-11-08 12:06:08.681702028 +0000
+@@ -0,0 +1,932 @@
 +/*
 + * riscos: libdatachannel, seen from WebKit (LDCConnection.h). Compiled
 + * with -fexceptions: every libdatachannel call that can throw is caught
@@ -625,6 +625,9 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachanne
 +
 +#include <rtc/rtc.hpp>
 +
++#include <algorithm>
++#include <atomic>
++#include <cctype>
 +#include <chrono>
 +#include <cstdio>
 +#include <cstdlib>
@@ -770,6 +773,494 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachanne
 +    }
 +}
 +
++// --- Audio and video ---------------------------------------------------
++
++Direction fromRtc(rtc::Description::Direction d)
++{
++    switch (d) {
++    case rtc::Description::Direction::SendOnly: return Direction::SendOnly;
++    case rtc::Description::Direction::RecvOnly: return Direction::RecvOnly;
++    case rtc::Description::Direction::Inactive: return Direction::Inactive;
++    default: return Direction::SendRecv;
++    }
++}
++
++rtc::Description::Direction toRtc(Direction d)
++{
++    switch (d) {
++    case Direction::SendOnly: return rtc::Description::Direction::SendOnly;
++    case Direction::RecvOnly: return rtc::Description::Direction::RecvOnly;
++    case Direction::Inactive: return rtc::Description::Direction::Inactive;
++    default: return rtc::Description::Direction::SendRecv;
++    }
++}
++
++bool startsWith(const std::string& s, const char* prefix)
++{
++    return s.rfind(prefix, 0) == 0;
++}
++
++std::string lower(std::string s)
++{
++    for (auto& c : s)
++        c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
++    return s;
++}
++
++bool hasParameter(const rtc::Description::Media::RtpMap& map, const char* parameter)
++{
++    for (auto& fmtp : map.fmtps) {
++        if (lower(fmtp).find(parameter) != std::string::npos)
++            return true;
++    }
++    return false;
++}
++
++// The payload type to use in a section the other side wrote, and its codec:
++// H.264 (packetization mode 1, constrained baseline first), then VP8, for
++// video; Opus for audio
++std::pair<int, Codec> chooseCodec(const rtc::Description::Media& media)
++{
++    int h264 = -1, h264Baseline = -1, vp8 = -1, opus = -1;
++    for (int pt : media.payloadTypes()) {
++        auto* map = media.rtpMap(pt);
++        if (!map)
++            continue;
++        auto format = lower(map->format);
++        if (format == "h264" && hasParameter(*map, "packetization-mode=1")) {
++            if (h264 < 0)
++                h264 = pt;
++            if (h264Baseline < 0 && (hasParameter(*map, "profile-level-id=42e0") || hasParameter(*map, "profile-level-id=4200")))
++                h264Baseline = pt;
++        } else if (format == "vp8" && vp8 < 0)
++            vp8 = pt;
++        else if (format == "opus" && opus < 0)
++            opus = pt;
++    }
++    if (h264Baseline >= 0)
++        return { h264Baseline, Codec::H264 };
++    if (h264 >= 0)
++        return { h264, Codec::H264 };
++    if (vp8 >= 0)
++        return { vp8, Codec::VP8 };
++    if (opus >= 0)
++        return { opus, Codec::Opus };
++    return { -1, Codec::None };
++}
++
++// A section of the other side's, cut down to the one codec chosen: no RTX,
++// FEC or RED, and none of the congestion-control feedback this build can't
++// answer (transport-cc); REMB stays, which RtcpReceivingSession sends
++rtc::Description::Media keepOnly(const rtc::Description::Media& media, int keep)
++{
++    rtc::Description::Media result(media);
++    for (int pt : media.payloadTypes()) {
++        if (pt != keep)
++            result.removeRtpMap(pt);
++    }
++    if (auto* map = result.rtpMap(keep)) {
++        std::vector<std::string> fbs;
++        for (auto& fb : map->rtcpFbs) {
++            if (lower(fb).find("transport-cc") == std::string::npos)
++                fbs.push_back(fb);
++        }
++        map->rtcpFbs = fbs;
++    }
++    for (int id : result.extIds()) {
++        if (auto* ext = result.extMap(id); ext && ext->uri.find("transport-wide-cc") != std::string::npos)
++            result.removeExtMap(id);
++    }
++    // The other side's own stream and track ids, and SSRCs, aren't ours
++    result.clearSSRCs();
++    for (auto& attribute : media.attributes()) {
++        if (startsWith(attribute, "msid:") || startsWith(attribute, "ssrc-group:"))
++            result.removeAttribute(attribute);
++    }
++    return result;
++}
++
++// VP8 pictures from RTP (RFC 7741): each packet's payload descriptor
++// dropped, the partitions joined
++class Vp8RtpDepacketizer final : public rtc::VideoRtpDepacketizer {
++private:
++    rtc::message_ptr reassemble(message_buffer& buffer) override
++    {
++        if (buffer.empty())
++            return nullptr;
++        auto first = *buffer.begin();
++        auto firstHeader = reinterpret_cast<const rtc::RtpHeader*>(first->data());
++        uint8_t payloadType = firstHeader->payloadType();
++        uint32_t timestamp = firstHeader->timestamp();
++        uint16_t expected = firstHeader->seqNumber();
++        rtc::binary frame;
++        bool started = false;
++        for (auto& packet : buffer) {
++            auto header = reinterpret_cast<const rtc::RtpHeader*>(packet->data());
++            if (header->seqNumber() != expected)
++                return nullptr; // a packet lost: wait for the next picture
++            expected = header->seqNumber() + 1;
++            size_t at = header->getSize() + header->getExtensionHeaderSize();
++            size_t end = packet->size();
++            if (header->padding() && end > at)
++                end -= std::to_integer<uint8_t>(packet->back());
++            if (end <= at)
++                continue;
++            auto byte = [&](size_t i) { return std::to_integer<uint8_t>(packet->at(i)); };
++            uint8_t descriptor = byte(at++);
++            bool start = descriptor & 0x10;
++            if (descriptor & 0x80) { // X: extensions
++                if (at >= end)
++                    return nullptr;
++                uint8_t x = byte(at++);
++                if (x & 0x80) { // I: picture id, 7 or 15 bits
++                    if (at >= end)
++                        return nullptr;
++                    at += (byte(at) & 0x80) ? 2 : 1;
++                }
++                if (x & 0x40) // L: TL0PICIDX
++                    at++;
++                if (x & 0x30) // T or K: TID/KEYIDX
++                    at++;
++            }
++            if (at > end)
++                return nullptr;
++            if (!started) {
++                if (!start || (descriptor & 0x0F))
++                    return nullptr; // not the picture's first partition
++                started = true;
++            }
++            frame.insert(frame.end(), packet->begin() + at, packet->begin() + end);
++        }
++        if (frame.empty())
++            return nullptr;
++        return rtc::make_message(std::move(frame), createFrameInfo(timestamp, payloadType));
++    }
++};
++
++// PLI and FIR from the other side (RTCP only: RTP passes untouched)
++class KeyframeRequests final : public rtc::MediaHandler {
++public:
++    explicit KeyframeRequests(std::function<void()>&& callback)
++        : m_callback(std::move(callback))
++    {
++    }
++
++    void incoming(rtc::message_vector& messages, const rtc::message_callback&) override
++    {
++        for (auto& message : messages) {
++            if (message->type != rtc::Message::Control)
++                continue;
++            size_t offset = 0;
++            while (offset + sizeof(rtc::RtcpHeader) <= message->size()) {
++                auto header = reinterpret_cast<const rtc::RtcpHeader*>(message->data() + offset);
++                if (header->payloadType() == 196 || (header->payloadType() == 206 && header->reportCount() == 1)) {
++                    m_callback();
++                    break;
++                }
++                size_t length = header->lengthInBytes();
++                if (!length)
++                    break;
++                offset += length;
++            }
++        }
++    }
++
++private:
++    std::function<void()> m_callback;
++};
++
++uint32_t randomSsrc()
++{
++    static std::mutex lock;
++    static uint32_t state = static_cast<uint32_t>(std::chrono::steady_clock::now().time_since_epoch().count());
++    std::lock_guard<std::mutex> guard(lock);
++    state = state * 1664525u + 1013904223u;
++    return (state >> 1) | 1;
++}
++
++class MediaTrackImpl final : public MediaTrack, public std::enable_shared_from_this<MediaTrackImpl> {
++public:
++    MediaTrackImpl(std::shared_ptr<rtc::Track>&& track, MediaKind kind)
++        : m_track(std::move(track))
++        , m_kind(kind)
++        , m_ssrc(randomSsrc())
++        , m_cname("strada")
++    {
++    }
++
++    ~MediaTrackImpl()
++    {
++        resetCallbacks();
++    }
++
++    // The callbacks libdatachannel calls hold the track weakly
++    void start()
++    {
++        std::weak_ptr<MediaTrackImpl> weak = shared_from_this();
++        std::string error;
++        attempt(error, [&] {
++            m_track->onOpen([weak] {
++                if (auto self = weak.lock()) {
++                    if (auto c = self->callbacks(); c && c->open)
++                        c->open();
++                }
++            });
++            m_track->onClosed([weak] {
++                if (auto self = weak.lock()) {
++                    if (auto c = self->callbacks(); c && c->closed)
++                        c->closed();
++                }
++            });
++            m_track->onFrame([weak](rtc::binary data, rtc::FrameInfo info) {
++                auto self = weak.lock();
++                if (!self)
++                    return;
++                auto c = self->callbacks();
++                if (!c || !c->frame)
++                    return;
++                auto* bytes = reinterpret_cast<const uint8_t*>(data.data());
++                c->frame(self->codec(), std::vector<uint8_t>(bytes, bytes + data.size()), info.timestamp);
++            });
++        });
++    }
++
++    // The section's description, from the other side's: the codec it and
++    // this side use, and its ids
++    void negotiated(const rtc::Description::Media& remote)
++    {
++        auto [pt, codec] = chooseCodec(remote);
++        std::vector<std::string> streams;
++        std::string trackId;
++        for (auto& attribute : remote.attributes()) {
++            if (!startsWith(attribute, "msid:"))
++                continue;
++            auto value = attribute.substr(5);
++            auto space = value.find(' ');
++            streams.push_back(value.substr(0, space));
++            if (space != std::string::npos)
++                trackId = value.substr(space + 1);
++        }
++        {
++            std::lock_guard<std::mutex> guard(m_lock);
++            m_remoteDirection = fromRtc(remote.direction());
++            m_remoteStreams = streams;
++            m_remoteTrackId = trackId;
++        }
++        if (pt < 0 || (pt == m_payloadType && codec == m_codec))
++            return;
++        m_payloadType = pt;
++        m_codec = codec;
++        buildChain();
++    }
++
++    std::string mid() const final
++    {
++        std::string mid, error;
++        attempt(error, [&] { mid = m_track->mid(); });
++        return mid;
++    }
++
++    MediaKind kind() const final { return m_kind; }
++
++    Direction direction() const final
++    {
++        Direction d = Direction::Inactive;
++        std::string error;
++        attempt(error, [&] { d = fromRtc(m_track->description().direction()); });
++        return d;
++    }
++
++    void setDirection(Direction direction) final
++    {
++        std::string error;
++        attempt(error, [&] {
++            auto description = m_track->description();
++            if (fromRtc(description.direction()) == direction)
++                return;
++            description.setDirection(toRtc(direction));
++            m_track->setDescription(std::move(description));
++        });
++    }
++
++    std::optional<Direction> remoteDirection() const final
++    {
++        std::lock_guard<std::mutex> guard(m_lock);
++        return m_remoteDirection;
++    }
++
++    std::vector<std::string> remoteStreamIds() const final
++    {
++        std::lock_guard<std::mutex> guard(m_lock);
++        return m_remoteStreams;
++    }
++
++    std::string remoteTrackId() const final
++    {
++        std::lock_guard<std::mutex> guard(m_lock);
++        return m_remoteTrackId;
++    }
++
++    // Our SSRC, stream and track ids in our description (a=ssrc, a=msid)
++    void setLocalIds(const std::string& streamId, const std::string& trackId) final
++    {
++        std::string error;
++        attempt(error, [&] {
++            auto description = m_track->description();
++            if (description.isRemoved())
++                return;
++            for (auto& attribute : description.attributes()) {
++                if (startsWith(attribute, "msid:"))
++                    description.removeAttribute(attribute);
++            }
++            description.clearSSRCs();
++            description.addSSRC(m_ssrc, m_cname, streamId.empty() ? std::optional<std::string>() : std::optional<std::string>(streamId), trackId);
++            m_track->setDescription(std::move(description));
++        });
++    }
++
++    Codec codec() const final { return m_codec; }
++
++    bool isOpen() const final
++    {
++        bool open = false;
++        std::string error;
++        attempt(error, [&] { open = m_track->isOpen(); });
++        return open;
++    }
++
++    bool isClosed() const final
++    {
++        bool closed = true;
++        std::string error;
++        attempt(error, [&] { closed = m_track->isClosed(); });
++        return closed;
++    }
++
++    bool sendVideo(const uint8_t* data, size_t size, double seconds) final
++    {
++        if (m_codec != Codec::H264 || !m_canSend)
++            return false;
++        std::string error;
++        return attempt(error, [&] {
++            if (!m_track->isOpen())
++                throw std::runtime_error("not open");
++            m_track->sendFrame(reinterpret_cast<const std::byte*>(data), size, rtc::FrameInfo(std::chrono::duration<double>(seconds)));
++        });
++    }
++
++    bool requestKeyframe() final
++    {
++        bool sent = false;
++        std::string error;
++        attempt(error, [&] { sent = m_track->requestKeyframe(); });
++        return sent;
++    }
++
++    void close() final
++    {
++        std::string error;
++        attempt(error, [&] { m_track->close(); });
++    }
++
++    void setCallbacks(Callbacks&& callbacks) final
++    {
++        std::lock_guard<std::mutex> guard(m_lock);
++        m_callbacks = std::make_shared<Callbacks>(std::move(callbacks));
++    }
++
++    void resetCallbacks() final
++    {
++        std::lock_guard<std::mutex> guard(m_lock);
++        m_callbacks = nullptr;
++    }
++
++    std::shared_ptr<Callbacks> callbacks() const
++    {
++        std::lock_guard<std::mutex> guard(m_lock);
++        return m_callbacks;
++    }
++
++    // Offered by this side: H.264 first, VP8 (received only), or Opus
++    static void addOurCodecs(rtc::Description::Media& media, MediaKind kind)
++    {
++        if (kind == MediaKind::Video) {
++            auto& video = static_cast<rtc::Description::Video&>(media);
++            video.addH264Codec(102, std::string("profile-level-id=42e01f;packetization-mode=1;level-asymmetry-allowed=1"));
++            video.addVP8Codec(96);
++            for (int pt : { 102, 96 }) {
++                if (auto* map = video.rtpMap(pt)) {
++                    map->rtcpFbs.clear();
++                    map->addFeedback("nack");
++                    map->addFeedback("nack pli");
++                    map->addFeedback("ccm fir");
++                    map->addFeedback("goog-remb");
++                }
++            }
++        } else
++            static_cast<rtc::Description::Audio&>(media).addOpusCodec(111);
++    }
++
++private:
++    // The handlers, in chain order. Incoming RTP and RTCP go through them
++    // last to first: keyframe requests and NACKs (RTCP), then
++    // RtcpReceivingSession (keeps the RTP, answers SRs with RRs and REMB),
++    // then the depacketizer (RTP to whole pictures). Outgoing pictures go
++    // first to last: the packetizer, then the SR reporter and the NACK
++    // store see its RTP.
++    void buildChain()
++    {
++        std::weak_ptr<MediaTrackImpl> weak = shared_from_this();
++        std::string error;
++        bool ok = attempt(error, [&] {
++            std::shared_ptr<rtc::MediaHandler> chain;
++            if (m_codec == Codec::H264)
++                chain = std::make_shared<rtc::H264RtpDepacketizer>(rtc::NalUnit::Separator::LongStartSequence);
++            else if (m_codec == Codec::VP8)
++                chain = std::make_shared<Vp8RtpDepacketizer>();
++            else
++                chain = std::make_shared<rtc::OpusRtpDepacketizer>();
++            auto session = std::make_shared<rtc::RtcpReceivingSession>();
++            chain->addToChain(session);
++            m_canSend = false;
++            if (m_codec == Codec::H264) {
++                auto config = std::make_shared<rtc::RtpPacketizationConfig>(m_ssrc, m_cname, static_cast<uint8_t>(m_payloadType), rtc::H264RtpPacketizer::ClockRate);
++                chain->addToChain(std::make_shared<rtc::H264RtpPacketizer>(rtc::NalUnit::Separator::StartSequence, config));
++                chain->addToChain(std::make_shared<rtc::RtcpSrReporter>(config));
++                chain->addToChain(std::make_shared<rtc::RtcpNackResponder>());
++                m_canSend = true;
++            }
++            if (m_kind == MediaKind::Video) {
++                chain->addToChain(std::make_shared<KeyframeRequests>([weak] {
++                    if (auto self = weak.lock()) {
++                        if (auto c = self->callbacks(); c && c->keyframeRequested)
++                            c->keyframeRequested();
++                    }
++                }));
++                // Ask for up to 2 Mbit/s: Chrome's sender starts low and
++                // goes by what it is told
++                session->requestBitrate(2000000, [](rtc::message_ptr) { });
++            }
++            m_track->setMediaHandler(chain);
++        });
++        if (!ok)
++            fprintf(stderr, "webrtc: setting up %s: %s\n", m_kind == MediaKind::Video ? "video" : "audio", error.c_str());
++    }
++
++    std::shared_ptr<rtc::Track> m_track;
++    MediaKind m_kind;
++    uint32_t m_ssrc;
++    std::string m_cname;
++    std::atomic<Codec> m_codec { Codec::None };
++    int m_payloadType { -1 };
++    std::atomic<bool> m_canSend { false };
++
++    mutable std::mutex m_lock;
++    std::shared_ptr<Callbacks> m_callbacks;
++    std::optional<Direction> m_remoteDirection;
++    std::vector<std::string> m_remoteStreams;
++    std::string m_remoteTrackId;
++};
++
 +class ConnectionImpl final : public Connection {
 +public:
 +    ConnectionImpl(std::shared_ptr<rtc::PeerConnection>&& pc)
@@ -798,6 +1289,69 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachanne
 +            if (c->channel)
 +                c->channel(std::make_shared<ChannelImpl>(std::move(channel)));
 +        });
++        // Called inside setRemoteDescription(), on its thread, for each new
++        // section: cut down to the codec chosen, before an answer is made
++        m_pc->onTrack([this](std::shared_ptr<rtc::Track> track) {
++            std::string error;
++            attempt(error, [&] {
++                auto remote = track->description();
++                auto kind = remote.type() == "audio" ? MediaKind::Audio : MediaKind::Video;
++                auto [pt, codec] = chooseCodec(remote);
++                if (pt < 0 || (kind == MediaKind::Audio) != (codec == Codec::Opus)) {
++                    // Nothing this build can play: refused (port 0)
++                    auto refused = remote;
++                    refused.markRemoved();
++                    track->setDescription(std::move(refused));
++                    return;
++                }
++                // Received only, until the page adds a track to send
++                auto ours = keepOnly(remote, pt);
++                auto theirs = fromRtc(ours.direction()); // reciprocated: what we may do
++                ours.setDirection(theirs == Direction::RecvOnly || theirs == Direction::SendRecv ? rtc::Description::Direction::RecvOnly : rtc::Description::Direction::Inactive);
++                track->setDescription(std::move(ours));
++                auto impl = std::make_shared<MediaTrackImpl>(std::shared_ptr<rtc::Track>(track), kind);
++                impl->start();
++                std::lock_guard<std::mutex> guard(m_tracksLock);
++                m_newRemoteTracks.push_back(impl);
++                m_tracks.push_back(impl);
++            });
++            if (!error.empty())
++                fprintf(stderr, "webrtc: a new track: %s\n", error.c_str());
++        });
++    }
++
++    std::vector<std::shared_ptr<MediaTrack>> takeNewRemoteTracks() final
++    {
++        std::lock_guard<std::mutex> guard(m_tracksLock);
++        std::vector<std::shared_ptr<MediaTrack>> result(m_newRemoteTracks.begin(), m_newRemoteTracks.end());
++        m_newRemoteTracks.clear();
++        return result;
++    }
++
++    std::shared_ptr<MediaTrack> addTrack(const MediaInit& init, std::string& error) final
++    {
++        std::shared_ptr<MediaTrackImpl> result;
++        attempt(error, [&] {
++            std::string mid = init.mid;
++            if (mid.empty())
++                mid = freeMid();
++            std::shared_ptr<rtc::Track> track;
++            if (init.kind == MediaKind::Video) {
++                rtc::Description::Video video(mid, toRtc(init.direction));
++                MediaTrackImpl::addOurCodecs(video, init.kind);
++                track = m_pc->addTrack(std::move(video));
++            } else {
++                rtc::Description::Audio audio(mid, toRtc(init.direction));
++                MediaTrackImpl::addOurCodecs(audio, init.kind);
++                track = m_pc->addTrack(std::move(audio));
++            }
++            result = std::make_shared<MediaTrackImpl>(std::move(track), init.kind);
++            result->start();
++            result->setLocalIds(init.streamId, init.trackId);
++            std::lock_guard<std::mutex> guard(m_tracksLock);
++            m_tracks.push_back(result);
++        });
++        return result;
 +    }
 +
 +    bool createOffer(std::string& sdp, std::string& error) final
@@ -835,6 +1389,21 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachanne
 +                return;
 +            }
 +            m_pc->setRemoteDescription(rtc::Description(description.sdp, description.type));
++            // Each section's codec and ids, from what the other side wrote
++            auto remote = m_pc->remoteDescription();
++            if (!remote)
++                return;
++            std::lock_guard<std::mutex> guard(m_tracksLock);
++            for (int i = 0; i < remote->mediaCount(); i++) {
++                auto entry = remote->media(i);
++                if (!std::holds_alternative<rtc::Description::Media*>(entry))
++                    continue;
++                auto* media = std::get<rtc::Description::Media*>(entry);
++                for (auto& track : m_tracks) {
++                    if (track->mid() == media->mid())
++                        track->negotiated(*media);
++                }
++            }
 +        });
 +    }
 +
@@ -895,7 +1464,34 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachanne
 +    void resetCallbacks() final { m_pc->resetCallbacks(); }
 +
 +private:
++    // The smallest number not yet a mid in either description or a track
++    std::string freeMid()
++    {
++        std::vector<std::string> used;
++        if (auto d = m_pc->localDescription()) {
++            for (auto& m : mids(std::string(*d)))
++                used.push_back(m);
++        }
++        if (auto d = m_pc->remoteDescription()) {
++            for (auto& m : mids(std::string(*d)))
++                used.push_back(m);
++        }
++        {
++            std::lock_guard<std::mutex> guard(m_tracksLock);
++            for (auto& track : m_tracks)
++                used.push_back(track->mid());
++        }
++        for (unsigned n = 0;; n++) {
++            auto mid = std::to_string(n);
++            if (std::find(used.begin(), used.end(), mid) == used.end())
++                return mid;
++        }
++    }
++
 +    std::shared_ptr<rtc::PeerConnection> m_pc;
++    std::mutex m_tracksLock;
++    std::vector<std::shared_ptr<MediaTrackImpl>> m_tracks;
++    std::vector<std::shared_ptr<MediaTrackImpl>> m_newRemoteTracks;
 +};
 +
 +} // namespace
@@ -952,8 +1548,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachanne
 +} // namespace LDC
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCConnection.h webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCConnection.h
 --- orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCConnection.h	1970-01-01 01:00:00.000000000 +0100
-+++ webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCConnection.h	2026-11-08 06:30:47.411415212 +0000
-@@ -0,0 +1,114 @@
++++ webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCConnection.h	2026-11-08 12:03:33.589701886 +0000
+@@ -0,0 +1,173 @@
 +/*
 + * riscos: libdatachannel, seen from WebKit. WebKit is compiled without C++
 + * exceptions and libdatachannel throws them, so its calls are made in
@@ -1028,6 +1624,59 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachanne
 +enum class GatheringState { New, InProgress, Complete };
 +enum class SignalingState { Stable, HaveLocalOffer, HaveRemoteOffer, HaveLocalPranswer, HaveRemotePranswer };
 +
++// Audio and video (RTP), as libdatachannel's tracks: a section of the SDP
++// (a mid) each, sent and received over the same DTLS-SRTP transport
++enum class MediaKind { Audio, Video };
++enum class Direction { SendRecv, SendOnly, RecvOnly, Inactive };
++// What this build sends and receives: H.264 both ways, VP8 received,
++// Opus received
++enum class Codec { None, H264, VP8, Opus };
++
++struct MediaInit {
++    MediaKind kind { MediaKind::Video };
++    std::string mid;
++    Direction direction { Direction::SendRecv };
++    std::string streamId; // the MediaStream the other side puts the track in
++    std::string trackId;
++};
++
++class MediaTrack {
++public:
++    struct Callbacks {
++        std::function<void()> open; // DTLS-SRTP is up: media can go
++        std::function<void()> closed;
++        // A whole encoded picture (H.264 as an Annex B access unit, or a
++        // VP8 frame), or an Opus packet, with its RTP timestamp (90 kHz for
++        // video, 48 kHz for Opus). On a network thread.
++        std::function<void(Codec, std::vector<uint8_t>&&, uint32_t timestamp)> frame;
++        // The other side asks for a picture it can start from (PLI, FIR)
++        std::function<void()> keyframeRequested;
++    };
++
++    virtual ~MediaTrack() = default;
++    virtual std::string mid() const = 0;
++    virtual MediaKind kind() const = 0;
++    // This side's direction, as it goes in the next local description
++    virtual Direction direction() const = 0;
++    virtual void setDirection(Direction) = 0;
++    // The other side's direction in the remote description (as it wrote it)
++    virtual std::optional<Direction> remoteDirection() const = 0;
++    // The stream and track ids the other side gave (a=msid)
++    virtual std::vector<std::string> remoteStreamIds() const = 0;
++    virtual std::string remoteTrackId() const = 0;
++    virtual void setLocalIds(const std::string& streamId, const std::string& trackId) = 0;
++    // The codec negotiated for this section (None before the answer)
++    virtual Codec codec() const = 0;
++    virtual bool isOpen() const = 0;
++    virtual bool isClosed() const = 0;
++    // An H.264 access unit (Annex B), at a time in seconds from any start
++    virtual bool sendVideo(const uint8_t*, size_t, double seconds) = 0;
++    virtual bool requestKeyframe() = 0;
++    virtual void close() = 0;
++    virtual void setCallbacks(Callbacks&&) = 0;
++    virtual void resetCallbacks() = 0;
++};
++
 +struct Description {
 +    std::string type; // offer, answer, pranswer, rollback
 +    std::string sdp;
@@ -1043,6 +1692,12 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachanne
 +        std::function<void(SignalingState)> signalingState;
 +        std::function<void(std::shared_ptr<Channel>&&)> channel; // opened by the other side
 +    };
++
++    // Tracks the remote description made (its new sections), as
++    // setRemoteDescription() leaves them, in their order in the SDP
++    virtual std::vector<std::shared_ptr<MediaTrack>> takeNewRemoteTracks() = 0;
++    // A section of our own (an offer adds it; an answer can reuse one)
++    virtual std::shared_ptr<MediaTrack> addTrack(const MediaInit&, std::string& error) = 0;
 +
 +    static std::unique_ptr<Connection> create(const Configuration&, Callbacks&&, std::string& error);
 +    virtual ~Connection() = default;
@@ -1406,8 +2061,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachanne
 +#endif // ENABLE(WEB_RTC) && USE(LIBDATACHANNEL)
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCPeerConnectionBackend.cpp webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCPeerConnectionBackend.cpp
 --- orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCPeerConnectionBackend.cpp	1970-01-01 01:00:00.000000000 +0100
-+++ webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCPeerConnectionBackend.cpp	2026-11-08 10:50:50.388193923 +0000
-@@ -0,0 +1,567 @@
++++ webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCPeerConnectionBackend.cpp	2026-11-08 12:11:23.571159942 +0000
+@@ -0,0 +1,757 @@
 +/*
 + * riscos: RTCPeerConnection on libdatachannel (LDCPeerConnectionBackend.h).
 + *
@@ -1432,6 +2087,13 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachanne
 +#include "JSDOMPromiseDeferred.h"
 +#include "JSRTCStatsReport.h"
 +#include "LDCDataChannelHandler.h"
++#include "LDCRtpBackends.h"
++#include "MediaStream.h"
++#include "MediaStreamTrack.h"
++#include "MediaStreamTrackPrivate.h"
++#include "RTCRtpReceiver.h"
++#include "RTCRtpSender.h"
++#include "RTCRtpTransceiver.h"
 +#include "LDCTransportBackends.h"
 +#include "Logging.h"
 +#include "MediaEndpointConfiguration.h"
@@ -1704,10 +2366,11 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachanne
 +        return;
 +    }
 +    m_isLocalDescriptionSet = true;
++    m_mediaChanged = false;
 +    callOnMainThread([this, weak = m_endpoint.copyRef()] {
 +        if (!weak->backend())
 +            return;
-+        setLocalDescriptionSucceeded(descriptionStates(), { }, sctpTransportBackend());
++        setLocalDescriptionSucceeded(descriptionStates(), transceiverStates(true), sctpTransportBackend());
 +    });
 +}
 +
@@ -1722,10 +2385,14 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachanne
 +        });
 +        return;
 +    }
-+    callOnMainThread([this, weak = m_endpoint.copyRef()] {
++    // The other side's new sections: a transceiver each, now (as the
++    // spec's "set the RTCSessionDescription" makes them)
++    addRemoteSections();
++    bool offered = description.type() == RTCSdpType::Offer;
++    callOnMainThread([this, weak = m_endpoint.copyRef(), offered] {
 +        if (!weak->backend())
 +            return;
-+        setRemoteDescriptionSucceeded(descriptionStates(), { }, sctpTransportBackend());
++        setRemoteDescriptionSucceeded(descriptionStates(), transceiverStates(offered), sctpTransportBackend());
 +    });
 +}
 +
@@ -1878,7 +2545,185 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachanne
 +
 +bool LDCPeerConnectionBackend::isNegotiationNeeded(uint32_t eventId) const
 +{
-+    return eventId == m_negotiationNeededEventId && m_connection && m_connection->negotiationNeeded();
++    return eventId == m_negotiationNeededEventId && m_connection && (m_mediaChanged || m_connection->negotiationNeeded());
++}
++
++// --- Audio and video ---------------------------------------------------
++
++static inline LDCRtpTransceiverBackend& backendOf(RTCRtpTransceiver& transceiver)
++{
++    return static_cast<LDCRtpTransceiverBackend&>(*transceiver.backend());
++}
++
++ExceptionOr<Ref<LDCMediaSection>> LDCPeerConnectionBackend::addSection(const String& kind, RTCRtpTransceiverDirection direction)
++{
++    if (!m_connection)
++        return Exception { ExceptionCode::InvalidStateError, "No connection"_s };
++    LDC::MediaInit init;
++    init.kind = kind == "audio"_s ? LDC::MediaKind::Audio : LDC::MediaKind::Video;
++    init.direction = toLDCDirection(direction);
++    std::string error;
++    auto track = m_connection->addTrack(init, error);
++    if (!track)
++        return Exception { ExceptionCode::OperationError, toString(error) };
++    return LDCMediaSection::create(WTFMove(track), m_transports.copyRef());
++}
++
++// The receiver's track: muted until the first picture or sound comes
++Ref<RTCRtpReceiver> LDCPeerConnectionBackend::createReceiver(LDCMediaSection& section)
++{
++    auto& document = downcast<Document>(*m_peerConnection.scriptExecutionContext());
++    auto source = section.receivingSource();
++    source->setMuted(true);
++    auto trackId = source->persistentID();
++    auto trackPrivate = MediaStreamTrackPrivate::create(document.logger(), WTFMove(source), WTFMove(trackId));
++    auto track = MediaStreamTrack::create(document, WTFMove(trackPrivate));
++    return RTCRtpReceiver::create(*this, WTFMove(track), makeUnique<LDCRtpReceiverBackend>(section));
++}
++
++Ref<RTCRtpTransceiver> LDCPeerConnectionBackend::addTransceiverFor(LDCMediaSection& section, RefPtr<MediaStreamTrack>&& track, const FixedVector<String>& streamIds)
++{
++    Ref<RTCRtpSender> sender = track
++        ? RTCRtpSender::create(m_peerConnection, *track, makeUnique<LDCRtpSenderBackend>(section))
++        : RTCRtpSender::create(m_peerConnection, section.kind(), makeUnique<LDCRtpSenderBackend>(section));
++    section.setSendingStreamIds(streamIds);
++    sender->setMediaStreamIds(streamIds);
++    section.setSendingTrack(track.get());
++    auto receiver = createReceiver(section);
++    auto transceiver = RTCRtpTransceiver::create(WTFMove(sender), WTFMove(receiver), makeUnique<LDCRtpTransceiverBackend>(section));
++    m_peerConnection.addInternalTransceiver(transceiver.copyRef());
++    return transceiver;
++}
++
++ExceptionOr<Ref<RTCRtpSender>> LDCPeerConnectionBackend::addTrack(MediaStreamTrack& track, FixedVector<String>&& streamIds)
++{
++    // A transceiver the other side made, of the same kind, never used to
++    // send: it takes the track (JSEP 5.2.2's reuse)
++    for (auto& transceiver : m_peerConnection.currentTransceivers()) {
++        auto& sender = transceiver->sender();
++        if (sender.isStopped() || sender.track() || sender.trackKind() != track.kind() || transceiver->stopped())
++            continue;
++        auto current = transceiver->currentDirection();
++        if (current && (*current == RTCRtpTransceiverDirection::Sendrecv || *current == RTCRtpTransceiverDirection::Sendonly))
++            continue;
++        auto& section = backendOf(*transceiver).section();
++        sender.setTrack(Ref { track });
++        section.setSendingStreamIds(streamIds);
++        sender.setMediaStreamIds(streamIds);
++        auto direction = transceiver->direction();
++        transceiver->setDirection(direction == RTCRtpTransceiverDirection::Inactive || direction == RTCRtpTransceiverDirection::Sendonly ? RTCRtpTransceiverDirection::Sendonly : RTCRtpTransceiverDirection::Sendrecv);
++        section.setSendingTrack(&track);
++        m_mediaChanged = true;
++        negotiationNeeded();
++        return Ref { sender };
++    }
++
++    auto section = addSection(track.kind(), RTCRtpTransceiverDirection::Sendrecv);
++    if (section.hasException())
++        return section.releaseException();
++    auto transceiver = addTransceiverFor(section.returnValue(), &track, streamIds);
++    m_mediaChanged = true;
++    negotiationNeeded();
++    return Ref { transceiver->sender() };
++}
++
++void LDCPeerConnectionBackend::removeTrack(RTCRtpSender& sender)
++{
++    for (auto& transceiver : m_peerConnection.currentTransceivers()) {
++        if (&transceiver->sender() != &sender)
++            continue;
++        auto& backend = backendOf(*transceiver);
++        backend.section().setSendingTrack(nullptr);
++        auto direction = backend.direction();
++        backend.setDirection(direction == RTCRtpTransceiverDirection::Sendrecv ? RTCRtpTransceiverDirection::Recvonly : direction == RTCRtpTransceiverDirection::Sendonly ? RTCRtpTransceiverDirection::Inactive : direction);
++        m_mediaChanged = true;
++        negotiationNeeded();
++        return;
++    }
++}
++
++ExceptionOr<Ref<RTCRtpTransceiver>> LDCPeerConnectionBackend::addTransceiver(const String& kind, const RTCRtpTransceiverInit& init)
++{
++    auto section = addSection(kind, init.direction);
++    if (section.hasException())
++        return section.releaseException();
++    auto ids = FixedVector<String>(init.streams.size());
++    for (size_t i = 0; i < init.streams.size(); i++)
++        ids[i] = init.streams[i] ? init.streams[i]->id() : String();
++    auto transceiver = addTransceiverFor(section.returnValue(), nullptr, ids);
++    m_mediaChanged = true;
++    negotiationNeeded();
++    return transceiver;
++}
++
++ExceptionOr<Ref<RTCRtpTransceiver>> LDCPeerConnectionBackend::addTransceiver(Ref<MediaStreamTrack>&& track, const RTCRtpTransceiverInit& init)
++{
++    auto section = addSection(track->kind(), init.direction);
++    if (section.hasException())
++        return section.releaseException();
++    auto ids = FixedVector<String>(init.streams.size());
++    for (size_t i = 0; i < init.streams.size(); i++)
++        ids[i] = init.streams[i] ? init.streams[i]->id() : String();
++    auto transceiver = addTransceiverFor(section.returnValue(), WTFMove(track), ids);
++    m_mediaChanged = true;
++    negotiationNeeded();
++    return transceiver;
++}
++
++// Sections the remote description added: a transceiver each, receiving
++// (the page's addTrack can then send on it)
++void LDCPeerConnectionBackend::addRemoteSections()
++{
++    if (!m_connection)
++        return;
++    for (auto& track : m_connection->takeNewRemoteTracks()) {
++        auto section = LDCMediaSection::create(std::shared_ptr<LDC::MediaTrack>(track), m_transports.copyRef());
++        addTransceiverFor(section, nullptr, { });
++    }
++}
++
++MediaStream& LDCPeerConnectionBackend::remoteStream(const String& id)
++{
++    auto result = m_remoteStreams.ensure(id, [&] {
++        auto& document = downcast<Document>(*m_peerConnection.scriptExecutionContext());
++        return MediaStream::create(document, MediaStreamPrivate::create(document.logger(), { }, String(id)));
++    });
++    return result.iterator->value.get();
++}
++
++// For each section the other side has described: its mid, the streams it
++// put the track in, and whether this side receives on it (which fires
++// "track" the first time)
++std::optional<PeerConnectionBackend::TransceiverStates> LDCPeerConnectionBackend::transceiverStates(bool remoteOffered)
++{
++    TransceiverStates states;
++    for (auto& transceiver : m_peerConnection.currentTransceivers()) {
++        if (!transceiver->backend())
++            continue;
++        auto& track = backendOf(*transceiver).section().track();
++        auto remote = track.remoteDirection();
++        if (!remote)
++            continue;
++        auto local = track.direction();
++        bool remoteSends = *remote == LDC::Direction::SendRecv || *remote == LDC::Direction::SendOnly;
++        bool remoteReceives = *remote == LDC::Direction::SendRecv || *remote == LDC::Direction::RecvOnly;
++        bool localSends = local == LDC::Direction::SendRecv || local == LDC::Direction::SendOnly;
++        bool localReceives = local == LDC::Direction::SendRecv || local == LDC::Direction::RecvOnly;
++        bool receive = remoteSends && (remoteOffered || localReceives);
++        bool send = localSends && remoteReceives;
++        TransceiverState state;
++        state.mid = transceiver->mid();
++        state.firedDirection = receive ? (send ? RTCRtpTransceiverDirection::Sendrecv : RTCRtpTransceiverDirection::Recvonly) : (send ? RTCRtpTransceiverDirection::Sendonly : RTCRtpTransceiverDirection::Inactive);
++        if (receive) {
++            for (auto& id : track.remoteStreamIds()) {
++                if (id.empty() || id == "-")
++                    continue;
++                state.receiverStreams.append(&remoteStream(toString(id)));
++            }
++        }
++        states.append(WTFMove(state));
++    }
++    return states;
 +}
 +
 +void LDCPeerConnectionBackend::getStats(Ref<DeferredPromise>&& promise)
@@ -1977,12 +2822,12 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachanne
 +#endif // ENABLE(WEB_RTC) && USE(LIBDATACHANNEL)
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCPeerConnectionBackend.h webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCPeerConnectionBackend.h
 --- orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCPeerConnectionBackend.h	1970-01-01 01:00:00.000000000 +0100
-+++ webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCPeerConnectionBackend.h	2026-11-08 06:59:25.724473704 +0000
-@@ -0,0 +1,75 @@
++++ webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCPeerConnectionBackend.h	2026-11-08 12:11:16.193706351 +0000
+@@ -0,0 +1,95 @@
 +/*
 + * riscos: RTCPeerConnection on libdatachannel (ICE by libjuice, DTLS by
-+ * Mbed TLS, data channels by usrsctp). Data channels so far: no audio or
-+ * video tracks.
++ * Mbed TLS, data channels by usrsctp), and audio and video tracks
++ * (LDCRtpBackends.h): H.264 both ways, VP8 and Opus received.
 + *
 + * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit's WebRTC code.
 + */
@@ -1992,13 +2837,18 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachanne
 +
 +#include "LDCConnection.h"
 +#include "PeerConnectionBackend.h"
++#include <wtf/HashMap.h>
 +#include <wtf/ThreadSafeRefCounted.h>
 +
 +namespace WebCore {
 +
 +class LDCDataChannelHandler;
 +class LDCEndpoint;
++class LDCMediaSection;
 +class LDCTransports;
++class MediaStream;
++class RTCRtpReceiver;
++class RTCRtpTransceiver;
 +
 +class LDCPeerConnectionBackend final : public PeerConnectionBackend {
 +    WTF_MAKE_FAST_ALLOCATED;
@@ -2031,6 +2881,19 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachanne
 +    std::optional<bool> canTrickleIceCandidates() const final { return true; }
 +    bool isLocalDescriptionSet() const final { return m_isLocalDescriptionSet; }
 +
++    ExceptionOr<Ref<RTCRtpSender>> addTrack(MediaStreamTrack&, FixedVector<String>&&) final;
++    void removeTrack(RTCRtpSender&) final;
++    ExceptionOr<Ref<RTCRtpTransceiver>> addTransceiver(const String&, const RTCRtpTransceiverInit&) final;
++    ExceptionOr<Ref<RTCRtpTransceiver>> addTransceiver(Ref<MediaStreamTrack>&&, const RTCRtpTransceiverInit&) final;
++
++    // Audio and video
++    ExceptionOr<Ref<LDCMediaSection>> addSection(const String& kind, RTCRtpTransceiverDirection);
++    Ref<RTCRtpReceiver> createReceiver(LDCMediaSection&);
++    Ref<RTCRtpTransceiver> addTransceiverFor(LDCMediaSection&, RefPtr<MediaStreamTrack>&&, const FixedVector<String>& streamIds);
++    void addRemoteSections();
++    std::optional<TransceiverStates> transceiverStates(bool remoteOffered);
++    MediaStream& remoteStream(const String& id);
++
 +    // On the main thread, from libdatachannel's callbacks (LDCEndpoint)
 +    void onLocalCandidate(String&& candidate, String&& mid);
 +    void onGatheringState(LDC::GatheringState);
@@ -2048,7 +2911,402 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachanne
 +    bool m_isLocalDescriptionSet { false };
 +    bool m_hasDataChannels { false };
 +    bool m_closed { false };
++    bool m_mediaChanged { false };
++    HashMap<String, Ref<MediaStream>> m_remoteStreams;
 +    uint32_t m_negotiationNeededEventId { 0 };
++};
++
++} // namespace WebCore
++
++#endif // ENABLE(WEB_RTC) && USE(LIBDATACHANNEL)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCRtpBackends.cpp webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCRtpBackends.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCRtpBackends.cpp	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCRtpBackends.cpp	2026-11-08 12:10:12.758626991 +0000
+@@ -0,0 +1,249 @@
++/*
++ * riscos: a call's audio and video on libdatachannel (LDCRtpBackends.h).
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit's WebRTC code.
++ */
++#include "config.h"
++#include "LDCRtpBackends.h"
++
++#if ENABLE(WEB_RTC) && USE(LIBDATACHANNEL)
++
++#include "JSDOMPromiseDeferred.h"
++#include "LDCTransportBackends.h"
++#include "MediaStreamTrack.h"
++#include "RTCRtpSendParameters.h"
++#include "RealtimeIncomingSourcesRISCOS.h"
++#include <wtf/MainThread.h>
++#include <wtf/UUID.h>
++
++namespace WebCore {
++
++LDC::Direction toLDCDirection(RTCRtpTransceiverDirection direction)
++{
++    switch (direction) {
++    case RTCRtpTransceiverDirection::Sendrecv: return LDC::Direction::SendRecv;
++    case RTCRtpTransceiverDirection::Sendonly: return LDC::Direction::SendOnly;
++    case RTCRtpTransceiverDirection::Recvonly: return LDC::Direction::RecvOnly;
++    default: return LDC::Direction::Inactive;
++    }
++}
++
++RTCRtpTransceiverDirection fromLDCDirection(LDC::Direction direction)
++{
++    switch (direction) {
++    case LDC::Direction::SendRecv: return RTCRtpTransceiverDirection::Sendrecv;
++    case LDC::Direction::SendOnly: return RTCRtpTransceiverDirection::Sendonly;
++    case LDC::Direction::RecvOnly: return RTCRtpTransceiverDirection::Recvonly;
++    default: return RTCRtpTransceiverDirection::Inactive;
++    }
++}
++
++static bool sends(LDC::Direction d) { return d == LDC::Direction::SendRecv || d == LDC::Direction::SendOnly; }
++static bool receives(LDC::Direction d) { return d == LDC::Direction::SendRecv || d == LDC::Direction::RecvOnly; }
++
++static std::string toStd(const String& s)
++{
++    auto utf8 = s.utf8();
++    return std::string(utf8.data(), utf8.length());
++}
++
++Ref<LDCMediaSection> LDCMediaSection::create(std::shared_ptr<LDC::MediaTrack>&& track, Ref<LDCTransports>&& transports)
++{
++    auto section = adoptRef(*new LDCMediaSection(WTFMove(track), WTFMove(transports)));
++    section->start();
++    return section;
++}
++
++LDCMediaSection::LDCMediaSection(std::shared_ptr<LDC::MediaTrack>&& track, Ref<LDCTransports>&& transports)
++    : m_track(WTFMove(track))
++    , m_transports(WTFMove(transports))
++{
++    auto id = createVersion4UUIDString();
++    if (type() == RealtimeMediaSource::Type::Video) {
++        m_incomingVideo = RealtimeIncomingVideoSourceRISCOS::create(WTFMove(id));
++        m_incomingVideo->setKeyframeRequester([track = m_track] {
++            track->requestKeyframe();
++        });
++    } else
++        m_incomingAudio = RealtimeIncomingAudioSourceRISCOS::create(WTFMove(id));
++}
++
++LDCMediaSection::~LDCMediaSection()
++{
++    m_track->resetCallbacks();
++    if (m_incomingVideo)
++        m_incomingVideo->setKeyframeRequester({ });
++    if (m_outgoingVideo)
++        m_outgoingVideo->setSource(nullptr);
++}
++
++// libdatachannel's callbacks (its threads) hold the section weakly
++void LDCMediaSection::start()
++{
++    LDC::MediaTrack::Callbacks callbacks;
++    ThreadSafeWeakPtr weakThis { *this };
++    callbacks.frame = [weakThis](LDC::Codec codec, std::vector<uint8_t>&& data, uint32_t timestamp) {
++        auto protectedThis = weakThis.get();
++        if (!protectedThis || data.empty())
++            return;
++        Vector<uint8_t> bytes(std::span<const uint8_t>(data.data(), data.size()));
++        if (codec == LDC::Codec::Opus) {
++            if (protectedThis->m_incomingAudio)
++                protectedThis->m_incomingAudio->decode(WTFMove(bytes), timestamp);
++        } else if (protectedThis->m_incomingVideo && (codec == LDC::Codec::H264 || codec == LDC::Codec::VP8))
++            protectedThis->m_incomingVideo->decode(codec == LDC::Codec::H264 ? RealtimeIncomingVideoSourceRISCOS::Codec::H264 : RealtimeIncomingVideoSourceRISCOS::Codec::VP8, WTFMove(bytes), timestamp);
++    };
++    callbacks.keyframeRequested = [weakThis] {
++        callOnMainThread([weakThis] {
++            if (auto protectedThis = weakThis.get(); protectedThis && protectedThis->m_outgoingVideo)
++                protectedThis->m_outgoingVideo->requestKeyframe();
++        });
++    };
++    callbacks.open = [weakThis] {
++        callOnMainThread([weakThis] {
++            if (auto protectedThis = weakThis.get())
++                protectedThis->updateSending();
++        });
++    };
++    m_track->setCallbacks(WTFMove(callbacks));
++}
++
++Ref<RealtimeMediaSource> LDCMediaSection::receivingSource()
++{
++    if (m_incomingVideo)
++        return *m_incomingVideo;
++    return *m_incomingAudio;
++}
++
++void LDCMediaSection::setSendingTrack(MediaStreamTrack* track)
++{
++    m_sendingTrack = track;
++    if (track)
++        m_track->setLocalIds(toStd(m_sendingStreamId), toStd(track->id()));
++    updateSending();
++}
++
++void LDCMediaSection::setSendingStreamIds(const FixedVector<String>& ids)
++{
++    m_sendingStreamId = ids.isEmpty() ? String() : ids[0];
++    if (m_sendingTrack)
++        m_track->setLocalIds(toStd(m_sendingStreamId), toStd(m_sendingTrack->id()));
++}
++
++// Pictures go while there's a video track to send and the direction sends
++void LDCMediaSection::updateSending()
++{
++    if (type() != RealtimeMediaSource::Type::Video)
++        return; // no sound sent from this side
++    bool send = m_sendingTrack && !m_sendingTrack->ended() && sends(m_track->direction());
++    if (!send) {
++        if (m_outgoingVideo)
++            m_outgoingVideo->setSource(nullptr);
++        return;
++    }
++    if (!m_outgoingVideo) {
++        m_outgoingVideo = RealtimeOutgoingVideoSourceRISCOS::create([track = m_track](const uint8_t* data, size_t size, double seconds) {
++            return track->sendVideo(data, size, seconds);
++        });
++    }
++    m_outgoingVideo->setEnabled(m_sendingTrack->enabled());
++    m_outgoingVideo->setSource(&m_sendingTrack->source());
++}
++
++void LDCMediaSection::stop()
++{
++    m_sendingTrack = nullptr;
++    updateSending();
++    m_track->setDirection(LDC::Direction::Inactive);
++}
++
++bool LDCRtpSenderBackend::replaceTrack(RTCRtpSender&, MediaStreamTrack* track)
++{
++    m_section->setSendingTrack(track);
++    return true;
++}
++
++RTCRtpSendParameters LDCRtpSenderBackend::getParameters() const
++{
++    RTCRtpSendParameters parameters;
++    RTCRtpEncodingParameters encoding;
++    encoding.active = true;
++    parameters.encodings.append(WTFMove(encoding));
++    return parameters;
++}
++
++void LDCRtpSenderBackend::setParameters(const RTCRtpSendParameters&, DOMPromiseDeferred<void>&& promise)
++{
++    // Bit rates and scaling aren't changed here yet: taken as they are
++    promise.resolve();
++}
++
++Ref<RTCRtpTransformBackend> LDCRtpSenderBackend::rtcRtpTransformBackend()
++{
++    if (!m_transform)
++        m_transform = LDCRtpTransformBackend::create(m_section->type() == RealtimeMediaSource::Type::Audio ? RTCRtpTransformBackend::MediaType::Audio : RTCRtpTransformBackend::MediaType::Video, RTCRtpTransformBackend::Side::Sender);
++    return *m_transform;
++}
++
++std::unique_ptr<RTCDtlsTransportBackend> LDCRtpSenderBackend::dtlsTransportBackend()
++{
++    return makeUnique<LDCDtlsTransportBackend>(m_section->transports());
++}
++
++Ref<RTCRtpTransformBackend> LDCRtpReceiverBackend::rtcRtpTransformBackend()
++{
++    if (!m_transform)
++        m_transform = LDCRtpTransformBackend::create(m_section->type() == RealtimeMediaSource::Type::Audio ? RTCRtpTransformBackend::MediaType::Audio : RTCRtpTransformBackend::MediaType::Video, RTCRtpTransformBackend::Side::Receiver);
++    return *m_transform;
++}
++
++std::unique_ptr<RTCDtlsTransportBackend> LDCRtpReceiverBackend::dtlsTransportBackend()
++{
++    return makeUnique<LDCDtlsTransportBackend>(m_section->transports());
++}
++
++RTCRtpTransceiverDirection LDCRtpTransceiverBackend::direction() const
++{
++    return fromLDCDirection(m_section->track().direction());
++}
++
++// Once the other side has answered (or offered): what this side does in
++// fact, its direction and the other's together
++std::optional<RTCRtpTransceiverDirection> LDCRtpTransceiverBackend::currentDirection() const
++{
++    auto remote = m_section->track().remoteDirection();
++    if (!remote || m_stopped)
++        return std::nullopt;
++    auto local = m_section->track().direction();
++    bool send = sends(local) && receives(*remote);
++    bool receive = receives(local) && sends(*remote);
++    if (send && receive)
++        return RTCRtpTransceiverDirection::Sendrecv;
++    if (send)
++        return RTCRtpTransceiverDirection::Sendonly;
++    if (receive)
++        return RTCRtpTransceiverDirection::Recvonly;
++    return RTCRtpTransceiverDirection::Inactive;
++}
++
++void LDCRtpTransceiverBackend::setDirection(RTCRtpTransceiverDirection direction)
++{
++    m_section->track().setDirection(toLDCDirection(direction));
++    m_section->updateSending();
++}
++
++String LDCRtpTransceiverBackend::mid()
++{
++    auto mid = m_section->track().mid();
++    return String::fromUTF8(mid.data(), mid.size());
++}
++
++void LDCRtpTransceiverBackend::stop()
++{
++    m_stopped = true;
++    m_section->stop();
++}
++
++} // namespace WebCore
++
++#endif // ENABLE(WEB_RTC) && USE(LIBDATACHANNEL)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCRtpBackends.h webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCRtpBackends.h
+--- orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCRtpBackends.h	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachannel/LDCRtpBackends.h	2026-11-08 12:12:35.496025233 +0000
+@@ -0,0 +1,136 @@
++/*
++ * riscos: RTCRtpTransceiver, RTCRtpSender and RTCRtpReceiver on
++ * libdatachannel's tracks (LDC::MediaTrack): a call's audio and video.
++ *
++ * Each transceiver is a section of the SDP (LDCMediaSection). What comes
++ * in is decoded by RealtimeIncomingVideoSourceRISCOS and
++ * RealtimeIncomingAudioSourceRISCOS (the receiver's track); what goes out
++ * is the sender's track's pictures, encoded as H.264 by
++ * RealtimeOutgoingVideoSourceRISCOS. This side sends no sound.
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit's WebRTC code.
++ */
++#pragma once
++
++#if ENABLE(WEB_RTC) && USE(LIBDATACHANNEL)
++
++#include "LDCConnection.h"
++#include "RTCDTMFSenderBackend.h"
++#include "RTCRtpReceiverBackend.h"
++#include "RTCRtpSenderBackend.h"
++#include "RTCRtpTransceiverBackend.h"
++#include "RTCRtpTransformBackend.h"
++#include "RealtimeMediaSource.h"
++#include <wtf/ThreadSafeWeakPtr.h>
++
++namespace WebCore {
++
++class LDCTransports;
++class MediaStreamTrack;
++class RealtimeIncomingAudioSourceRISCOS;
++class RealtimeIncomingVideoSourceRISCOS;
++class RealtimeOutgoingVideoSourceRISCOS;
++
++LDC::Direction toLDCDirection(RTCRtpTransceiverDirection);
++RTCRtpTransceiverDirection fromLDCDirection(LDC::Direction);
++
++class LDCMediaSection : public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<LDCMediaSection, WTF::DestructionThread::Main> {
++public:
++    static Ref<LDCMediaSection> create(std::shared_ptr<LDC::MediaTrack>&&, Ref<LDCTransports>&&);
++    ~LDCMediaSection();
++
++    LDC::MediaTrack& track() { return *m_track; }
++    RealtimeMediaSource::Type type() const { return m_track->kind() == LDC::MediaKind::Audio ? RealtimeMediaSource::Type::Audio : RealtimeMediaSource::Type::Video; }
++    String kind() const { return type() == RealtimeMediaSource::Type::Audio ? "audio"_s : "video"_s; }
++    Ref<LDCTransports> transports() { return m_transports.copyRef(); }
++
++    // The receiver's track's source
++    Ref<RealtimeMediaSource> receivingSource();
++    // Main thread: the sender's track (pictures sent while the direction sends)
++    void setSendingTrack(MediaStreamTrack*);
++    void setSendingStreamIds(const FixedVector<String>&);
++    void updateSending();
++    void stop();
++
++private:
++    LDCMediaSection(std::shared_ptr<LDC::MediaTrack>&&, Ref<LDCTransports>&&);
++    void start();
++
++    std::shared_ptr<LDC::MediaTrack> m_track;
++    Ref<LDCTransports> m_transports;
++    RefPtr<RealtimeIncomingVideoSourceRISCOS> m_incomingVideo;
++    RefPtr<RealtimeIncomingAudioSourceRISCOS> m_incomingAudio;
++    RefPtr<RealtimeOutgoingVideoSourceRISCOS> m_outgoingVideo;
++    RefPtr<MediaStreamTrack> m_sendingTrack;
++    String m_sendingStreamId;
++};
++
++class LDCRtpTransformBackend final : public RTCRtpTransformBackend {
++public:
++    static Ref<LDCRtpTransformBackend> create(MediaType type, Side side) { return adoptRef(*new LDCRtpTransformBackend(type, side)); }
++private:
++    LDCRtpTransformBackend(MediaType type, Side side) : m_type(type), m_side(side) { }
++    void setTransformableFrameCallback(Callback&&) final { }
++    void clearTransformableFrameCallback() final { }
++    void processTransformedFrame(RTCRtpTransformableFrame&) final { }
++    MediaType mediaType() const final { return m_type; }
++    Side side() const final { return m_side; }
++    void requestKeyFrame() final { }
++    MediaType m_type;
++    Side m_side;
++};
++
++class LDCRtpSenderBackend final : public RTCRtpSenderBackend {
++    WTF_MAKE_FAST_ALLOCATED;
++public:
++    explicit LDCRtpSenderBackend(Ref<LDCMediaSection>&& section) : m_section(WTFMove(section)) { }
++    LDCMediaSection& section() { return m_section.get(); }
++
++private:
++    bool replaceTrack(RTCRtpSender&, MediaStreamTrack*) final;
++    RTCRtpSendParameters getParameters() const final;
++    void setParameters(const RTCRtpSendParameters&, DOMPromiseDeferred<void>&&) final;
++    std::unique_ptr<RTCDTMFSenderBackend> createDTMFBackend() final { return nullptr; }
++    Ref<RTCRtpTransformBackend> rtcRtpTransformBackend() final;
++    void setMediaStreamIds(const FixedVector<String>& ids) final { m_section->setSendingStreamIds(ids); }
++    std::unique_ptr<RTCDtlsTransportBackend> dtlsTransportBackend() final;
++
++    Ref<LDCMediaSection> m_section;
++    RefPtr<RTCRtpTransformBackend> m_transform;
++};
++
++class LDCRtpReceiverBackend final : public RTCRtpReceiverBackend {
++    WTF_MAKE_FAST_ALLOCATED;
++public:
++    explicit LDCRtpReceiverBackend(Ref<LDCMediaSection>&& section) : m_section(WTFMove(section)) { }
++
++private:
++    Ref<RTCRtpTransformBackend> rtcRtpTransformBackend() final;
++    std::unique_ptr<RTCDtlsTransportBackend> dtlsTransportBackend() final;
++
++    Ref<LDCMediaSection> m_section;
++    RefPtr<RTCRtpTransformBackend> m_transform;
++};
++
++class LDCRtpTransceiverBackend final : public RTCRtpTransceiverBackend {
++    WTF_MAKE_FAST_ALLOCATED;
++public:
++    LDCRtpTransceiverBackend(Ref<LDCMediaSection>&& section) : m_section(WTFMove(section)) { }
++    LDCMediaSection& section() { return m_section.get(); }
++
++    RTCRtpTransceiverDirection direction() const final;
++    std::optional<RTCRtpTransceiverDirection> currentDirection() const final;
++    void setDirection(RTCRtpTransceiverDirection) final;
++    String mid() final;
++    void stop() final;
++    bool stopped() const final { return m_stopped; }
++    ExceptionOr<void> setCodecPreferences(const Vector<RTCRtpCodecCapability>&) final { return { }; }
++
++private:
++    Ref<LDCMediaSection> m_section;
++    bool m_stopped { false };
 +};
 +
 +} // namespace WebCore
@@ -2313,8 +3571,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachanne
 +#endif // ENABLE(WEB_RTC) && USE(LIBDATACHANNEL)
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/PlatformGTK.cmake webkitgtk-2.44.0/Source/WebCore/PlatformGTK.cmake
 --- orig/webkitgtk-2.44.0/Source/WebCore/PlatformGTK.cmake	2024-03-16 06:45:49.944672000 +0000
-+++ webkitgtk-2.44.0/Source/WebCore/PlatformGTK.cmake	2026-11-08 07:58:51.787824957 +0000
-@@ -181,3 +181,45 @@
++++ webkitgtk-2.44.0/Source/WebCore/PlatformGTK.cmake	2026-11-08 12:18:19.857703222 +0000
+@@ -181,3 +181,60 @@
          ${LIBDRM_LIBRARIES}
      )
  endif ()
@@ -2323,10 +3581,24 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/PlatformGTK.cmake webkitgtk-2.44.
 +if (USE_REEL)
 +    list(APPEND WebCore_PRIVATE_INCLUDE_DIRECTORIES
 +        "${WEBCORE_DIR}/platform/graphics/reel"
++        "${WEBCORE_DIR}/platform/mediastream/riscos"
 +    )
 +    list(APPEND WebCore_SOURCES
 +        platform/graphics/reel/MediaPlayerPrivateReel.cpp
++        platform/mediastream/riscos/VideoFrameRISCOS.cpp
 +    )
++    # getUserMedia's cameras (Linux's, natively on RISC OS for Linux; a test
++    # pattern), silent microphone and screen, a call's decoders and encoder,
++    # and <video> showing a MediaStream
++    if (ENABLE_MEDIA_STREAM)
++        list(APPEND WebCore_SOURCES
++            platform/mediastream/riscos/LinuxCameraSourceRISCOS.cpp
++            platform/mediastream/riscos/MediaPlayerPrivateMediaStreamRISCOS.cpp
++            platform/mediastream/riscos/RealtimeIncomingSourcesRISCOS.cpp
++            platform/mediastream/riscos/ScreenCaptureSourceRISCOS.cpp
++            platform/mediastream/riscos/TestPatternSourceRISCOS.cpp
++        )
++    endif ()
 +    # Web Audio: out through SharedSoundBuffer, files decoded and FFTs done
 +    # by riscos-ffmpeg's FFmpeg
 +    if (ENABLE_WEB_AUDIO)
@@ -2339,7 +3611,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/PlatformGTK.cmake webkitgtk-2.44.
 +endif ()
 +
 +# riscos: WebRTC by libdatachannel (Modules/mediastream/libdatachannel), and
-+# no capture devices (camera, microphone, screen) yet
++# the capture devices (RealtimeMediaSourceCenterRISCOS.cpp)
 +if (USE_LIBDATACHANNEL)
 +    list(APPEND WebCore_PRIVATE_INCLUDE_DIRECTORIES
 +        "${WEBCORE_DIR}/Modules/mediastream/libdatachannel"
@@ -2356,6 +3628,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/PlatformGTK.cmake webkitgtk-2.44.
 +        Modules/mediastream/libdatachannel/LDCConnection.cpp
 +        Modules/mediastream/libdatachannel/LDCDataChannelHandler.cpp
 +        Modules/mediastream/libdatachannel/LDCPeerConnectionBackend.cpp
++        Modules/mediastream/libdatachannel/LDCRtpBackends.cpp
 +        Modules/mediastream/libdatachannel/LDCTransportBackends.cpp
 +        platform/mediastream/riscos/RealtimeMediaSourceCenterRISCOS.cpp
 +    )
@@ -2409,7 +3682,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/dom/FullscreenManager.h webkitgtk
  #include <wtf/Deque.h>
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/html/HTMLCanvasElement.cpp webkitgtk-2.44.0/Source/WebCore/html/HTMLCanvasElement.cpp
 --- orig/webkitgtk-2.44.0/Source/WebCore/html/HTMLCanvasElement.cpp	2024-03-16 06:47:05.624925100 +0000
-+++ webkitgtk-2.44.0/Source/WebCore/html/HTMLCanvasElement.cpp	2026-11-08 09:32:21.088778012 +0000
++++ webkitgtk-2.44.0/Source/WebCore/html/HTMLCanvasElement.cpp	2026-11-08 11:54:08.249862390 +0000
 @@ -103,6 +103,12 @@
  #include "VideoFrameGStreamer.h"
  #endif
@@ -2423,6 +3696,24 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/html/HTMLCanvasElement.cpp webkit
  #if PLATFORM(COCOA)
  #include "GPUAvailability.h"
  #include "VideoFrameCV.h"
+@@ -798,7 +804,7 @@
+ 
+ RefPtr<VideoFrame> HTMLCanvasElement::toVideoFrame()
+ {
+-#if PLATFORM(COCOA) || USE(GSTREAMER)
++#if PLATFORM(COCOA) || USE(GSTREAMER) || USE(REEL) // riscos: reelcore's frames
+ #if ENABLE(WEBGL)
+     if (RefPtr context = dynamicDowncast<WebGLRenderingContextBase>(m_context.get())) {
+         if (document().settings().webAPIStatisticsEnabled())
+@@ -828,6 +834,8 @@
+ #elif USE(GSTREAMER)
+     // FIXME: Hardcoding 30fps here is not great. Ideally we should get this from the compositor refresh rate, somehow.
+     return VideoFrameGStreamer::createFromPixelBuffer(pixelBuffer.releaseNonNull(), VideoFrameGStreamer::CanvasContentType::Canvas2D, VideoFrameGStreamer::Rotation::None, MediaTime::invalidTime(), { }, 30, false, { });
++#elif USE(REEL)
++    return VideoFrame::createFromPixelBuffer(pixelBuffer.releaseNonNull());
+ #endif
+ #else
+     return nullptr;
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/inspector/agents/InspectorDOMAgent.cpp webkitgtk-2.44.0/Source/WebCore/inspector/agents/InspectorDOMAgent.cpp
 --- orig/webkitgtk-2.44.0/Source/WebCore/inspector/agents/InspectorDOMAgent.cpp	2024-03-16 06:45:50.260671600 +0000
 +++ webkitgtk-2.44.0/Source/WebCore/inspector/agents/InspectorDOMAgent.cpp	2026-10-22 12:55:47.369947010 +0100
@@ -2454,6 +3745,19 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/GStreamer.cmake webkitgt
      list(APPEND WebCore_PRIVATE_INCLUDE_DIRECTORIES
          "${WEBCORE_DIR}/Modules/mediastream/gstreamer"
          "${WEBCORE_DIR}/platform/graphics/gstreamer"
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/VideoFrame.cpp webkitgtk-2.44.0/Source/WebCore/platform/VideoFrame.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/VideoFrame.cpp	2024-03-16 06:45:50.376671600 +0000
++++ webkitgtk-2.44.0/Source/WebCore/platform/VideoFrame.cpp	2026-11-08 11:53:29.757399013 +0000
+@@ -59,7 +59,8 @@
+     return updatedVideoFrame;
+ }
+ 
+-#if !PLATFORM(COCOA) && !USE(GSTREAMER)
++// riscos: the reelcore build's are in mediastream/riscos/VideoFrameRISCOS.cpp
++#if !PLATFORM(COCOA) && !USE(GSTREAMER) && !USE(REEL)
+ RefPtr<VideoFrame> VideoFrame::fromNativeImage(NativeImage&)
+ {
+     // FIXME: Add support.
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/audio/FFTFrame.h webkitgtk-2.44.0/Source/WebCore/platform/audio/FFTFrame.h
 --- orig/webkitgtk-2.44.0/Source/WebCore/platform/audio/FFTFrame.h	2024-03-16 06:45:50.380671500 +0000
 +++ webkitgtk-2.44.0/Source/WebCore/platform/audio/FFTFrame.h	2026-11-08 07:57:41.450519126 +0000
@@ -3248,25 +4552,32 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/audio/riscos/FFTFrameRIS
 +#endif // ENABLE(WEB_AUDIO) && USE(REEL)
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/MediaPlayer.cpp webkitgtk-2.44.0/Source/WebCore/platform/graphics/MediaPlayer.cpp
 --- orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/MediaPlayer.cpp	2024-03-16 06:45:50.432671300 +0000
-+++ webkitgtk-2.44.0/Source/WebCore/platform/graphics/MediaPlayer.cpp	2026-11-07 23:18:45.186696664 +0000
-@@ -99,6 +99,10 @@
++++ webkitgtk-2.44.0/Source/WebCore/platform/graphics/MediaPlayer.cpp	2026-11-08 11:58:00.115819592 +0000
+@@ -99,6 +99,13 @@
  #include "MediaPlayerPrivateHolePunch.h"
  #endif
  
 +#if USE(REEL)
 +#include "MediaPlayerPrivateReel.h" // riscos
++#if ENABLE(MEDIA_STREAM)
++#include "MediaPlayerPrivateMediaStreamRISCOS.h" // riscos
++#endif
 +#endif
 +
  namespace WebCore {
  
  // a null player to make MediaPlayer logic simpler
-@@ -325,6 +329,11 @@
+@@ -325,6 +332,15 @@
      MediaPlayerPrivateHolePunch::registerMediaEngine(addMediaEngine);
  #endif
  
 +#if USE(REEL)
 +    // riscos: reelcore (riscos-ffmpeg) plays media, in place of GStreamer
 +    MediaPlayerPrivateReel::registerMediaEngine(addMediaEngine);
++#if ENABLE(MEDIA_STREAM)
++    // riscos: a camera preview or a call (srcObject)
++    MediaPlayerPrivateMediaStreamRISCOS::registerMediaEngine(addMediaEngine);
++#endif
 +#endif
 +
      haveMediaEnginesVector() = true;
@@ -4057,26 +5368,1784 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/RealtimeMedi
  namespace WebCore {
  
  struct VideoFrameAdaptor {
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/LinuxCameraSourceRISCOS.cpp webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/LinuxCameraSourceRISCOS.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/LinuxCameraSourceRISCOS.cpp	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/LinuxCameraSourceRISCOS.cpp	2026-11-08 12:18:19.795225895 +0000
+@@ -0,0 +1,439 @@
++/*
++ * riscos: Linux's webcams under RISC OS for Linux (LinuxCameraSourceRISCOS.h).
++ *
++ * The V4L2 structures are the 32-bit ARM ones (the buffer's timestamp two
++ * 32-bit words: the _TIME32 layout an arm64 kernel takes from a 32-bit
++ * program); their sizes are checked below, as the ioctl numbers hold them.
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
++ */
++#include "config.h"
++#include "LinuxCameraSourceRISCOS.h"
++
++#if ENABLE(MEDIA_STREAM) && USE(REEL)
++
++#include "RealtimeMediaSourceCapabilities.h"
++#include "VideoFrameRISCOS.h"
++#include "VideoFrameTimeMetadata.h"
++#include <kernel.h>
++#include <stdio.h>
++#include <unistd.h>
++#include <wtf/MainThread.h>
++#include <wtf/NeverDestroyed.h>
++#include <wtf/text/StringToIntegerConversion.h>
++
++extern "C" {
++#include <libavcodec/avcodec.h>
++#include <libswscale/swscale.h>
++}
++
++namespace WebCore {
++
++namespace {
++
++constexpr int IXSupport_LinuxSyscall = 0x59EC0 | 0x20000;
++constexpr int OS_Module = 0x1E | 0x20000;
++
++// Linux, 32-bit ARM EABI
++constexpr int NR_open = 5;
++constexpr int NR_close = 6;
++constexpr int NR_ioctl = 54;
++constexpr int NR_munmap = 91;
++constexpr int NR_mmap2 = 192;
++constexpr unsigned O_RDWR_ = 2;
++constexpr unsigned O_NONBLOCK_ = 04000;
++constexpr unsigned O_CLOEXEC_ = 02000000;
++constexpr unsigned PROT_RW = 3;
++constexpr unsigned MAP_SHARED_ = 1;
++constexpr int EAGAIN_ = 11;
++
++// r0: the result, or -errno (-38, ENOSYS, without IXSupport)
++int linuxCall(int nr, unsigned a = 0, unsigned b = 0, unsigned c = 0, unsigned d = 0, unsigned e = 0, unsigned f = 0)
++{
++    _kernel_swi_regs r;
++    r.r[0] = a;
++    r.r[1] = b;
++    r.r[2] = c;
++    r.r[3] = d;
++    r.r[4] = e;
++    r.r[5] = f;
++    r.r[6] = 0;
++    r.r[7] = nr;
++    if (_kernel_swi(IXSupport_LinuxSyscall, &r, &r))
++        return -38;
++    return r.r[0];
++}
++
++int ioctl(int fd, unsigned request, void* argument)
++{
++    return linuxCall(NR_ioctl, fd, request, reinterpret_cast<unsigned>(argument));
++}
++
++// Linux's device ioctls go through only when RISC OS runs natively, which is
++// when NativeSupport is loaded (it won't start under QEMU)
++bool runningNatively()
++{
++    _kernel_swi_regs r;
++    r.r[0] = 18;
++    r.r[1] = reinterpret_cast<int>("NativeSupport");
++    return !_kernel_swi(OS_Module, &r, &r);
++}
++
++constexpr unsigned ioc(unsigned direction, unsigned nr, unsigned size) { return (direction << 30) | (size << 16) | ('V' << 8) | nr; }
++
++struct Capability { uint8_t driver[16], card[32], bus[32]; uint32_t version, capabilities, deviceCaps, reserved[3]; };
++struct FormatDescription { uint32_t index, type, flags; uint8_t description[32]; uint32_t pixelFormat, mbusCode, reserved[3]; };
++struct PixFormat { uint32_t width, height, pixelFormat, field, bytesPerLine, sizeImage, colourSpace, priv, flags, ycbcrEncoding, quantization, transfer; };
++struct Format { uint32_t type; union { PixFormat pix; uint8_t raw[200]; } fmt; };
++struct RequestBuffers { uint32_t count, type, memory, capabilities; uint8_t flags, reserved[3]; };
++struct Buffer {
++    uint32_t index, type, bytesUsed, flags, field;
++    int32_t seconds, microseconds;
++    uint32_t timecode[4];
++    uint32_t sequence, memory, offset, length, reserved2, requestFd;
++};
++struct StreamParameters { uint32_t type; uint32_t capability, captureMode, timePerFrameNumerator, timePerFrameDenominator, extendedMode, readBuffers, reserved[4]; uint8_t pad[200 - 40]; };
++static_assert(sizeof(Capability) == 104);
++static_assert(sizeof(FormatDescription) == 64);
++static_assert(sizeof(Format) == 204);
++static_assert(sizeof(RequestBuffers) == 20);
++static_assert(sizeof(Buffer) == 68);
++static_assert(sizeof(StreamParameters) == 204);
++
++constexpr unsigned VIDIOC_QUERYCAP = ioc(2, 0, sizeof(Capability));
++constexpr unsigned VIDIOC_ENUM_FMT = ioc(3, 2, sizeof(FormatDescription));
++constexpr unsigned VIDIOC_S_FMT = ioc(3, 5, sizeof(Format));
++constexpr unsigned VIDIOC_REQBUFS = ioc(3, 8, sizeof(RequestBuffers));
++constexpr unsigned VIDIOC_QUERYBUF = ioc(3, 9, sizeof(Buffer));
++constexpr unsigned VIDIOC_QBUF = ioc(3, 15, sizeof(Buffer));
++constexpr unsigned VIDIOC_DQBUF = ioc(3, 17, sizeof(Buffer));
++constexpr unsigned VIDIOC_STREAMON = ioc(1, 18, 4);
++constexpr unsigned VIDIOC_STREAMOFF = ioc(1, 19, 4);
++constexpr unsigned VIDIOC_S_PARM = ioc(3, 22, sizeof(StreamParameters));
++
++constexpr uint32_t BUF_TYPE_VIDEO_CAPTURE = 1;
++constexpr uint32_t MEMORY_MMAP = 1;
++constexpr uint32_t CAP_VIDEO_CAPTURE = 0x00000001;
++constexpr uint32_t CAP_STREAMING = 0x04000000;
++constexpr uint32_t CAP_DEVICE_CAPS = 0x80000000;
++
++constexpr uint32_t fourcc(char a, char b, char c, char d) { return uint32_t(uint8_t(a)) | uint32_t(uint8_t(b)) << 8 | uint32_t(uint8_t(c)) << 16 | uint32_t(uint8_t(d)) << 24; }
++constexpr uint32_t FMT_YUYV = fourcc('Y', 'U', 'Y', 'V');
++constexpr uint32_t FMT_MJPEG = fourcc('M', 'J', 'P', 'G');
++
++constexpr unsigned bufferCount = 4;
++
++String deviceName(int n)
++{
++    return makeString("/dev/video"_s, n);
++}
++
++int openDevice(int n)
++{
++    auto name = deviceName(n).utf8();
++    return linuxCall(NR_open, reinterpret_cast<unsigned>(name.data()), O_RDWR_ | O_NONBLOCK_ | O_CLOEXEC_);
++}
++
++// A camera: captures (single-planar, streamed), YUYV or MJPEG
++std::optional<String> cameraName(int fd)
++{
++    Capability capability { };
++    if (ioctl(fd, VIDIOC_QUERYCAP, &capability) < 0)
++        return std::nullopt;
++    uint32_t caps = (capability.capabilities & CAP_DEVICE_CAPS) ? capability.deviceCaps : capability.capabilities;
++    if (!(caps & CAP_VIDEO_CAPTURE) || !(caps & CAP_STREAMING))
++        return std::nullopt;
++    bool usable = false;
++    for (uint32_t i = 0; i < 64 && !usable; i++) {
++        FormatDescription description { };
++        description.index = i;
++        description.type = BUF_TYPE_VIDEO_CAPTURE;
++        if (ioctl(fd, VIDIOC_ENUM_FMT, &description) < 0)
++            break;
++        usable = description.pixelFormat == FMT_YUYV || description.pixelFormat == FMT_MJPEG;
++    }
++    if (!usable)
++        return std::nullopt;
++    capability.card[31] = 0;
++    return String::fromUTF8(reinterpret_cast<const char*>(capability.card));
++}
++
++} // namespace
++
++bool LinuxCameraSourceRISCOS::isLinuxCamera(const String& persistentId)
++{
++    return persistentId.startsWith("riscos-v4l2-"_s);
++}
++
++const Vector<CaptureDevice>& LinuxCameraSourceRISCOS::cameras()
++{
++    static NeverDestroyed<Vector<CaptureDevice>> devices = [] {
++        Vector<CaptureDevice> result;
++        if (!runningNatively())
++            return result;
++        for (int n = 0; n < 10; n++) {
++            int fd = openDevice(n);
++            if (fd < 0)
++                continue;
++            if (auto name = cameraName(fd))
++                result.append(CaptureDevice(makeString("riscos-v4l2-"_s, n), CaptureDevice::DeviceType::Camera, makeString(*name, " (Linux)"_s), emptyString(), true, result.isEmpty()));
++            linuxCall(NR_close, fd);
++        }
++        return result;
++    }();
++    return devices.get();
++}
++
++Ref<LinuxCameraSourceRISCOS> LinuxCameraSourceRISCOS::create(const CaptureDevice& device, MediaDeviceHashSalts&& salts, PageIdentifier page)
++{
++    return adoptRef(*new LinuxCameraSourceRISCOS(device, WTFMove(salts), page));
++}
++
++LinuxCameraSourceRISCOS::LinuxCameraSourceRISCOS(const CaptureDevice& device, MediaDeviceHashSalts&& salts, PageIdentifier page)
++    : RealtimeMediaSource(device, WTFMove(salts), page)
++    , m_device(parseInteger<int>(StringView(device.persistentId()).substring(12)).value_or(0))
++{
++    setSize(m_size);
++    setFrameRate(15);
++}
++
++LinuxCameraSourceRISCOS::~LinuxCameraSourceRISCOS()
++{
++    stopProducingData();
++}
++
++const RealtimeMediaSourceCapabilities& LinuxCameraSourceRISCOS::capabilities()
++{
++    if (!m_capabilities) {
++        RealtimeMediaSourceSupportedConstraints supported;
++        supported.setSupportsWidth(true);
++        supported.setSupportsHeight(true);
++        supported.setSupportsDeviceId(true);
++        RealtimeMediaSourceCapabilities capabilities(supported);
++        capabilities.setWidth(CapabilityRange(m_size.width(), m_size.width()));
++        capabilities.setHeight(CapabilityRange(m_size.height(), m_size.height()));
++        capabilities.setDeviceId(hashedId());
++        m_capabilities = WTFMove(capabilities);
++    }
++    return *m_capabilities;
++}
++
++const RealtimeMediaSourceSettings& LinuxCameraSourceRISCOS::settings()
++{
++    if (!m_settings) {
++        RealtimeMediaSourceSupportedConstraints supported;
++        supported.setSupportsWidth(true);
++        supported.setSupportsHeight(true);
++        supported.setSupportsDeviceId(true);
++        RealtimeMediaSourceSettings settings;
++        auto size = this->size();
++        settings.setWidth(size.width());
++        settings.setHeight(size.height());
++        settings.setFrameRate(15);
++        settings.setDeviceId(hashedId());
++        settings.setLabel(name());
++        settings.setSupportedConstraints(supported);
++        m_settings = WTFMove(settings);
++    }
++    return *m_settings;
++}
++
++void LinuxCameraSourceRISCOS::startProducingData()
++{
++    if (m_running)
++        return;
++    m_running = true;
++    m_started = MonotonicTime::now();
++    m_thread = Thread::create("Strada camera"_s, [protectedThis = Ref { *this }] {
++        protectedThis->run();
++    });
++}
++
++void LinuxCameraSourceRISCOS::stopProducingData()
++{
++    if (!m_running)
++        return;
++    m_running = false;
++    if (m_thread) {
++        if (&Thread::current() != m_thread.get())
++            m_thread->waitForCompletion();
++        m_thread = nullptr;
++    }
++}
++
++bool LinuxCameraSourceRISCOS::open()
++{
++    m_fd = openDevice(m_device);
++    if (m_fd < 0)
++        return false;
++    // YUYV if it has it (no decoding), else MJPEG
++    uint32_t chosen = 0;
++    for (uint32_t i = 0; i < 64; i++) {
++        FormatDescription description { };
++        description.index = i;
++        description.type = BUF_TYPE_VIDEO_CAPTURE;
++        if (ioctl(m_fd, VIDIOC_ENUM_FMT, &description) < 0)
++            break;
++        if (description.pixelFormat == FMT_YUYV) {
++            chosen = FMT_YUYV;
++            break;
++        }
++        if (description.pixelFormat == FMT_MJPEG)
++            chosen = FMT_MJPEG;
++    }
++    if (!chosen)
++        return false;
++    Format format { };
++    format.type = BUF_TYPE_VIDEO_CAPTURE;
++    format.fmt.pix.width = 640;
++    format.fmt.pix.height = 480;
++    format.fmt.pix.pixelFormat = chosen;
++    format.fmt.pix.field = 1; // V4L2_FIELD_NONE
++    if (ioctl(m_fd, VIDIOC_S_FMT, &format) < 0)
++        return false;
++    m_format = format.fmt.pix.pixelFormat;
++    m_size = IntSize(format.fmt.pix.width, format.fmt.pix.height);
++    m_bytesPerLine = format.fmt.pix.bytesPerLine ? format.fmt.pix.bytesPerLine : format.fmt.pix.width * 2;
++
++    StreamParameters parameters { };
++    parameters.type = BUF_TYPE_VIDEO_CAPTURE;
++    parameters.timePerFrameNumerator = 1;
++    parameters.timePerFrameDenominator = 15;
++    ioctl(m_fd, VIDIOC_S_PARM, &parameters); // a wish: not all cameras take it
++
++    RequestBuffers request { };
++    request.count = bufferCount;
++    request.type = BUF_TYPE_VIDEO_CAPTURE;
++    request.memory = MEMORY_MMAP;
++    if (ioctl(m_fd, VIDIOC_REQBUFS, &request) < 0 || !request.count)
++        return false;
++    for (uint32_t i = 0; i < request.count; i++) {
++        Buffer buffer { };
++        buffer.index = i;
++        buffer.type = BUF_TYPE_VIDEO_CAPTURE;
++        buffer.memory = MEMORY_MMAP;
++        if (ioctl(m_fd, VIDIOC_QUERYBUF, &buffer) < 0)
++            return false;
++        int address = linuxCall(NR_mmap2, 0, buffer.length, PROT_RW, MAP_SHARED_, m_fd, buffer.offset >> 12);
++        if (address < 0 && address > -4096)
++            return false;
++        m_buffers.append({ reinterpret_cast<uint8_t*>(address), buffer.length });
++        if (ioctl(m_fd, VIDIOC_QBUF, &buffer) < 0)
++            return false;
++    }
++    uint32_t type = BUF_TYPE_VIDEO_CAPTURE;
++    if (ioctl(m_fd, VIDIOC_STREAMON, &type) < 0)
++        return false;
++
++    if (m_format == FMT_MJPEG) {
++        auto* decoder = avcodec_find_decoder(AV_CODEC_ID_MJPEG);
++        if (!decoder || !(m_decoder = avcodec_alloc_context3(decoder)) || avcodec_open2(m_decoder, decoder, nullptr) < 0)
++            return false;
++        m_frame = av_frame_alloc();
++        m_packet = av_packet_alloc();
++    }
++    callOnMainThread([weakThis = ThreadSafeWeakPtr { *this }, size = m_size] {
++        if (auto protectedThis = weakThis.get()) {
++            protectedThis->m_capabilities = std::nullopt;
++            protectedThis->setIntrinsicSize(size);
++            protectedThis->setSize(size);
++        }
++    });
++    return true;
++}
++
++void LinuxCameraSourceRISCOS::close()
++{
++    if (m_fd >= 0) {
++        uint32_t type = BUF_TYPE_VIDEO_CAPTURE;
++        ioctl(m_fd, VIDIOC_STREAMOFF, &type);
++    }
++    for (auto& buffer : m_buffers)
++        linuxCall(NR_munmap, reinterpret_cast<unsigned>(buffer.address), buffer.length);
++    m_buffers.clear();
++    if (m_fd >= 0) {
++        linuxCall(NR_close, m_fd);
++        m_fd = -1;
++    }
++    if (m_decoder)
++        avcodec_free_context(&m_decoder);
++    if (m_frame)
++        av_frame_free(&m_frame);
++    if (m_packet)
++        av_packet_free(&m_packet);
++    if (m_scaler) {
++        sws_freeContext(m_scaler);
++        m_scaler = nullptr;
++    }
++}
++
++void LinuxCameraSourceRISCOS::run()
++{
++    if (!open()) {
++        fprintf(stderr, "webrtc: the camera %s didn't start\n", deviceName(m_device).utf8().data());
++        close();
++        callOnMainThread([weakThis = ThreadSafeWeakPtr { *this }] {
++            if (auto protectedThis = weakThis.get())
++                protectedThis->captureFailed();
++        });
++        return;
++    }
++    while (m_running) {
++        Buffer buffer { };
++        buffer.type = BUF_TYPE_VIDEO_CAPTURE;
++        buffer.memory = MEMORY_MMAP;
++        int result = ioctl(m_fd, VIDIOC_DQBUF, &buffer);
++        if (result == -EAGAIN_) {
++            usleep(10000);
++            continue;
++        }
++        if (result < 0 || buffer.index >= m_buffers.size())
++            break;
++        picture(m_buffers[buffer.index].address, buffer.bytesUsed, MonotonicTime::now());
++        ioctl(m_fd, VIDIOC_QBUF, &buffer);
++    }
++    close();
++}
++
++void LinuxCameraSourceRISCOS::picture(const uint8_t* data, size_t size, MonotonicTime time)
++{
++    const uint8_t* planes[4] = { data, nullptr, nullptr, nullptr };
++    int strides[4] = { static_cast<int>(m_bytesPerLine), 0, 0, 0 };
++    AVPixelFormat format = AV_PIX_FMT_YUYV422;
++    IntSize pictureSize = m_size;
++    if (m_format == FMT_MJPEG) {
++        m_packet->data = const_cast<uint8_t*>(data);
++        m_packet->size = size;
++        int sent = avcodec_send_packet(m_decoder, m_packet);
++        m_packet->data = nullptr;
++        m_packet->size = 0;
++        if (sent < 0 || avcodec_receive_frame(m_decoder, m_frame) < 0)
++            return;
++        for (int i = 0; i < 4; i++) {
++            planes[i] = m_frame->data[i];
++            strides[i] = m_frame->linesize[i];
++        }
++        format = static_cast<AVPixelFormat>(m_frame->format);
++        pictureSize = IntSize(m_frame->width, m_frame->height);
++    } else if (size < m_bytesPerLine * m_size.height())
++        return;
++    if (pictureSize.isEmpty())
++        return;
++    m_scaler = sws_getCachedContext(m_scaler, pictureSize.width(), pictureSize.height(), format,
++        pictureSize.width(), pictureSize.height(), AV_PIX_FMT_BGRA, SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
++    if (!m_scaler)
++        return;
++    size_t stride = pictureSize.width() * 4;
++    Vector<uint8_t> bgra(stride * pictureSize.height());
++    uint8_t* out[1] = { bgra.data() };
++    int outStride[1] = { static_cast<int>(stride) };
++    sws_scale(m_scaler, planes, strides, 0, pictureSize.height(), out, outStride);
++    auto frame = VideoFrameRISCOS::create(MediaTime::createWithDouble((time - m_started).seconds()), pictureSize, WTFMove(bgra), stride);
++    VideoFrameTimeMetadata metadata;
++    metadata.captureTime = time.secondsSinceEpoch();
++    videoFrameAvailable(frame.get(), metadata);
++}
++
++} // namespace WebCore
++
++#endif // ENABLE(MEDIA_STREAM) && USE(REEL)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/LinuxCameraSourceRISCOS.h webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/LinuxCameraSourceRISCOS.h
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/LinuxCameraSourceRISCOS.h	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/LinuxCameraSourceRISCOS.h	2026-11-08 12:18:01.239040790 +0000
+@@ -0,0 +1,86 @@
++/*
++ * riscos: a webcam under RISC OS for Linux. When RISC OS runs natively on
++ * Linux (NativeSupport loaded: Linux's device ioctls are passed through,
++ * which QEMU's path doesn't do), Linux's V4L2 cameras (/dev/video0 to 9,
++ * capture devices, not codecs) are getUserMedia() cameras, driven from
++ * this task with IXSupport_LinuxSyscall: no Linux helper program.
++ *
++ * 640 x 480 (or what the camera gives nearest), YUYV or MJPEG, 4 buffers
++ * mapped with mmap2, read 100 times a second at most by a thread of the
++ * source's own.
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
++ */
++#pragma once
++
++#if ENABLE(MEDIA_STREAM) && USE(REEL)
++
++#include "CaptureDevice.h"
++#include "RealtimeMediaSource.h"
++#include "RealtimeMediaSourceSettings.h"
++#include <wtf/Lock.h>
++#include <wtf/ThreadSafeWeakPtr.h>
++#include <wtf/Threading.h>
++
++struct AVCodecContext;
++struct AVFrame;
++struct AVPacket;
++struct SwsContext;
++
++namespace WebCore {
++
++class LinuxCameraSourceRISCOS final : public RealtimeMediaSource, public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<LinuxCameraSourceRISCOS, WTF::DestructionThread::MainRunLoop> {
++public:
++    // "riscos-v4l2-<n>" for /dev/video<n>
++    static bool isLinuxCamera(const String& persistentId);
++    // The cameras Linux has (none unless running natively), found once
++    static const Vector<CaptureDevice>& cameras();
++
++    static Ref<LinuxCameraSourceRISCOS> create(const CaptureDevice&, MediaDeviceHashSalts&&, PageIdentifier);
++    ~LinuxCameraSourceRISCOS();
++
++    void ref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::ref(); }
++    void deref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::deref(); }
++    ThreadSafeWeakPtrControlBlock& controlBlock() const final { return ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::controlBlock(); }
++
++private:
++    LinuxCameraSourceRISCOS(const CaptureDevice&, MediaDeviceHashSalts&&, PageIdentifier);
++
++    bool isCaptureSource() const final { return true; }
++    CaptureDevice::DeviceType deviceType() const final { return CaptureDevice::DeviceType::Camera; }
++    void startProducingData() final;
++    void stopProducingData() final;
++    const RealtimeMediaSourceCapabilities& capabilities() final;
++    const RealtimeMediaSourceSettings& settings() final;
++    void settingsDidChange(OptionSet<RealtimeMediaSourceSettings::Flag>) final { m_settings = std::nullopt; }
++
++    // On m_thread
++    void run();
++    bool open();
++    void close();
++    void picture(const uint8_t*, size_t, MonotonicTime);
++
++    int m_device { 0 };
++    int m_fd { -1 };
++    uint32_t m_format { 0 };
++    IntSize m_size { 640, 480 };
++    unsigned m_bytesPerLine { 0 };
++    struct Mapping { uint8_t* address { nullptr }; unsigned length { 0 }; };
++    Vector<Mapping> m_buffers;
++
++    RefPtr<Thread> m_thread;
++    std::atomic<bool> m_running { false };
++    MonotonicTime m_started;
++
++    AVCodecContext* m_decoder { nullptr };
++    AVFrame* m_frame { nullptr };
++    AVPacket* m_packet { nullptr };
++    SwsContext* m_scaler { nullptr };
++
++    std::optional<RealtimeMediaSourceSettings> m_settings;
++    std::optional<RealtimeMediaSourceCapabilities> m_capabilities;
++};
++
++} // namespace WebCore
++
++#endif // ENABLE(MEDIA_STREAM) && USE(REEL)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/MediaPlayerPrivateMediaStreamRISCOS.cpp webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/MediaPlayerPrivateMediaStreamRISCOS.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/MediaPlayerPrivateMediaStreamRISCOS.cpp	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/MediaPlayerPrivateMediaStreamRISCOS.cpp	2026-11-08 12:08:55.829683592 +0000
+@@ -0,0 +1,283 @@
++/*
++ * riscos: <video> showing a MediaStream (MediaPlayerPrivateMediaStreamRISCOS.h).
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
++ */
++#include "config.h"
++#include "MediaPlayerPrivateMediaStreamRISCOS.h"
++
++#if ENABLE(MEDIA_STREAM) && USE(REEL)
++
++#include "GraphicsContext.h"
++#include "MediaPlayer.h"
++#include "RealtimeIncomingSourcesRISCOS.h"
++#include "VideoFrameRISCOS.h"
++#include <wtf/MainThread.h>
++
++namespace WebCore {
++
++class MediaPlayerFactoryMediaStreamRISCOS final : public MediaPlayerFactory {
++private:
++    // riscos: an identifier no other engine in this build uses
++    MediaPlayerEnums::MediaEngineIdentifier identifier() const final { return MediaPlayerEnums::MediaEngineIdentifier::AVFoundationMediaStream; }
++
++    Ref<MediaPlayerPrivateInterface> createMediaEnginePlayer(MediaPlayer* player) const final
++    {
++        return adoptRef(*new MediaPlayerPrivateMediaStreamRISCOS(player));
++    }
++
++    void getSupportedTypes(HashSet<String>&) const final { }
++
++    MediaPlayer::SupportsType supportsTypeAndCodecs(const MediaEngineSupportParameters& parameters) const final
++    {
++        return parameters.isMediaStream ? MediaPlayer::SupportsType::IsSupported : MediaPlayer::SupportsType::IsNotSupported;
++    }
++};
++
++void MediaPlayerPrivateMediaStreamRISCOS::registerMediaEngine(MediaEngineRegistrar registrar)
++{
++    registrar(makeUnique<MediaPlayerFactoryMediaStreamRISCOS>());
++}
++
++MediaPlayerPrivateMediaStreamRISCOS::MediaPlayerPrivateMediaStreamRISCOS(MediaPlayer* player)
++    : m_player(player)
++{
++}
++
++MediaPlayerPrivateMediaStreamRISCOS::~MediaPlayerPrivateMediaStreamRISCOS()
++{
++    cancelLoad();
++}
++
++void MediaPlayerPrivateMediaStreamRISCOS::load(const String&)
++{
++    setNetworkState(MediaPlayer::NetworkState::FormatError);
++}
++
++#if ENABLE(MEDIA_SOURCE)
++void MediaPlayerPrivateMediaStreamRISCOS::load(const URL&, const ContentType&, MediaSourcePrivateClient&)
++{
++    setNetworkState(MediaPlayer::NetworkState::FormatError);
++}
++#endif
++
++void MediaPlayerPrivateMediaStreamRISCOS::load(MediaStreamPrivate& stream)
++{
++    cancelLoad();
++    m_stream = &stream;
++    stream.addObserver(*this);
++    setNetworkState(MediaPlayer::NetworkState::Idle);
++    updateTracks();
++    // A stream with no picture is ready now; with one, once a picture comes
++    setReadyState(hasVideo() ? MediaPlayer::ReadyState::HaveMetadata : MediaPlayer::ReadyState::HaveEnoughData);
++}
++
++void MediaPlayerPrivateMediaStreamRISCOS::cancelLoad()
++{
++    watchVideoTrack(nullptr);
++    for (auto& source : std::exchange(m_playing, { }))
++        static_cast<RealtimeIncomingAudioSourceRISCOS&>(source.get()).removePlayer(this);
++    if (m_stream) {
++        m_stream->removeObserver(*this);
++        m_stream = nullptr;
++    }
++}
++
++// The stream's video track: the one whose pictures are shown
++void MediaPlayerPrivateMediaStreamRISCOS::updateTracks()
++{
++    MediaStreamTrackPrivate* video = nullptr;
++    if (m_stream) {
++        for (auto& track : m_stream->tracks()) {
++            if (track->isVideo() && !track->ended()) {
++                video = track.ptr();
++                break;
++            }
++        }
++    }
++    if (video != m_videoTrack.get()) {
++        watchVideoTrack(video);
++        if (auto player = m_player.get())
++            player->characteristicChanged();
++    }
++    updateSound();
++}
++
++// The call's sound, played while this plays (and isn't muted)
++void MediaPlayerPrivateMediaStreamRISCOS::updateSound()
++{
++    Vector<Ref<RealtimeMediaSource>> sources;
++    if (m_stream && !m_paused) {
++        for (auto& track : m_stream->tracks()) {
++            if (track->isAudio() && !track->ended() && track->enabled() && track->source().isIncomingAudioSource())
++                sources.append(track->source());
++        }
++    }
++    float volume = m_muted ? 0 : static_cast<float>(m_volume);
++    for (auto& source : m_playing) {
++        if (!sources.containsIf([&](auto& s) { return s.ptr() == source.ptr(); }))
++            static_cast<RealtimeIncomingAudioSourceRISCOS&>(source.get()).removePlayer(this);
++    }
++    for (auto& source : sources)
++        static_cast<RealtimeIncomingAudioSourceRISCOS&>(source.get()).addPlayer(this, volume);
++    m_playing = WTFMove(sources);
++}
++
++void MediaPlayerPrivateMediaStreamRISCOS::setVolumeDouble(double volume)
++{
++    m_volume = volume;
++    updateSound();
++}
++
++void MediaPlayerPrivateMediaStreamRISCOS::setMuted(bool muted)
++{
++    m_muted = muted;
++    updateSound();
++}
++
++void MediaPlayerPrivateMediaStreamRISCOS::watchVideoTrack(MediaStreamTrackPrivate* track)
++{
++    if (m_videoTrack) {
++        m_videoTrack->source().removeVideoFrameObserver(*this);
++        m_videoTrack->removeObserver(*this);
++    }
++    m_videoTrack = track;
++    if (m_videoTrack) {
++        m_videoTrack->addObserver(*this);
++        m_videoTrack->source().addVideoFrameObserver(*this);
++    } else {
++        Locker locker { m_frameLock };
++        m_frame = nullptr;
++    }
++}
++
++bool MediaPlayerPrivateMediaStreamRISCOS::hasVideo() const
++{
++    return !!m_videoTrack;
++}
++
++bool MediaPlayerPrivateMediaStreamRISCOS::hasAudio() const
++{
++    return m_stream && m_stream->hasAudio();
++}
++
++FloatSize MediaPlayerPrivateMediaStreamRISCOS::naturalSize() const
++{
++    return m_size;
++}
++
++// May be on a call's network thread: keep the picture, and tell the main
++// thread (once, however many come before it looks)
++void MediaPlayerPrivateMediaStreamRISCOS::videoFrameAvailable(VideoFrame& frame, VideoFrameTimeMetadata)
++{
++    {
++        Locker locker { m_frameLock };
++        m_frame = &frame;
++    }
++    m_frames++;
++    if (m_framePending.exchange(true))
++        return;
++    callOnMainThread([weakThis = ThreadSafeWeakPtr { *this }] {
++        if (auto protectedThis = weakThis.get())
++            protectedThis->frameArrived();
++    });
++}
++
++void MediaPlayerPrivateMediaStreamRISCOS::frameArrived()
++{
++    m_framePending = false;
++    IntSize size;
++    {
++        Locker locker { m_frameLock };
++        if (m_frame)
++            size = IntSize(m_frame->presentationSize());
++    }
++    if (size != m_size) {
++        m_size = size;
++        if (auto player = m_player.get())
++            player->sizeChanged();
++    }
++    if (m_readyState < MediaPlayer::ReadyState::HaveEnoughData)
++        setReadyState(MediaPlayer::ReadyState::HaveEnoughData);
++    repaint();
++}
++
++void MediaPlayerPrivateMediaStreamRISCOS::repaint()
++{
++    if (auto player = m_player.get())
++        player->repaint();
++}
++
++void MediaPlayerPrivateMediaStreamRISCOS::paint(GraphicsContext& context, const FloatRect& rect)
++{
++    if (context.paintingDisabled())
++        return;
++    RefPtr<VideoFrame> frame;
++    {
++        Locker locker { m_frameLock };
++        frame = m_frame;
++    }
++    // A track turned off (or muted) shows black, as other browsers do
++    if (!frame || !m_videoTrack || !m_videoTrack->enabled() || m_videoTrack->muted()) {
++        context.fillRect(rect, Color::black);
++        return;
++    }
++    VideoFrameRISCOS::from(*frame).paint(context, rect);
++}
++
++RefPtr<VideoFrame> MediaPlayerPrivateMediaStreamRISCOS::videoFrameForCurrentTime()
++{
++    Locker locker { m_frameLock };
++    return m_frame;
++}
++
++void MediaPlayerPrivateMediaStreamRISCOS::play()
++{
++    if (!m_paused)
++        return;
++    m_paused = false;
++    m_playStarted = MonotonicTime::now();
++    updateSound();
++    if (auto player = m_player.get())
++        player->playbackStateChanged();
++}
++
++void MediaPlayerPrivateMediaStreamRISCOS::pause()
++{
++    if (m_paused)
++        return;
++    m_playedBefore = currentMediaTime();
++    m_paused = true;
++    updateSound();
++    if (auto player = m_player.get())
++        player->playbackStateChanged();
++}
++
++MediaTime MediaPlayerPrivateMediaStreamRISCOS::currentMediaTime() const
++{
++    if (m_paused)
++        return m_playedBefore;
++    return m_playedBefore + MediaTime::createWithDouble((MonotonicTime::now() - m_playStarted).seconds());
++}
++
++void MediaPlayerPrivateMediaStreamRISCOS::setReadyState(MediaPlayer::ReadyState state)
++{
++    if (state == m_readyState)
++        return;
++    m_readyState = state;
++    if (auto player = m_player.get())
++        player->readyStateChanged();
++}
++
++void MediaPlayerPrivateMediaStreamRISCOS::setNetworkState(MediaPlayer::NetworkState state)
++{
++    if (state == m_networkState)
++        return;
++    m_networkState = state;
++    if (auto player = m_player.get())
++        player->networkStateChanged();
++}
++
++} // namespace WebCore
++
++#endif // ENABLE(MEDIA_STREAM) && USE(REEL)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/MediaPlayerPrivateMediaStreamRISCOS.h webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/MediaPlayerPrivateMediaStreamRISCOS.h
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/MediaPlayerPrivateMediaStreamRISCOS.h	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/MediaPlayerPrivateMediaStreamRISCOS.h	2026-11-08 14:28:50.784868712 +0000
+@@ -0,0 +1,149 @@
++/*
++ * riscos: <video> and <audio> showing a MediaStream (srcObject): a camera
++ * preview, or the other side of a call. Each new picture from the stream's
++ * video track (a VideoFrameRISCOS) is kept and painted into the page.
++ *
++ * Sound: the other side of a call (a RealtimeIncomingAudioSourceRISCOS) is
++ * played while this player plays, at its volume; a local microphone is
++ * never played back.
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
++ */
++#pragma once
++
++#if ENABLE(MEDIA_STREAM) && USE(REEL)
++
++#include "MediaPlayerPrivate.h"
++#include "MediaStreamPrivate.h"
++#include "MediaStreamTrackPrivate.h"
++#include "PlatformTimeRanges.h"
++#include "VideoPlaybackQualityMetrics.h"
++#include "RealtimeMediaSource.h"
++#include <wtf/Lock.h>
++#include <wtf/ThreadSafeWeakPtr.h>
++
++namespace WebCore {
++
++class VideoFrame;
++
++class MediaPlayerPrivateMediaStreamRISCOS final
++    : public MediaPlayerPrivateInterface
++    , public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<MediaPlayerPrivateMediaStreamRISCOS, WTF::DestructionThread::Main>
++    , private MediaStreamPrivate::Observer
++    , private MediaStreamTrackPrivate::Observer
++    , private RealtimeMediaSource::VideoFrameObserver {
++    WTF_MAKE_FAST_ALLOCATED;
++public:
++    explicit MediaPlayerPrivateMediaStreamRISCOS(MediaPlayer*);
++    ~MediaPlayerPrivateMediaStreamRISCOS();
++
++    void ref() final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::ref(); }
++    void deref() final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::deref(); }
++
++    static void registerMediaEngine(MediaEngineRegistrar);
++
++    void load(const String&) final;
++#if ENABLE(MEDIA_SOURCE)
++    void load(const URL&, const ContentType&, MediaSourcePrivateClient&) final;
++#endif
++    void load(MediaStreamPrivate&) final;
++    void cancelLoad() final;
++    void prepareToPlay() final { }
++
++    void play() final;
++    void pause() final;
++    bool paused() const final { return m_paused; }
++
++    FloatSize naturalSize() const final;
++    bool hasVideo() const final;
++    bool hasAudio() const final;
++
++    void setPageIsVisible(bool, String&&) final { }
++
++    MediaTime durationMediaTime() const final { return MediaTime::positiveInfiniteTime(); }
++    MediaTime currentMediaTime() const final;
++    void seekToTarget(const SeekTarget&) final { }
++    bool seeking() const final { return false; }
++
++    void setRateDouble(double) final { }
++    void setPreservesPitch(bool) final { }
++    void setVolumeDouble(double) final;
++    void setMuted(bool) final;
++
++    MediaPlayer::NetworkState networkState() const final { return m_networkState; }
++    MediaPlayer::ReadyState readyState() const final { return m_readyState; }
++
++    const PlatformTimeRanges& seekable() const final { return PlatformTimeRanges::emptyRanges(); }
++    const PlatformTimeRanges& buffered() const final { return PlatformTimeRanges::emptyRanges(); }
++    bool didLoadingProgress() const final { return true; }
++
++    void setPresentationSize(const IntSize&) final { }
++    void paint(GraphicsContext&, const FloatRect&) final;
++    RefPtr<VideoFrame> videoFrameForCurrentTime() final;
++    DestinationColorSpace colorSpace() final { return DestinationColorSpace::SRGB(); }
++
++    // A stream has no address to be from another site: a canvas it's drawn
++    // into can be read (getImageData), as in other browsers
++    std::optional<bool> isCrossOrigin(const SecurityOrigin&) const final { return false; }
++
++    bool supportsFullscreen() const final { return true; }
++    MediaPlayer::MovieLoadType movieLoadType() const final { return MediaPlayer::MovieLoadType::LiveStream; }
++
++    unsigned decodedFrameCount() const final { return m_frames; }
++    // video.getVideoPlaybackQuality(): the pictures the stream has given
++    std::optional<VideoPlaybackQualityMetrics> videoPlaybackQualityMetrics() final
++    {
++        VideoPlaybackQualityMetrics metrics;
++        metrics.totalVideoFrames = m_frames;
++        metrics.displayCompositedVideoFrames = m_frames;
++        return metrics;
++    }
++    unsigned droppedFrameCount() const final { return 0; }
++
++private:
++    // MediaStreamPrivate::Observer
++    void characteristicsChanged() final { updateTracks(); }
++    void activeStatusChanged() final { updateTracks(); }
++    void didAddTrack(MediaStreamTrackPrivate&) final { updateTracks(); }
++    void didRemoveTrack(MediaStreamTrackPrivate&) final { updateTracks(); }
++
++    // MediaStreamTrackPrivate::Observer
++    void trackEnded(MediaStreamTrackPrivate&) final { updateTracks(); }
++    void trackMutedChanged(MediaStreamTrackPrivate&) final { repaint(); }
++    void trackSettingsChanged(MediaStreamTrackPrivate&) final { }
++    void trackEnabledChanged(MediaStreamTrackPrivate&) final { repaint(); }
++
++    // RealtimeMediaSource::VideoFrameObserver (any thread)
++    void videoFrameAvailable(VideoFrame&, VideoFrameTimeMetadata) final;
++
++    void updateTracks();
++    void updateSound();
++    void watchVideoTrack(MediaStreamTrackPrivate*);
++    void frameArrived();
++    void repaint();
++    void setReadyState(MediaPlayer::ReadyState);
++    void setNetworkState(MediaPlayer::NetworkState);
++
++    ThreadSafeWeakPtr<MediaPlayer> m_player;
++    RefPtr<MediaStreamPrivate> m_stream;
++    RefPtr<MediaStreamTrackPrivate> m_videoTrack;
++    Vector<Ref<RealtimeMediaSource>> m_playing; // calls' sound, being played
++    double m_volume { 1 };
++    bool m_muted { false };
++
++    MediaPlayer::NetworkState m_networkState { MediaPlayer::NetworkState::Empty };
++    MediaPlayer::ReadyState m_readyState { MediaPlayer::ReadyState::HaveNothing };
++    bool m_paused { true };
++    MonotonicTime m_playStarted;
++    MediaTime m_playedBefore { MediaTime::zeroTime() };
++
++    Lock m_frameLock;
++    RefPtr<VideoFrame> m_frame WTF_GUARDED_BY_LOCK(m_frameLock);
++    std::atomic<bool> m_framePending { false };
++    std::atomic<unsigned> m_frames { 0 };
++    IntSize m_size;
++};
++
++} // namespace WebCore
++
++#endif // ENABLE(MEDIA_STREAM) && USE(REEL)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/RealtimeIncomingSourcesRISCOS.cpp webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/RealtimeIncomingSourcesRISCOS.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/RealtimeIncomingSourcesRISCOS.cpp	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/RealtimeIncomingSourcesRISCOS.cpp	2026-11-08 12:08:42.401207457 +0000
+@@ -0,0 +1,595 @@
++/*
++ * riscos: a call's sources (RealtimeIncomingSourcesRISCOS.h).
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
++ */
++#include "config.h"
++#include "RealtimeIncomingSourcesRISCOS.h"
++
++#if ENABLE(MEDIA_STREAM) && USE(REEL)
++
++#include "VideoFrameRISCOS.h"
++#include "VideoFrameTimeMetadata.h"
++#include <kernel.h>
++#include <stdio.h>
++#include <wtf/MainThread.h>
++#include <wtf/UUID.h>
++
++extern "C" {
++#include <libavcodec/avcodec.h>
++#include <libavutil/opt.h>
++#include <libswscale/swscale.h>
++}
++
++namespace WebCore {
++
++// At most this many pictures waiting for the decoder: more, and the
++// machine can't keep up, so pictures are dropped until the next keyframe
++static constexpr unsigned maxQueuedPictures = 3;
++
++static CaptureDevice remoteDevice(String&& id, CaptureDevice::DeviceType type)
++{
++    return CaptureDevice(id, type, "remote"_s, emptyString(), true);
++}
++
++// --- Pictures ---------------------------------------------------------
++
++Ref<RealtimeIncomingVideoSourceRISCOS> RealtimeIncomingVideoSourceRISCOS::create(String&& trackId)
++{
++    return adoptRef(*new RealtimeIncomingVideoSourceRISCOS(WTFMove(trackId)));
++}
++
++RealtimeIncomingVideoSourceRISCOS::RealtimeIncomingVideoSourceRISCOS(String&& trackId)
++    : RealtimeMediaSource(remoteDevice(WTFMove(trackId), CaptureDevice::DeviceType::Camera))
++    , m_queue(WorkQueue::create("Strada video decoder"_s))
++{
++}
++
++RealtimeIncomingVideoSourceRISCOS::~RealtimeIncomingVideoSourceRISCOS()
++{
++    // The queue's tasks hold the source: none are left now
++    closeDecoder();
++}
++
++void RealtimeIncomingVideoSourceRISCOS::setKeyframeRequester(Function<void()>&& requester)
++{
++    Locker locker { m_requesterLock };
++    m_keyframeRequester = WTFMove(requester);
++}
++
++const RealtimeMediaSourceSettings& RealtimeIncomingVideoSourceRISCOS::settings()
++{
++    if (!m_settings) {
++        RealtimeMediaSourceSupportedConstraints supported;
++        supported.setSupportsWidth(true);
++        supported.setSupportsHeight(true);
++        RealtimeMediaSourceSettings settings;
++        auto size = this->size();
++        settings.setWidth(size.width());
++        settings.setHeight(size.height());
++        settings.setSupportedConstraints(supported);
++        m_settings = WTFMove(settings);
++    }
++    return *m_settings;
++}
++
++void RealtimeIncomingVideoSourceRISCOS::decode(Codec codec, Vector<uint8_t>&& data, uint32_t timestamp)
++{
++    if (m_queued >= maxQueuedPictures) {
++        // Behind: this picture is lost, and the ones after it can't be
++        // decoded until a keyframe
++        m_queue->dispatch([protectedThis = Ref { *this }] {
++            protectedThis->m_needKeyframe = true;
++        });
++        return;
++    }
++    m_queued++;
++    m_queue->dispatch([protectedThis = Ref { *this }, codec, data = WTFMove(data), timestamp]() mutable {
++        protectedThis->decodeOne(codec, WTFMove(data), timestamp);
++        protectedThis->m_queued--;
++    });
++}
++
++bool RealtimeIncomingVideoSourceRISCOS::openDecoder(Codec codec)
++{
++    closeDecoder();
++    auto* decoder = avcodec_find_decoder(codec == Codec::H264 ? AV_CODEC_ID_H264 : AV_CODEC_ID_VP8);
++    if (!decoder)
++        return false;
++    m_decoder = avcodec_alloc_context3(decoder);
++    if (!m_decoder)
++        return false;
++    m_decoder->thread_count = 1;
++    m_decoder->flags |= AV_CODEC_FLAG_LOW_DELAY;
++    m_decoder->flags2 |= AV_CODEC_FLAG2_FAST;
++    if (avcodec_open2(m_decoder, decoder, nullptr) < 0) {
++        avcodec_free_context(&m_decoder);
++        return false;
++    }
++    m_frame = av_frame_alloc();
++    m_packet = av_packet_alloc();
++    m_codec = codec;
++    m_needKeyframe = true;
++    return m_frame && m_packet;
++}
++
++void RealtimeIncomingVideoSourceRISCOS::closeDecoder()
++{
++    if (m_decoder)
++        avcodec_free_context(&m_decoder);
++    if (m_frame)
++        av_frame_free(&m_frame);
++    if (m_packet)
++        av_packet_free(&m_packet);
++    if (m_scaler) {
++        sws_freeContext(m_scaler);
++        m_scaler = nullptr;
++    }
++    m_codec = std::nullopt;
++}
++
++static bool isKeyframe(RealtimeIncomingVideoSourceRISCOS::Codec codec, const Vector<uint8_t>& data)
++{
++    if (data.isEmpty())
++        return false;
++    if (codec == RealtimeIncomingVideoSourceRISCOS::Codec::VP8)
++        return !(data[0] & 1); // the frame tag's P bit: 0 for a keyframe
++    // H.264: an IDR slice (or the parameter sets that go before one)
++    for (size_t i = 0; i + 3 < data.size(); i++) {
++        if (data[i] || data[i + 1] || data[i + 2] != 1)
++            continue;
++        auto type = data[i + 3] & 0x1F;
++        if (type == 5 || type == 7)
++            return true;
++    }
++    return false;
++}
++
++void RealtimeIncomingVideoSourceRISCOS::askForKeyframe()
++{
++    auto now = MonotonicTime::now();
++    if (now - m_lastKeyframeRequest < 1_s)
++        return;
++    m_lastKeyframeRequest = now;
++    Locker locker { m_requesterLock };
++    if (m_keyframeRequester)
++        m_keyframeRequester();
++}
++
++void RealtimeIncomingVideoSourceRISCOS::decodeOne(Codec codec, Vector<uint8_t>&& data, uint32_t timestamp)
++{
++    if (m_codec != codec && !openDecoder(codec)) {
++        fprintf(stderr, "webrtc: no %s decoder\n", codec == Codec::H264 ? "H.264" : "VP8");
++        return;
++    }
++    if (m_needKeyframe) {
++        if (!isKeyframe(codec, data)) {
++            askForKeyframe();
++            return;
++        }
++        m_needKeyframe = false;
++    }
++    m_packet->data = data.data();
++    m_packet->size = data.size();
++    int result = avcodec_send_packet(m_decoder, m_packet);
++    m_packet->data = nullptr;
++    m_packet->size = 0;
++    if (result < 0) {
++        m_needKeyframe = true;
++        askForKeyframe();
++        return;
++    }
++    while (avcodec_receive_frame(m_decoder, m_frame) >= 0) {
++        IntSize size(m_frame->width, m_frame->height);
++        if (size.isEmpty())
++            continue;
++        m_scaler = sws_getCachedContext(m_scaler, size.width(), size.height(), static_cast<AVPixelFormat>(m_frame->format),
++            size.width(), size.height(), AV_PIX_FMT_BGRA, SWS_BILINEAR, nullptr, nullptr, nullptr);
++        if (!m_scaler)
++            continue;
++        size_t stride = size.width() * 4;
++        Vector<uint8_t> bgra(stride * size.height());
++        uint8_t* out[1] = { bgra.data() };
++        int outStride[1] = { static_cast<int>(stride) };
++        sws_scale(m_scaler, m_frame->data, m_frame->linesize, 0, size.height(), out, outStride);
++        if (size != m_size) {
++            m_size = size;
++            pictureSize(size);
++        }
++        auto frame = VideoFrameRISCOS::create(MediaTime(timestamp, 90000), size, WTFMove(bgra), stride);
++        VideoFrameTimeMetadata metadata;
++        metadata.rtpTimestamp = timestamp;
++        if (!m_framesDecoded++) {
++            callOnMainThread([weakThis = ThreadSafeWeakPtr { *this }] {
++                if (auto protectedThis = weakThis.get())
++                    protectedThis->setMuted(false);
++            });
++        }
++        videoFrameAvailable(frame.get(), metadata);
++    }
++}
++
++void RealtimeIncomingVideoSourceRISCOS::pictureSize(IntSize size)
++{
++    callOnMainThread([weakThis = ThreadSafeWeakPtr { *this }, size] {
++        if (auto protectedThis = weakThis.get()) {
++            protectedThis->setIntrinsicSize(size);
++            protectedThis->setSize(size);
++        }
++    });
++}
++
++// --- Sound ------------------------------------------------------------
++
++static constexpr int XSharedSoundBuffer_OpenStream = 0x20000 | 0x55FC0;
++static constexpr int XSharedSoundBuffer_CloseStream = 0x20000 | 0x55FC1;
++static constexpr int XSharedSoundBuffer_SampleRate = 0x20000 | 0x55FC5;
++static constexpr int XSharedSoundBuffer_Pause = 0x20000 | 0x55FC9;
++static constexpr int XSharedSoundBuffer_ReturnStreamHandle = 0x20000 | 0x55FCE;
++static constexpr int XStreamManager_AddBlock = 0x20000 | 0x57282;
++static constexpr int XStreamManager_SetBuffer = 0x20000 | 0x57287;
++static constexpr int XStreamManager_BufferStats = 0x20000 | 0x57288;
++
++static constexpr int callRate = 48000; // Opus
++static constexpr int callFrameBytes = 4; // 16-bit stereo
++static constexpr int callStartBytes = callRate * callFrameBytes * 60 / 1000; // 60 ms queued before it starts
++static constexpr int callMaxBytes = callRate * callFrameBytes * 300 / 1000; // more than 300 ms behind: drop
++
++Ref<RealtimeIncomingAudioSourceRISCOS> RealtimeIncomingAudioSourceRISCOS::create(String&& trackId)
++{
++    return adoptRef(*new RealtimeIncomingAudioSourceRISCOS(WTFMove(trackId)));
++}
++
++RealtimeIncomingAudioSourceRISCOS::RealtimeIncomingAudioSourceRISCOS(String&& trackId)
++    : RealtimeMediaSource(remoteDevice(WTFMove(trackId), CaptureDevice::DeviceType::Microphone))
++    , m_queue(WorkQueue::create("Strada call sound"_s))
++{
++}
++
++RealtimeIncomingAudioSourceRISCOS::~RealtimeIncomingAudioSourceRISCOS()
++{
++    closeOutput();
++    if (m_decoder)
++        avcodec_free_context(&m_decoder);
++    if (m_frame)
++        av_frame_free(&m_frame);
++    if (m_packet)
++        av_packet_free(&m_packet);
++}
++
++const RealtimeMediaSourceSettings& RealtimeIncomingAudioSourceRISCOS::settings()
++{
++    if (!m_settings) {
++        RealtimeMediaSourceSettings settings;
++        settings.setSampleRate(callRate);
++        RealtimeMediaSourceSupportedConstraints supported;
++        supported.setSupportsSampleRate(true);
++        settings.setSupportedConstraints(supported);
++        m_settings = WTFMove(settings);
++    }
++    return *m_settings;
++}
++
++void RealtimeIncomingAudioSourceRISCOS::addPlayer(const void* player, float volume)
++{
++    Locker locker { m_playersLock };
++    m_players.set(player, volume);
++    float loudest = 0;
++    for (auto value : m_players.values())
++        loudest = std::max(loudest, value);
++    m_volume = loudest;
++}
++
++void RealtimeIncomingAudioSourceRISCOS::removePlayer(const void* player)
++{
++    Locker locker { m_playersLock };
++    m_players.remove(player);
++    float loudest = 0;
++    for (auto value : m_players.values())
++        loudest = std::max(loudest, value);
++    m_volume = loudest;
++}
++
++void RealtimeIncomingAudioSourceRISCOS::decode(Vector<uint8_t>&& data, uint32_t)
++{
++    m_queue->dispatch([protectedThis = Ref { *this }, data = WTFMove(data)]() mutable {
++        protectedThis->decodeOne(WTFMove(data));
++    });
++}
++
++bool RealtimeIncomingAudioSourceRISCOS::openDecoder()
++{
++    if (m_decoder)
++        return true;
++    auto* decoder = avcodec_find_decoder(AV_CODEC_ID_OPUS);
++    if (!decoder)
++        return false;
++    m_decoder = avcodec_alloc_context3(decoder);
++    if (!m_decoder)
++        return false;
++    m_decoder->sample_rate = callRate;
++    av_channel_layout_default(&m_decoder->ch_layout, 2);
++    if (avcodec_open2(m_decoder, decoder, nullptr) < 0) {
++        avcodec_free_context(&m_decoder);
++        return false;
++    }
++    m_frame = av_frame_alloc();
++    m_packet = av_packet_alloc();
++    return m_frame && m_packet;
++}
++
++static int16_t toSample(float value)
++{
++    return static_cast<int16_t>(std::clamp(value, -1.0f, 1.0f) * 32767.0f);
++}
++
++void RealtimeIncomingAudioSourceRISCOS::decodeOne(Vector<uint8_t>&& data)
++{
++    // The first packet: the track has sound
++    if (muted()) {
++        callOnMainThread([weakThis = ThreadSafeWeakPtr { *this }] {
++            if (auto protectedThis = weakThis.get())
++                protectedThis->setMuted(false);
++        });
++    }
++    float volume = m_volume;
++    if (volume <= 0) {
++        // Nobody listening: decoded nowhere, and the output closed
++        closeOutput();
++        return;
++    }
++    if (!openDecoder())
++        return;
++    m_packet->data = data.data();
++    m_packet->size = data.size();
++    int result = avcodec_send_packet(m_decoder, m_packet);
++    m_packet->data = nullptr;
++    m_packet->size = 0;
++    if (result < 0)
++        return;
++    while (avcodec_receive_frame(m_decoder, m_frame) >= 0) {
++        size_t frames = m_frame->nb_samples;
++        int channels = m_frame->ch_layout.nb_channels;
++        if (!frames || channels < 1)
++            continue;
++        m_block.resize(frames * 2);
++        auto format = static_cast<AVSampleFormat>(m_frame->format);
++        for (size_t i = 0; i < frames; i++) {
++            float left = 0, right = 0;
++            switch (format) {
++            case AV_SAMPLE_FMT_FLTP:
++                left = reinterpret_cast<float*>(m_frame->extended_data[0])[i];
++                right = channels > 1 ? reinterpret_cast<float*>(m_frame->extended_data[1])[i] : left;
++                break;
++            case AV_SAMPLE_FMT_FLT:
++                left = reinterpret_cast<float*>(m_frame->extended_data[0])[i * channels];
++                right = channels > 1 ? reinterpret_cast<float*>(m_frame->extended_data[0])[i * channels + 1] : left;
++                break;
++            case AV_SAMPLE_FMT_S16:
++                left = reinterpret_cast<int16_t*>(m_frame->extended_data[0])[i * channels] / 32768.0f;
++                right = channels > 1 ? reinterpret_cast<int16_t*>(m_frame->extended_data[0])[i * channels + 1] / 32768.0f : left;
++                break;
++            default:
++                return;
++            }
++            m_block[i * 2] = toSample(left * volume);
++            m_block[i * 2 + 1] = toSample(right * volume);
++        }
++        play(m_block.data(), frames);
++    }
++}
++
++bool RealtimeIncomingAudioSourceRISCOS::openOutput()
++{
++    if (m_ssb)
++        return true;
++    _kernel_swi_regs r;
++    r.r[0] = 2; // R2 holds the block size
++    r.r[1] = reinterpret_cast<int>("Strada call");
++    r.r[2] = 960 * callFrameBytes; // 20 ms, Opus's usual packet
++    if (auto* e = _kernel_swi(XSharedSoundBuffer_OpenStream, &r, &r)) {
++        static bool said;
++        if (!said) {
++            said = true;
++            fprintf(stderr, "webrtc: no SharedSoundBuffer for a call's sound (%s)\n", e->errmess);
++        }
++        return false;
++    }
++    m_ssb = r.r[0];
++    r.r[0] = m_ssb;
++    if (_kernel_swi(XSharedSoundBuffer_ReturnStreamHandle, &r, &r)) {
++        closeOutput();
++        return false;
++    }
++    m_stream = r.r[0];
++    r.r[0] = m_stream;
++    r.r[1] = callMaxBytes * 2;
++    _kernel_swi(XStreamManager_SetBuffer, &r, &r);
++    r.r[0] = m_ssb;
++    r.r[1] = callRate * 1024;
++    _kernel_swi(XSharedSoundBuffer_SampleRate, &r, &r);
++    r.r[0] = m_ssb;
++    r.r[1] = 0; // paused until enough is queued
++    _kernel_swi(XSharedSoundBuffer_Pause, &r, &r);
++    m_unpaused = false;
++    return true;
++}
++
++void RealtimeIncomingAudioSourceRISCOS::closeOutput()
++{
++    if (!m_ssb)
++        return;
++    _kernel_swi_regs r;
++    r.r[0] = m_ssb;
++    _kernel_swi(XSharedSoundBuffer_CloseStream, &r, &r);
++    m_ssb = 0;
++    m_stream = 0;
++    m_unpaused = false;
++}
++
++void RealtimeIncomingAudioSourceRISCOS::play(const int16_t* samples, size_t frames)
++{
++    if (!openOutput())
++        return;
++    _kernel_swi_regs r;
++    r.r[0] = m_stream;
++    if (_kernel_swi(XStreamManager_BufferStats, &r, &r))
++        return;
++    int queued = r.r[0] - r.r[1];
++    if (queued > callMaxBytes)
++        return; // too far behind: this packet is dropped, to catch up
++    r.r[0] = m_stream;
++    r.r[1] = reinterpret_cast<int>(samples);
++    r.r[2] = frames * callFrameBytes;
++    if (_kernel_swi(XStreamManager_AddBlock, &r, &r)) // copies the block
++        return;
++    queued += frames * callFrameBytes;
++    if (!m_unpaused && queued >= callStartBytes) {
++        r.r[0] = m_ssb;
++        r.r[1] = 1;
++        _kernel_swi(XSharedSoundBuffer_Pause, &r, &r);
++        m_unpaused = true;
++    }
++}
++
++// --- This side's pictures -----------------------------------------------
++
++RealtimeOutgoingVideoSourceRISCOS::RealtimeOutgoingVideoSourceRISCOS(Sender&& sender)
++    : m_queue(WorkQueue::create("Strada video encoder"_s))
++    , m_send(WTFMove(sender))
++{
++}
++
++RealtimeOutgoingVideoSourceRISCOS::~RealtimeOutgoingVideoSourceRISCOS()
++{
++    setSource(nullptr);
++    closeEncoder();
++}
++
++void RealtimeOutgoingVideoSourceRISCOS::setSource(RealtimeMediaSource* source)
++{
++    if (source == m_source.get())
++        return;
++    if (m_source)
++        m_source->removeVideoFrameObserver(*this);
++    m_source = source;
++    if (m_source) {
++        m_forceKeyframe = true;
++        m_source->addVideoFrameObserver(*this);
++    }
++}
++
++void RealtimeOutgoingVideoSourceRISCOS::videoFrameAvailable(VideoFrame& frame, VideoFrameTimeMetadata)
++{
++    if (!m_enabled || m_busy.exchange(true))
++        return; // the encoder is still on the last one: this one is skipped
++    m_queue->dispatch([protectedThis = Ref { *this }, frame = Ref { frame }]() mutable {
++        protectedThis->encode(WTFMove(frame));
++        protectedThis->m_busy = false;
++    });
++}
++
++bool RealtimeOutgoingVideoSourceRISCOS::openEncoder(IntSize size)
++{
++    closeEncoder();
++    auto* encoder = avcodec_find_encoder_by_name("libx264");
++    if (!encoder)
++        return false;
++    m_encoder = avcodec_alloc_context3(encoder);
++    if (!m_encoder)
++        return false;
++    m_encoder->width = size.width();
++    m_encoder->height = size.height();
++    m_encoder->time_base = { 1, 90000 };
++    m_encoder->framerate = { 15, 1 };
++    m_encoder->pix_fmt = AV_PIX_FMT_YUV420P;
++    m_encoder->bit_rate = 600000;
++    m_encoder->rc_max_rate = 900000;
++    m_encoder->rc_buffer_size = 900000;
++    m_encoder->gop_size = 150; // and a keyframe whenever the other side asks
++    m_encoder->max_b_frames = 0;
++    m_encoder->thread_count = 1;
++    av_opt_set(m_encoder->priv_data, "preset", "ultrafast", 0);
++    av_opt_set(m_encoder->priv_data, "tune", "zerolatency", 0);
++    av_opt_set(m_encoder->priv_data, "profile", "baseline", 0);
++    av_opt_set(m_encoder->priv_data, "forced-idr", "1", 0);
++    // The parameter sets before each keyframe, start codes between NAL units
++    av_opt_set(m_encoder->priv_data, "x264-params", "repeat-headers=1:annexb=1:sliced-threads=0", 0);
++    if (avcodec_open2(m_encoder, encoder, nullptr) < 0) {
++        avcodec_free_context(&m_encoder);
++        return false;
++    }
++    m_frame = av_frame_alloc();
++    m_packet = av_packet_alloc();
++    if (!m_frame || !m_packet)
++        return false;
++    m_frame->format = AV_PIX_FMT_YUV420P;
++    m_frame->width = size.width();
++    m_frame->height = size.height();
++    if (av_frame_get_buffer(m_frame, 0) < 0)
++        return false;
++    m_size = size;
++    m_started = MonotonicTime::now();
++    m_forceKeyframe = true;
++    return true;
++}
++
++void RealtimeOutgoingVideoSourceRISCOS::closeEncoder()
++{
++    if (m_encoder)
++        avcodec_free_context(&m_encoder);
++    if (m_frame)
++        av_frame_free(&m_frame);
++    if (m_packet)
++        av_packet_free(&m_packet);
++    if (m_scaler) {
++        sws_freeContext(m_scaler);
++        m_scaler = nullptr;
++    }
++    m_size = { };
++}
++
++void RealtimeOutgoingVideoSourceRISCOS::encode(Ref<VideoFrame>&& videoFrame)
++{
++    auto& frame = VideoFrameRISCOS::from(videoFrame.get());
++    // Even sizes, as 4:2:0 needs
++    IntSize size(frame.size().width() & ~1, frame.size().height() & ~1);
++    if (size.isEmpty())
++        return;
++    if (size != m_size && !openEncoder(size)) {
++        static bool said;
++        if (!said) {
++            said = true;
++            fprintf(stderr, "webrtc: no H.264 encoder (libx264)\n");
++        }
++        closeEncoder();
++        return;
++    }
++    if (av_frame_make_writable(m_frame) < 0)
++        return;
++    m_scaler = sws_getCachedContext(m_scaler, size.width(), size.height(), AV_PIX_FMT_BGRA,
++        size.width(), size.height(), AV_PIX_FMT_YUV420P, SWS_BILINEAR, nullptr, nullptr, nullptr);
++    if (!m_scaler)
++        return;
++    const uint8_t* in[1] = { frame.data() };
++    int inStride[1] = { static_cast<int>(frame.stride()) };
++    sws_scale(m_scaler, in, inStride, 0, size.height(), m_frame->data, m_frame->linesize);
++
++    auto pts = static_cast<int64_t>((MonotonicTime::now() - m_started).seconds() * 90000);
++    if (pts <= m_pts && m_pts)
++        pts = m_pts + 1;
++    m_pts = pts;
++    m_frame->pts = pts;
++    m_frame->pict_type = m_forceKeyframe.exchange(false) ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
++    if (avcodec_send_frame(m_encoder, m_frame) < 0)
++        return;
++    while (avcodec_receive_packet(m_encoder, m_packet) >= 0) {
++        if (m_send(m_packet->data, m_packet->size, m_packet->pts / 90000.0))
++            m_framesSent++;
++        av_packet_unref(m_packet);
++    }
++}
++
++} // namespace WebCore
++
++#endif // ENABLE(MEDIA_STREAM) && USE(REEL)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/RealtimeIncomingSourcesRISCOS.h webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/RealtimeIncomingSourcesRISCOS.h
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/RealtimeIncomingSourcesRISCOS.h	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/RealtimeIncomingSourcesRISCOS.h	2026-11-08 12:08:34.917679992 +0000
+@@ -0,0 +1,175 @@
++/*
++ * riscos: the other side of a call, as MediaStreamTrack sources. Encoded
++ * pictures (H.264, VP8) and Opus packets come from the network
++ * (libdatachannel's threads) and are decoded by riscos-ffmpeg's FFmpeg on a
++ * thread of each source's own.
++ *
++ * Pictures go to the track's watchers (a <video>, a canvas) as
++ * VideoFrameRISCOS. Sound is played through SharedSoundBuffer while a
++ * <video> or <audio> shows the track (MediaPlayerPrivateMediaStreamRISCOS
++ * says so): a call is heard, nothing else plays it.
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
++ */
++#pragma once
++
++#if ENABLE(MEDIA_STREAM) && USE(REEL)
++
++#include "RealtimeMediaSource.h"
++#include "RealtimeMediaSourceSettings.h"
++#include <wtf/Lock.h>
++#include <wtf/ThreadSafeWeakPtr.h>
++#include <wtf/WorkQueue.h>
++
++struct AVCodecContext;
++struct AVFrame;
++struct AVPacket;
++struct SwsContext;
++
++namespace WebCore {
++
++class RealtimeIncomingVideoSourceRISCOS final : public RealtimeMediaSource, public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<RealtimeIncomingVideoSourceRISCOS, WTF::DestructionThread::MainRunLoop> {
++public:
++    enum class Codec { H264, VP8 };
++    static Ref<RealtimeIncomingVideoSourceRISCOS> create(String&& trackId);
++    ~RealtimeIncomingVideoSourceRISCOS();
++
++    void ref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::ref(); }
++    void deref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::deref(); }
++    ThreadSafeWeakPtrControlBlock& controlBlock() const final { return ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::controlBlock(); }
++
++    // Any thread: a whole picture, as it came
++    void decode(Codec, Vector<uint8_t>&&, uint32_t rtpTimestamp);
++    // Asked for when a picture can't be decoded (at most once a second)
++    void setKeyframeRequester(Function<void()>&&);
++
++    unsigned framesDecoded() const { return m_framesDecoded; }
++
++private:
++    explicit RealtimeIncomingVideoSourceRISCOS(String&& trackId);
++
++    bool isIncomingVideoSource() const final { return true; }
++    const RealtimeMediaSourceCapabilities& capabilities() final { return RealtimeMediaSourceCapabilities::emptyCapabilities(); }
++    const RealtimeMediaSourceSettings& settings() final;
++    void settingsDidChange(OptionSet<RealtimeMediaSourceSettings::Flag>) final { m_settings = std::nullopt; }
++
++    // On the decoder's queue
++    bool openDecoder(Codec);
++    void closeDecoder();
++    void decodeOne(Codec, Vector<uint8_t>&&, uint32_t);
++    void askForKeyframe();
++    void pictureSize(IntSize);
++
++    Ref<WorkQueue> m_queue;
++    AVCodecContext* m_decoder { nullptr };
++    AVFrame* m_frame { nullptr };
++    AVPacket* m_packet { nullptr };
++    SwsContext* m_scaler { nullptr };
++    std::optional<Codec> m_codec;
++    bool m_needKeyframe { true };
++    MonotonicTime m_lastKeyframeRequest;
++    std::atomic<unsigned> m_queued { 0 };
++    std::atomic<unsigned> m_framesDecoded { 0 };
++    IntSize m_size;
++
++    Lock m_requesterLock;
++    Function<void()> m_keyframeRequester WTF_GUARDED_BY_LOCK(m_requesterLock);
++
++    std::optional<RealtimeMediaSourceSettings> m_settings;
++};
++
++class RealtimeIncomingAudioSourceRISCOS final : public RealtimeMediaSource, public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<RealtimeIncomingAudioSourceRISCOS, WTF::DestructionThread::MainRunLoop> {
++public:
++    static Ref<RealtimeIncomingAudioSourceRISCOS> create(String&& trackId);
++    ~RealtimeIncomingAudioSourceRISCOS();
++
++    void ref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::ref(); }
++    void deref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::deref(); }
++    ThreadSafeWeakPtrControlBlock& controlBlock() const final { return ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::controlBlock(); }
++
++    // Any thread: an Opus packet
++    void decode(Vector<uint8_t>&&, uint32_t rtpTimestamp);
++
++    // Main thread: a <video> or <audio> showing the track (and not muted)
++    // plays it, at its volume
++    void addPlayer(const void* player, float volume);
++    void removePlayer(const void* player);
++
++private:
++    explicit RealtimeIncomingAudioSourceRISCOS(String&& trackId);
++
++    bool isIncomingAudioSource() const final { return true; }
++    const RealtimeMediaSourceCapabilities& capabilities() final { return RealtimeMediaSourceCapabilities::emptyCapabilities(); }
++    const RealtimeMediaSourceSettings& settings() final;
++    void settingsDidChange(OptionSet<RealtimeMediaSourceSettings::Flag>) final { m_settings = std::nullopt; }
++
++    // On the decoder's queue
++    bool openDecoder();
++    void decodeOne(Vector<uint8_t>&&);
++    bool openOutput();
++    void closeOutput();
++    void play(const int16_t*, size_t frames);
++
++    Ref<WorkQueue> m_queue;
++    AVCodecContext* m_decoder { nullptr };
++    AVFrame* m_frame { nullptr };
++    AVPacket* m_packet { nullptr };
++    Vector<int16_t> m_block;
++    int m_ssb { 0 };
++    int m_stream { 0 };
++    bool m_unpaused { false };
++
++    Lock m_playersLock;
++    HashMap<const void*, float> m_players WTF_GUARDED_BY_LOCK(m_playersLock);
++    std::atomic<float> m_volume { 0 }; // 0: nobody plays it
++
++    std::optional<RealtimeMediaSourceSettings> m_settings;
++};
++
++// This side's pictures to the other: each new picture of a track's source
++// is encoded as H.264 (x264, through FFmpeg) on a thread of its own and
++// handed to send()
++class RealtimeOutgoingVideoSourceRISCOS final : public ThreadSafeRefCounted<RealtimeOutgoingVideoSourceRISCOS, WTF::DestructionThread::Main>, private RealtimeMediaSource::VideoFrameObserver {
++public:
++    // send(data, size, seconds): an Annex B access unit; false if it couldn't go
++    using Sender = Function<bool(const uint8_t*, size_t, double)>;
++    static Ref<RealtimeOutgoingVideoSourceRISCOS> create(Sender&& sender) { return adoptRef(*new RealtimeOutgoingVideoSourceRISCOS(WTFMove(sender))); }
++    ~RealtimeOutgoingVideoSourceRISCOS();
++
++    // Main thread: the track to send, or none
++    void setSource(RealtimeMediaSource*);
++    // Any thread: the next picture is one to start from
++    void requestKeyframe() { m_forceKeyframe = true; }
++    void setEnabled(bool enabled) { m_enabled = enabled; }
++
++    unsigned framesSent() const { return m_framesSent; }
++
++private:
++    explicit RealtimeOutgoingVideoSourceRISCOS(Sender&&);
++    void videoFrameAvailable(VideoFrame&, VideoFrameTimeMetadata) final;
++
++    // On the encoder's queue
++    void encode(Ref<VideoFrame>&&);
++    bool openEncoder(IntSize);
++    void closeEncoder();
++
++    Ref<WorkQueue> m_queue;
++    Sender m_send;
++    RefPtr<RealtimeMediaSource> m_source;
++    std::atomic<bool> m_busy { false };
++    std::atomic<bool> m_forceKeyframe { true };
++    std::atomic<bool> m_enabled { true };
++    std::atomic<unsigned> m_framesSent { 0 };
++
++    AVCodecContext* m_encoder { nullptr };
++    AVFrame* m_frame { nullptr };
++    AVPacket* m_packet { nullptr };
++    SwsContext* m_scaler { nullptr };
++    IntSize m_size;
++    MonotonicTime m_started;
++    int64_t m_pts { 0 };
++};
++
++} // namespace WebCore
++
++#endif // ENABLE(MEDIA_STREAM) && USE(REEL)
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/RealtimeMediaSourceCenterRISCOS.cpp webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/RealtimeMediaSourceCenterRISCOS.cpp
 --- orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/RealtimeMediaSourceCenterRISCOS.cpp	1970-01-01 01:00:00.000000000 +0100
-+++ webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/RealtimeMediaSourceCenterRISCOS.cpp	2026-11-08 06:36:04.851426564 +0000
-@@ -0,0 +1,90 @@
++++ webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/RealtimeMediaSourceCenterRISCOS.cpp	2026-11-08 14:52:49.834022517 +0000
+@@ -0,0 +1,144 @@
 +/*
-+ * riscos: no capture devices yet. WebRTC (ENABLE_WEB_RTC) needs
++ * riscos: the capture devices. WebRTC (ENABLE_WEB_RTC) needs
 + * ENABLE_MEDIA_STREAM, whose capture factories GTK's port gets from
-+ * GStreamer; on RISC OS there is no camera interface, and the microphone
-+ * isn't done. getUserMedia() and getDisplayMedia() find no devices.
++ * GStreamer. RISC OS has no camera interface for the browser, and its
++ * sound input isn't done: getUserMedia() finds Linux's webcams when RISC OS
++ * runs natively on Linux (LinuxCameraSourceRISCOS.h), a test-pattern camera
++ * and a silent microphone (TestPatternSourceRISCOS.h), so that calls can
++ * start and send video. getDisplayMedia() finds the screen
++ * (ScreenCaptureSourceRISCOS.h).
 + *
 + * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
 + */
 +#include "config.h"
 +
-+#if ENABLE(MEDIA_STREAM) && USE(LIBDATACHANNEL)
++#if ENABLE(MEDIA_STREAM) && USE(LIBDATACHANNEL) && USE(REEL)
 +#include "RealtimeMediaSourceCenter.h"
 +
 +#include "CaptureDeviceManager.h"
 +#include "DisplayCaptureManager.h"
 +#include "RealtimeMediaSourceFactory.h"
++#include "LinuxCameraSourceRISCOS.h"
++#include "ScreenCaptureSourceRISCOS.h"
++#include "TestPatternSourceRISCOS.h"
 +#include <wtf/NeverDestroyed.h>
 +
 +namespace WebCore {
@@ -4090,11 +7159,26 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/Realt
 +    Vector<CaptureDevice> m_devices;
 +};
 +
-+class NoDisplays final : public DisplayCaptureManager {
++// One device, always there
++class OneDevice final : public CaptureDeviceManager {
 +public:
++    OneDevice(const String& id, CaptureDevice::DeviceType type, const String& label)
++        : m_devices({ CaptureDevice(id, type, label, emptyString(), true, true) })
++    {
++    }
 +    const Vector<CaptureDevice>& captureDevices() final { return m_devices; }
 +private:
 +    Vector<CaptureDevice> m_devices;
++};
++
++class NoDisplays final : public DisplayCaptureManager {
++public:
++    const Vector<CaptureDevice>& captureDevices() final { return m_devices; }
++    // The browser chooses from this list (no system picker, as GTK's
++    // portal or a Mac's): without it, getDisplayMedia() gets no device
++    bool requiresCaptureDevicesEnumeration() const final { return true; }
++private:
++    Vector<CaptureDevice> m_devices { CaptureDevice(ScreenCaptureSourceRISCOS::deviceID, CaptureDevice::DeviceType::Screen, "RISC OS screen"_s, emptyString(), true, true) };
 +};
 +
 +CaptureSourceOrError noDevice()
@@ -4104,25 +7188,57 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/Realt
 +
 +class NoAudioCapture final : public AudioCaptureFactory {
 +public:
-+    CaptureSourceOrError createAudioCaptureSource(const CaptureDevice&, MediaDeviceHashSalts&&, const MediaConstraints*, PageIdentifier) final { return noDevice(); }
++    CaptureSourceOrError createAudioCaptureSource(const CaptureDevice& device, MediaDeviceHashSalts&& salts, const MediaConstraints*, PageIdentifier page) final
++    {
++        if (device.persistentId() != SilentMicrophoneRISCOS::deviceID)
++            return noDevice();
++        return CaptureSourceOrError(SilentMicrophoneRISCOS::create(device, WTFMove(salts), page));
++    }
 +    CaptureDeviceManager& audioCaptureDeviceManager() final { return m_manager; }
 +    const Vector<CaptureDevice>& speakerDevices() const final { return m_speakers; }
 +private:
-+    NoCaptureDevices m_manager;
++    OneDevice m_manager { SilentMicrophoneRISCOS::deviceID, CaptureDevice::DeviceType::Microphone, "Silence (no sound input yet)"_s };
 +    Vector<CaptureDevice> m_speakers;
++};
++
++// Linux's cameras first (the first is the default), then the test pattern
++class Cameras final : public CaptureDeviceManager {
++public:
++    const Vector<CaptureDevice>& captureDevices() final
++    {
++        if (m_devices.isEmpty()) {
++            m_devices = LinuxCameraSourceRISCOS::cameras();
++            m_devices.append(CaptureDevice(TestPatternSourceRISCOS::deviceID, CaptureDevice::DeviceType::Camera, "RISC OS test pattern"_s, emptyString(), true, m_devices.isEmpty()));
++        }
++        return m_devices;
++    }
++private:
++    Vector<CaptureDevice> m_devices;
 +};
 +
 +class NoVideoCapture final : public VideoCaptureFactory {
 +public:
-+    CaptureSourceOrError createVideoCaptureSource(const CaptureDevice&, MediaDeviceHashSalts&&, const MediaConstraints*, PageIdentifier) final { return noDevice(); }
++    CaptureSourceOrError createVideoCaptureSource(const CaptureDevice& device, MediaDeviceHashSalts&& salts, const MediaConstraints*, PageIdentifier page) final
++    {
++        if (LinuxCameraSourceRISCOS::isLinuxCamera(device.persistentId()))
++            return CaptureSourceOrError(LinuxCameraSourceRISCOS::create(device, WTFMove(salts), page));
++        if (device.persistentId() != TestPatternSourceRISCOS::deviceID)
++            return noDevice();
++        return CaptureSourceOrError(TestPatternSourceRISCOS::create(device, WTFMove(salts), page));
++    }
 +    CaptureDeviceManager& videoCaptureDeviceManager() final { return m_manager; }
 +private:
-+    NoCaptureDevices m_manager;
++    Cameras m_manager;
 +};
 +
 +class NoDisplayCapture final : public DisplayCaptureFactory {
 +public:
-+    CaptureSourceOrError createDisplayCaptureSource(const CaptureDevice&, MediaDeviceHashSalts&&, const MediaConstraints*, PageIdentifier) final { return noDevice(); }
++    CaptureSourceOrError createDisplayCaptureSource(const CaptureDevice& device, MediaDeviceHashSalts&& salts, const MediaConstraints*, PageIdentifier page) final
++    {
++        if (device.persistentId() != ScreenCaptureSourceRISCOS::deviceID)
++            return noDevice();
++        return CaptureSourceOrError(ScreenCaptureSourceRISCOS::create(device, WTFMove(salts), page));
++    }
 +    DisplayCaptureManager& displayCaptureDeviceManager() final { return m_manager; }
 +private:
 +    NoDisplays m_manager;
@@ -4151,6 +7267,806 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/Realt
 +} // namespace WebCore
 +
 +#endif // ENABLE(MEDIA_STREAM) && USE(LIBDATACHANNEL)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/ScreenCaptureSourceRISCOS.cpp webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/ScreenCaptureSourceRISCOS.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/ScreenCaptureSourceRISCOS.cpp	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/ScreenCaptureSourceRISCOS.cpp	2026-11-08 12:16:05.049811551 +0000
+@@ -0,0 +1,223 @@
++/*
++ * riscos: the screen as a capture source (ScreenCaptureSourceRISCOS.h).
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
++ */
++#include "config.h"
++#include "ScreenCaptureSourceRISCOS.h"
++
++#if ENABLE(MEDIA_STREAM) && USE(REEL)
++
++#include "RealtimeMediaSourceCapabilities.h"
++#include "VideoFrameRISCOS.h"
++#include "VideoFrameTimeMetadata.h"
++#include <kernel.h>
++#include <wtf/MainThread.h>
++
++extern "C" {
++#include <libswscale/swscale.h>
++}
++
++namespace WebCore {
++
++static constexpr double screenRate = 5;
++static constexpr int maxWidth = 1280;
++static constexpr int maxHeight = 720;
++
++static constexpr int OS_ReadVduVariables = 0x31 | 0x20000;
++
++struct ScreenLayout {
++    uint8_t* start { nullptr };
++    int width { 0 };
++    int height { 0 };
++    int log2bpp { 0 };
++    int lineLength { 0 };
++    int colours { 0 };
++    int modeFlags { 0 };
++};
++
++// The screen as it is now (PRM 1-709: ModeFlags 0, LineLength 6, NColour 3,
++// Log2BPP 9, XWindLimit 11, YWindLimit 12, ScreenStart 148)
++static std::optional<ScreenLayout> screenLayout()
++{
++    int in[] = { 0, 3, 6, 9, 11, 12, 148, -1 };
++    int out[7] = { };
++    _kernel_swi_regs r;
++    r.r[0] = reinterpret_cast<int>(in);
++    r.r[1] = reinterpret_cast<int>(out);
++    if (_kernel_swi(OS_ReadVduVariables, &r, &r))
++        return std::nullopt;
++    ScreenLayout layout;
++    layout.modeFlags = out[0];
++    layout.colours = out[1];
++    layout.lineLength = out[2];
++    layout.log2bpp = out[3];
++    layout.width = out[4] + 1;
++    layout.height = out[5] + 1;
++    layout.start = reinterpret_cast<uint8_t*>(out[6]);
++    if (!layout.start || layout.width <= 0 || layout.height <= 0)
++        return std::nullopt;
++    return layout;
++}
++
++static IntSize scaledSize(IntSize screen)
++{
++    double scale = std::min({ 1.0, static_cast<double>(maxWidth) / screen.width(), static_cast<double>(maxHeight) / screen.height() });
++    return IntSize(static_cast<int>(screen.width() * scale) & ~1, static_cast<int>(screen.height() * scale) & ~1);
++}
++
++Ref<ScreenCaptureSourceRISCOS> ScreenCaptureSourceRISCOS::create(const CaptureDevice& device, MediaDeviceHashSalts&& salts, PageIdentifier page)
++{
++    return adoptRef(*new ScreenCaptureSourceRISCOS(device, WTFMove(salts), page));
++}
++
++ScreenCaptureSourceRISCOS::ScreenCaptureSourceRISCOS(const CaptureDevice& device, MediaDeviceHashSalts&& salts, PageIdentifier page)
++    : RealtimeMediaSource(device, WTFMove(salts), page)
++    , m_timer(RunLoop::main(), this, &ScreenCaptureSourceRISCOS::tick)
++    , m_queue(WorkQueue::create("Strada screen capture"_s))
++{
++    if (auto layout = screenLayout())
++        m_screenSize = IntSize(layout->width, layout->height);
++    else
++        m_screenSize = IntSize(1280, 1024);
++    auto size = scaledSize(m_screenSize);
++    setSize(size);
++    setIntrinsicSize(size, false);
++    setFrameRate(screenRate);
++}
++
++ScreenCaptureSourceRISCOS::~ScreenCaptureSourceRISCOS()
++{
++    if (m_scaler)
++        sws_freeContext(m_scaler);
++}
++
++const RealtimeMediaSourceCapabilities& ScreenCaptureSourceRISCOS::capabilities()
++{
++    if (!m_capabilities) {
++        RealtimeMediaSourceSupportedConstraints supported;
++        supported.setSupportsWidth(true);
++        supported.setSupportsHeight(true);
++        supported.setSupportsFrameRate(true);
++        supported.setSupportsDeviceId(true);
++        RealtimeMediaSourceCapabilities capabilities(supported);
++        auto size = scaledSize(m_screenSize);
++        capabilities.setWidth(CapabilityRange(size.width(), size.width()));
++        capabilities.setHeight(CapabilityRange(size.height(), size.height()));
++        capabilities.setFrameRate(CapabilityRange(screenRate, screenRate));
++        capabilities.setDeviceId(hashedId());
++        m_capabilities = WTFMove(capabilities);
++    }
++    return *m_capabilities;
++}
++
++const RealtimeMediaSourceSettings& ScreenCaptureSourceRISCOS::settings()
++{
++    if (!m_settings) {
++        RealtimeMediaSourceSupportedConstraints supported;
++        supported.setSupportsWidth(true);
++        supported.setSupportsHeight(true);
++        supported.setSupportsFrameRate(true);
++        supported.setSupportsDeviceId(true);
++        supported.setSupportsDisplaySurface(true);
++        RealtimeMediaSourceSettings settings;
++        auto size = this->size();
++        settings.setWidth(size.width());
++        settings.setHeight(size.height());
++        settings.setFrameRate(screenRate);
++        settings.setDeviceId(hashedId());
++        settings.setLabel(name());
++        settings.setDisplaySurface(DisplaySurfaceType::Monitor);
++        settings.setSupportedConstraints(supported);
++        m_settings = WTFMove(settings);
++    }
++    return *m_settings;
++}
++
++void ScreenCaptureSourceRISCOS::startProducingData()
++{
++    m_started = MonotonicTime::now();
++    m_timer.startRepeating(Seconds(1 / screenRate));
++}
++
++void ScreenCaptureSourceRISCOS::stopProducingData()
++{
++    m_timer.stop();
++}
++
++void ScreenCaptureSourceRISCOS::tick()
++{
++    if (m_busy.exchange(true))
++        return; // the last picture isn't done: this one is skipped
++    m_queue->dispatch([protectedThis = Ref { *this }] {
++        protectedThis->grab();
++        protectedThis->m_busy = false;
++    });
++}
++
++// The screen's pixels, converted and scaled by swscale straight from screen
++// memory
++void ScreenCaptureSourceRISCOS::grab()
++{
++    auto layout = screenLayout();
++    if (!layout)
++        return;
++    IntSize screen(layout->width, layout->height);
++    AVPixelFormat format;
++    switch (layout->log2bpp) {
++    case 5:
++        // &00BBGGRR words (R, G, B, x in memory: VIDC's &BGR order), or
++        // &00RRGGBB when ModeFlags bit 14 (RGB order) is set
++        format = (layout->modeFlags & (1 << 14)) ? AV_PIX_FMT_BGR0 : AV_PIX_FMT_RGB0;
++        break;
++    case 4:
++        // 5:5:5, red in the low bits unless bit 14 says &RGB; ModeFlags bit
++        // 7 (or NColour 65535) means 5:6:5, NColour 4095 4:4:4
++        if ((layout->modeFlags & (1 << 7)) || layout->colours == 65535)
++            format = (layout->modeFlags & (1 << 14)) ? AV_PIX_FMT_RGB565LE : AV_PIX_FMT_BGR565LE;
++        else if (layout->colours == 4095)
++            format = (layout->modeFlags & (1 << 14)) ? AV_PIX_FMT_RGB444LE : AV_PIX_FMT_BGR444LE;
++        else
++            format = (layout->modeFlags & (1 << 14)) ? AV_PIX_FMT_RGB555LE : AV_PIX_FMT_BGR555LE;
++        break;
++    default:
++        return;
++    }
++    auto size = scaledSize(screen);
++    if (size.isEmpty())
++        return;
++    m_scaler = sws_getCachedContext(m_scaler, screen.width(), screen.height(), format,
++        size.width(), size.height(), AV_PIX_FMT_BGRA, SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
++    if (!m_scaler)
++        return;
++    size_t stride = size.width() * 4;
++    Vector<uint8_t> bgra(stride * size.height());
++    const uint8_t* in[1] = { layout->start };
++    int inStride[1] = { layout->lineLength };
++    uint8_t* out[1] = { bgra.data() };
++    int outStride[1] = { static_cast<int>(stride) };
++    sws_scale(m_scaler, in, inStride, 0, screen.height(), out, outStride);
++    // Opaque: the unused byte isn't alpha
++    for (size_t i = 3; i < bgra.size(); i += 4)
++        bgra[i] = 255;
++
++    if (screen != m_screenSize) {
++        m_screenSize = screen;
++        callOnMainThread([weakThis = ThreadSafeWeakPtr { *this }, size] {
++            if (auto protectedThis = weakThis.get()) {
++                protectedThis->m_capabilities = std::nullopt;
++                protectedThis->setIntrinsicSize(size);
++                protectedThis->setSize(size);
++            }
++        });
++    }
++    auto seconds = (MonotonicTime::now() - m_started).seconds();
++    auto frame = VideoFrameRISCOS::create(MediaTime::createWithDouble(seconds), size, WTFMove(bgra), stride);
++    VideoFrameTimeMetadata metadata;
++    metadata.captureTime = MonotonicTime::now().secondsSinceEpoch();
++    videoFrameAvailable(frame.get(), metadata);
++}
++
++} // namespace WebCore
++
++#endif // ENABLE(MEDIA_STREAM) && USE(REEL)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/ScreenCaptureSourceRISCOS.h webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/ScreenCaptureSourceRISCOS.h
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/ScreenCaptureSourceRISCOS.h	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/ScreenCaptureSourceRISCOS.h	2026-11-08 12:16:05.053740707 +0000
+@@ -0,0 +1,62 @@
++/*
++ * riscos: getDisplayMedia()'s source, "RISC OS screen": the desktop as it is
++ * shown, read from screen memory (OS_ReadVduVariables gives where and how
++ * it's laid out) 5 times a second, at most 1280 x 720.
++ *
++ * 32 bits a pixel (either RGB order) and 16 (5:5:5, 5:6:5, 4:4:4) are read
++ * (ModeFlags, PRM 5a and the ROOL wiki's "Mode Flags");
++ * a 256-colour or fewer mode isn't (the picture is black).
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
++ */
++#pragma once
++
++#if ENABLE(MEDIA_STREAM) && USE(REEL)
++
++#include "RealtimeMediaSource.h"
++#include "RealtimeMediaSourceSettings.h"
++#include <wtf/RunLoop.h>
++#include <wtf/ThreadSafeWeakPtr.h>
++#include <wtf/WorkQueue.h>
++
++struct SwsContext;
++
++namespace WebCore {
++
++class ScreenCaptureSourceRISCOS final : public RealtimeMediaSource, public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<ScreenCaptureSourceRISCOS, WTF::DestructionThread::MainRunLoop> {
++public:
++    static constexpr ASCIILiteral deviceID = "riscos-screen"_s;
++    static Ref<ScreenCaptureSourceRISCOS> create(const CaptureDevice&, MediaDeviceHashSalts&&, PageIdentifier);
++    ~ScreenCaptureSourceRISCOS();
++
++    void ref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::ref(); }
++    void deref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::deref(); }
++    ThreadSafeWeakPtrControlBlock& controlBlock() const final { return ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::controlBlock(); }
++
++private:
++    ScreenCaptureSourceRISCOS(const CaptureDevice&, MediaDeviceHashSalts&&, PageIdentifier);
++
++    bool isCaptureSource() const final { return true; }
++    CaptureDevice::DeviceType deviceType() const final { return CaptureDevice::DeviceType::Screen; }
++    void startProducingData() final;
++    void stopProducingData() final;
++    const RealtimeMediaSourceCapabilities& capabilities() final;
++    const RealtimeMediaSourceSettings& settings() final;
++    void settingsDidChange(OptionSet<RealtimeMediaSourceSettings::Flag>) final { m_settings = std::nullopt; }
++
++    void tick();
++    void grab(); // on m_queue
++
++    RunLoop::Timer m_timer;
++    Ref<WorkQueue> m_queue;
++    std::atomic<bool> m_busy { false };
++    SwsContext* m_scaler { nullptr };
++    IntSize m_screenSize;
++    MonotonicTime m_started;
++    std::optional<RealtimeMediaSourceSettings> m_settings;
++    std::optional<RealtimeMediaSourceCapabilities> m_capabilities;
++};
++
++} // namespace WebCore
++
++#endif // ENABLE(MEDIA_STREAM) && USE(REEL)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/TestPatternSourceRISCOS.cpp webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/TestPatternSourceRISCOS.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/TestPatternSourceRISCOS.cpp	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/TestPatternSourceRISCOS.cpp	2026-11-08 11:55:09.419987822 +0000
+@@ -0,0 +1,161 @@
++/*
++ * riscos: the test-pattern camera and the silent microphone
++ * (TestPatternSourceRISCOS.h).
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
++ */
++#include "config.h"
++#include "TestPatternSourceRISCOS.h"
++
++#if ENABLE(MEDIA_STREAM) && USE(REEL)
++
++#include "RealtimeMediaSourceCapabilities.h"
++#include "VideoFrameRISCOS.h"
++#include "VideoFrameTimeMetadata.h"
++#include <cairo.h>
++#include <wtf/WallTime.h>
++#include <wtf/text/StringConcatenateNumbers.h>
++
++namespace WebCore {
++
++static constexpr int patternWidth = 640;
++static constexpr int patternHeight = 480;
++static constexpr double patternRate = 15;
++
++Ref<TestPatternSourceRISCOS> TestPatternSourceRISCOS::create(const CaptureDevice& device, MediaDeviceHashSalts&& salts, PageIdentifier page)
++{
++    return adoptRef(*new TestPatternSourceRISCOS(device, WTFMove(salts), page));
++}
++
++TestPatternSourceRISCOS::TestPatternSourceRISCOS(const CaptureDevice& device, MediaDeviceHashSalts&& salts, PageIdentifier page)
++    : RealtimeMediaSource(device, WTFMove(salts), page)
++    , m_timer(RunLoop::main(), this, &TestPatternSourceRISCOS::drawFrame)
++{
++    setSize({ patternWidth, patternHeight });
++    setFrameRate(patternRate);
++}
++
++const RealtimeMediaSourceCapabilities& TestPatternSourceRISCOS::capabilities()
++{
++    if (!m_capabilities) {
++        RealtimeMediaSourceSupportedConstraints supported;
++        supported.setSupportsWidth(true);
++        supported.setSupportsHeight(true);
++        supported.setSupportsFrameRate(true);
++        supported.setSupportsDeviceId(true);
++        RealtimeMediaSourceCapabilities capabilities(supported);
++        capabilities.setWidth(CapabilityRange(patternWidth, patternWidth));
++        capabilities.setHeight(CapabilityRange(patternHeight, patternHeight));
++        capabilities.setFrameRate(CapabilityRange(patternRate, patternRate));
++        capabilities.setDeviceId(hashedId());
++        m_capabilities = WTFMove(capabilities);
++    }
++    return *m_capabilities;
++}
++
++const RealtimeMediaSourceSettings& TestPatternSourceRISCOS::settings()
++{
++    if (!m_settings) {
++        RealtimeMediaSourceSupportedConstraints supported;
++        supported.setSupportsWidth(true);
++        supported.setSupportsHeight(true);
++        supported.setSupportsFrameRate(true);
++        supported.setSupportsDeviceId(true);
++        RealtimeMediaSourceSettings settings;
++        settings.setWidth(patternWidth);
++        settings.setHeight(patternHeight);
++        settings.setFrameRate(patternRate);
++        settings.setDeviceId(hashedId());
++        settings.setLabel(name());
++        settings.setSupportedConstraints(supported);
++        m_settings = WTFMove(settings);
++    }
++    return *m_settings;
++}
++
++void TestPatternSourceRISCOS::startProducingData()
++{
++    m_started = MonotonicTime::now();
++    m_frames = 0;
++    m_timer.startRepeating(Seconds(1 / patternRate));
++}
++
++void TestPatternSourceRISCOS::stopProducingData()
++{
++    m_timer.stop();
++}
++
++// Colour bars, a bar sweeping across, the frame count and the time: enough
++// to see that pictures arrive, in order and on time
++void TestPatternSourceRISCOS::drawFrame()
++{
++    size_t stride = patternWidth * 4;
++    Vector<uint8_t> data(stride * patternHeight);
++    auto* surface = cairo_image_surface_create_for_data(data.data(), CAIRO_FORMAT_RGB24, patternWidth, patternHeight, stride);
++    auto* cr = cairo_create(surface);
++
++    static const double bars[7][3] = { { 0.75, 0.75, 0.75 }, { 0.75, 0.75, 0 }, { 0, 0.75, 0.75 }, { 0, 0.75, 0 }, { 0.75, 0, 0.75 }, { 0.75, 0, 0 }, { 0, 0, 0.75 } };
++    for (int i = 0; i < 7; i++) {
++        cairo_set_source_rgb(cr, bars[i][0], bars[i][1], bars[i][2]);
++        cairo_rectangle(cr, i * patternWidth / 7.0, 0, patternWidth / 7.0 + 1, patternHeight * 2 / 3);
++        cairo_fill(cr);
++    }
++    cairo_set_source_rgb(cr, 0.1, 0.1, 0.15);
++    cairo_rectangle(cr, 0, patternHeight * 2 / 3, patternWidth, patternHeight / 3);
++    cairo_fill(cr);
++
++    // A white bar sweeping across once every 2 seconds
++    double x = fmod(m_frames, patternRate * 2) / (patternRate * 2) * patternWidth;
++    cairo_set_source_rgb(cr, 1, 1, 1);
++    cairo_rectangle(cr, x, patternHeight * 2 / 3, 12, patternHeight / 3);
++    cairo_fill(cr);
++
++    cairo_select_font_face(cr, "sans-serif", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
++    cairo_set_font_size(cr, 36);
++    cairo_set_source_rgb(cr, 1, 1, 1);
++    cairo_move_to(cr, 24, patternHeight * 2 / 3 + 60);
++    cairo_show_text(cr, "Strada (RISC OS) test pattern");
++    auto seconds = (MonotonicTime::now() - m_started).seconds();
++    auto text = makeString("frame ", m_frames, "   ", static_cast<int>(seconds / 60), ':', static_cast<int>(fmod(seconds, 60)) < 10 ? "0" : "", static_cast<int>(fmod(seconds, 60)));
++    cairo_set_font_size(cr, 28);
++    cairo_move_to(cr, 24, patternHeight * 2 / 3 + 110);
++    cairo_show_text(cr, text.utf8().data());
++
++    cairo_destroy(cr);
++    cairo_surface_flush(surface);
++    cairo_surface_destroy(surface);
++
++    auto frame = VideoFrameRISCOS::create(MediaTime::createWithDouble(seconds), IntSize(patternWidth, patternHeight), WTFMove(data), stride);
++    VideoFrameTimeMetadata metadata;
++    metadata.captureTime = MonotonicTime::now().secondsSinceEpoch();
++    m_frames++;
++    videoFrameAvailable(frame.get(), metadata);
++}
++
++Ref<SilentMicrophoneRISCOS> SilentMicrophoneRISCOS::create(const CaptureDevice& device, MediaDeviceHashSalts&& salts, PageIdentifier page)
++{
++    return adoptRef(*new SilentMicrophoneRISCOS(device, WTFMove(salts), page));
++}
++
++SilentMicrophoneRISCOS::SilentMicrophoneRISCOS(const CaptureDevice& device, MediaDeviceHashSalts&& salts, PageIdentifier page)
++    : RealtimeMediaSource(device, WTFMove(salts), page)
++{
++}
++
++const RealtimeMediaSourceSettings& SilentMicrophoneRISCOS::settings()
++{
++    if (!m_settings) {
++        RealtimeMediaSourceSupportedConstraints supported;
++        supported.setSupportsDeviceId(true);
++        RealtimeMediaSourceSettings settings;
++        settings.setDeviceId(hashedId());
++        settings.setLabel(name());
++        settings.setSupportedConstraints(supported);
++        m_settings = WTFMove(settings);
++    }
++    return *m_settings;
++}
++
++} // namespace WebCore
++
++#endif // ENABLE(MEDIA_STREAM) && USE(REEL)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/TestPatternSourceRISCOS.h webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/TestPatternSourceRISCOS.h
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/TestPatternSourceRISCOS.h	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/TestPatternSourceRISCOS.h	2026-11-08 11:54:37.635986686 +0000
+@@ -0,0 +1,72 @@
++/*
++ * riscos: capture sources while RISC OS has no camera or microphone for
++ * the browser. getUserMedia() finds a camera, "RISC OS test pattern" (a
++ * moving picture with a clock, 640 x 480 at 15 frames a second) and a
++ * microphone, "Silence" (no sound): enough for a page to start a call and
++ * send video, and for the other side to see the call working.
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
++ */
++#pragma once
++
++#if ENABLE(MEDIA_STREAM) && USE(REEL)
++
++#include "RealtimeMediaSource.h"
++#include "RealtimeMediaSourceSettings.h"
++#include <wtf/RunLoop.h>
++#include <wtf/ThreadSafeWeakPtr.h>
++
++namespace WebCore {
++
++class TestPatternSourceRISCOS final : public RealtimeMediaSource, public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<TestPatternSourceRISCOS, WTF::DestructionThread::MainRunLoop> {
++public:
++    static constexpr ASCIILiteral deviceID = "riscos-test-pattern"_s;
++    static Ref<TestPatternSourceRISCOS> create(const CaptureDevice&, MediaDeviceHashSalts&&, PageIdentifier);
++
++    void ref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::ref(); }
++    void deref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::deref(); }
++    ThreadSafeWeakPtrControlBlock& controlBlock() const final { return ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::controlBlock(); }
++
++private:
++    TestPatternSourceRISCOS(const CaptureDevice&, MediaDeviceHashSalts&&, PageIdentifier);
++
++    bool isCaptureSource() const final { return true; }
++    CaptureDevice::DeviceType deviceType() const final { return CaptureDevice::DeviceType::Camera; }
++    void startProducingData() final;
++    void stopProducingData() final;
++    const RealtimeMediaSourceCapabilities& capabilities() final;
++    const RealtimeMediaSourceSettings& settings() final;
++    void settingsDidChange(OptionSet<RealtimeMediaSourceSettings::Flag>) final { m_settings = std::nullopt; }
++
++    void drawFrame();
++
++    RunLoop::Timer m_timer;
++    std::optional<RealtimeMediaSourceSettings> m_settings;
++    std::optional<RealtimeMediaSourceCapabilities> m_capabilities;
++    MonotonicTime m_started;
++    unsigned m_frames { 0 };
++};
++
++class SilentMicrophoneRISCOS final : public RealtimeMediaSource, public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<SilentMicrophoneRISCOS, WTF::DestructionThread::MainRunLoop> {
++public:
++    static constexpr ASCIILiteral deviceID = "riscos-silence"_s;
++    static Ref<SilentMicrophoneRISCOS> create(const CaptureDevice&, MediaDeviceHashSalts&&, PageIdentifier);
++
++    void ref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::ref(); }
++    void deref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::deref(); }
++    ThreadSafeWeakPtrControlBlock& controlBlock() const final { return ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::controlBlock(); }
++
++private:
++    SilentMicrophoneRISCOS(const CaptureDevice&, MediaDeviceHashSalts&&, PageIdentifier);
++
++    bool isCaptureSource() const final { return true; }
++    CaptureDevice::DeviceType deviceType() const final { return CaptureDevice::DeviceType::Microphone; }
++    const RealtimeMediaSourceCapabilities& capabilities() final { return RealtimeMediaSourceCapabilities::emptyCapabilities(); }
++    const RealtimeMediaSourceSettings& settings() final;
++
++    std::optional<RealtimeMediaSourceSettings> m_settings;
++};
++
++} // namespace WebCore
++
++#endif // ENABLE(MEDIA_STREAM) && USE(REEL)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/VideoFrameRISCOS.cpp webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/VideoFrameRISCOS.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/VideoFrameRISCOS.cpp	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/VideoFrameRISCOS.cpp	2026-11-08 11:54:00.248254641 +0000
+@@ -0,0 +1,198 @@
++/*
++ * riscos: BGRA video frames (VideoFrameRISCOS.h). Conversions to and from
++ * I420 by riscos-ffmpeg's libswscale.
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
++ */
++#include "config.h"
++#include "VideoFrameRISCOS.h"
++
++#if ENABLE(VIDEO) && USE(REEL)
++
++#include "GraphicsContext.h"
++#include "ImageOrientation.h"
++#include "NativeImage.h"
++#include "PixelBuffer.h"
++#include <cairo.h>
++
++extern "C" {
++#include <libswscale/swscale.h>
++}
++
++namespace WebCore {
++
++Ref<VideoFrameRISCOS> VideoFrameRISCOS::create(MediaTime time, IntSize size, Vector<uint8_t>&& data, size_t stride, Rotation rotation, bool isMirrored)
++{
++    return adoptRef(*new VideoFrameRISCOS(time, size, WTFMove(data), stride, rotation, isMirrored));
++}
++
++VideoFrameRISCOS::VideoFrameRISCOS(MediaTime time, IntSize size, Vector<uint8_t>&& data, size_t stride, Rotation rotation, bool isMirrored)
++    : VideoFrame(time, isMirrored, rotation)
++    , m_size(size)
++    , m_stride(stride)
++    , m_data(WTFMove(data))
++{
++}
++
++Ref<VideoFrame> VideoFrameRISCOS::clone()
++{
++    return create(presentationTime(), m_size, Vector<uint8_t>(m_data), m_stride, rotation(), isMirrored());
++}
++
++// One swscale context a thread, kept for the next frame of the same size
++static SwsContext* scaler(IntSize size, AVPixelFormat from, AVPixelFormat to)
++{
++    static thread_local SwsContext* context;
++    context = sws_getCachedContext(context, size.width(), size.height(), from, size.width(), size.height(), to, SWS_BILINEAR, nullptr, nullptr, nullptr);
++    return context;
++}
++
++RefPtr<VideoFrameRISCOS> VideoFrameRISCOS::createFromI420(MediaTime time, IntSize size, const uint8_t* const planes[3], const int strides[3])
++{
++    if (size.isEmpty())
++        return nullptr;
++    auto* context = scaler(size, AV_PIX_FMT_YUV420P, AV_PIX_FMT_BGRA);
++    if (!context)
++        return nullptr;
++    size_t stride = size.width() * 4;
++    Vector<uint8_t> data(stride * size.height());
++    uint8_t* out[1] = { data.data() };
++    int outStride[1] = { static_cast<int>(stride) };
++    sws_scale(context, planes, strides, 0, size.height(), out, outStride);
++    return create(time, size, WTFMove(data), stride);
++}
++
++void VideoFrameRISCOS::toI420(Vector<uint8_t>& y, Vector<uint8_t>& u, Vector<uint8_t>& v) const
++{
++    int w = m_size.width(), h = m_size.height();
++    int cw = (w + 1) / 2, ch = (h + 1) / 2;
++    y.resize(w * h);
++    u.resize(cw * ch);
++    v.resize(cw * ch);
++    auto* context = scaler(m_size, AV_PIX_FMT_BGRA, AV_PIX_FMT_YUV420P);
++    if (!context)
++        return;
++    const uint8_t* in[1] = { m_data.data() };
++    int inStride[1] = { static_cast<int>(m_stride) };
++    uint8_t* out[3] = { y.data(), u.data(), v.data() };
++    int outStride[3] = { w, cw, cw };
++    sws_scale(context, in, inStride, 0, h, out, outStride);
++}
++
++// A Cairo surface on the frame's own memory (RGB24: B,G,R,x bytes), which
++// keeps the frame alive while Cairo has it
++static RefPtr<NativeImage> nativeImageFor(const VideoFrameRISCOS& frame)
++{
++    auto* surface = cairo_image_surface_create_for_data(const_cast<uint8_t*>(frame.data()), CAIRO_FORMAT_RGB24,
++        frame.size().width(), frame.size().height(), frame.stride());
++    if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
++        cairo_surface_destroy(surface);
++        return nullptr;
++    }
++    static cairo_user_data_key_t key;
++    const_cast<VideoFrameRISCOS&>(frame).ref();
++    cairo_surface_set_user_data(surface, &key, const_cast<VideoFrameRISCOS*>(&frame), [](void* data) {
++        static_cast<VideoFrameRISCOS*>(data)->deref();
++    });
++    return NativeImage::create(adoptRef(surface));
++}
++
++void VideoFrameRISCOS::paint(GraphicsContext& context, const FloatRect& destination) const
++{
++    if (context.paintingDisabled() || m_size.isEmpty())
++        return;
++    if (auto image = nativeImageFor(*this))
++        context.drawNativeImage(*image, destination, FloatRect(FloatPoint(), FloatSize(m_size)));
++}
++
++// VideoFrame's functions that each platform supplies (VideoFrame.cpp has
++// them for Cocoa and GStreamer)
++
++RefPtr<VideoFrame> VideoFrame::fromNativeImage(NativeImage& image)
++{
++    auto* surface = image.platformImage().get();
++    if (!surface || cairo_surface_get_type(surface) != CAIRO_SURFACE_TYPE_IMAGE)
++        return nullptr;
++    cairo_surface_flush(surface);
++    IntSize size(cairo_image_surface_get_width(surface), cairo_image_surface_get_height(surface));
++    size_t stride = cairo_image_surface_get_stride(surface);
++    auto* data = cairo_image_surface_get_data(surface);
++    if (!data || size.isEmpty())
++        return nullptr;
++    return VideoFrameRISCOS::create(MediaTime::invalidTime(), size, Vector<uint8_t>(std::span<const uint8_t>(data, stride * size.height())), stride);
++}
++
++static RefPtr<VideoFrame> fromRGB(std::span<const uint8_t> source, size_t width, size_t height, size_t stride, bool swap)
++{
++    if (!width || !height || source.size() < stride * (height - 1) + width * 4)
++        return nullptr;
++    Vector<uint8_t> data(width * 4 * height);
++    for (size_t y = 0; y < height; y++) {
++        const uint8_t* in = source.data() + y * stride;
++        uint8_t* out = data.data() + y * width * 4;
++        for (size_t x = 0; x < width; x++, in += 4, out += 4) {
++            out[0] = swap ? in[2] : in[0];
++            out[1] = in[1];
++            out[2] = swap ? in[0] : in[2];
++            out[3] = 255;
++        }
++    }
++    return VideoFrameRISCOS::create(MediaTime::invalidTime(), IntSize(width, height), WTFMove(data), width * 4);
++}
++
++RefPtr<VideoFrame> VideoFrame::createFromPixelBuffer(Ref<PixelBuffer>&& pixelBuffer, PlatformVideoColorSpace&&)
++{
++    auto& format = pixelBuffer->format();
++    auto size = pixelBuffer->size();
++    size_t stride = size.width() * 4;
++    std::span<const uint8_t> bytes(pixelBuffer->bytes(), stride * size.height());
++    if (format.pixelFormat == PixelFormat::BGRA8 || format.pixelFormat == PixelFormat::BGRX8)
++        return fromRGB(bytes, size.width(), size.height(), stride, false);
++    if (format.pixelFormat == PixelFormat::RGBA8)
++        return fromRGB(bytes, size.width(), size.height(), stride, true);
++    return nullptr;
++}
++
++RefPtr<VideoFrame> VideoFrame::createNV12(std::span<const uint8_t>, size_t, size_t, const ComputedPlaneLayout&, const ComputedPlaneLayout&, PlatformVideoColorSpace&&)
++{
++    return nullptr;
++}
++
++RefPtr<VideoFrame> VideoFrame::createRGBA(std::span<const uint8_t> data, size_t width, size_t height, const ComputedPlaneLayout& layout, PlatformVideoColorSpace&&)
++{
++    return fromRGB(data.subspan(layout.destinationOffset), width, height, layout.destinationStride ? layout.destinationStride : width * 4, true);
++}
++
++RefPtr<VideoFrame> VideoFrame::createBGRA(std::span<const uint8_t> data, size_t width, size_t height, const ComputedPlaneLayout& layout, PlatformVideoColorSpace&&)
++{
++    return fromRGB(data.subspan(layout.destinationOffset), width, height, layout.destinationStride ? layout.destinationStride : width * 4, false);
++}
++
++RefPtr<VideoFrame> VideoFrame::createI420(std::span<const uint8_t> data, size_t width, size_t height, const ComputedPlaneLayout& y, const ComputedPlaneLayout& u, const ComputedPlaneLayout& v, PlatformVideoColorSpace&&)
++{
++    const uint8_t* planes[3] = { data.data() + y.destinationOffset, data.data() + u.destinationOffset, data.data() + v.destinationOffset };
++    int strides[3] = { static_cast<int>(y.destinationStride ? y.destinationStride : width),
++        static_cast<int>(u.destinationStride ? u.destinationStride : (width + 1) / 2),
++        static_cast<int>(v.destinationStride ? v.destinationStride : (width + 1) / 2) };
++    return VideoFrameRISCOS::createFromI420(MediaTime::invalidTime(), IntSize(width, height), planes, strides);
++}
++
++RefPtr<VideoFrame> VideoFrame::createI420A(std::span<const uint8_t>, size_t, size_t, const ComputedPlaneLayout&, const ComputedPlaneLayout&, const ComputedPlaneLayout&, const ComputedPlaneLayout&, PlatformVideoColorSpace&&)
++{
++    return nullptr;
++}
++
++void VideoFrame::copyTo(std::span<uint8_t>, VideoPixelFormat, Vector<ComputedPlaneLayout>&&, CopyCallback&& callback)
++{
++    // WebCodecs' copyTo isn't in this build (no WebCodecs)
++    callback({ });
++}
++
++void VideoFrame::paintInContext(GraphicsContext& context, const FloatRect& destination, const ImageOrientation&, bool)
++{
++    VideoFrameRISCOS::from(*this).paint(context, destination);
++}
++
++} // namespace WebCore
++
++#endif // ENABLE(VIDEO) && USE(REEL)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/VideoFrameRISCOS.h webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/VideoFrameRISCOS.h
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/VideoFrameRISCOS.h	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/platform/mediastream/riscos/VideoFrameRISCOS.h	2026-11-08 11:54:00.248611633 +0000
+@@ -0,0 +1,60 @@
++/*
++ * riscos: a video frame as 32-bit BGRA in memory (Cairo's ARGB32 on a
++ * little-endian machine, alpha 255), for the RISC OS build's WebRTC and
++ * MediaStream code (no GStreamer, no CoreVideo). Test-pattern and screen
++ * sources make them, decoders convert to them, the MediaStream player and
++ * VideoFrame::paintInContext draw them, encoders read them.
++ *
++ * pixelFormat() is 'BGRA': every VideoFrame in this build is one of these.
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
++ */
++#pragma once
++
++#if ENABLE(VIDEO) && USE(REEL)
++
++#include "IntSize.h"
++#include "VideoFrame.h"
++#include <wtf/Vector.h>
++
++namespace WebCore {
++
++class GraphicsContext;
++
++class VideoFrameRISCOS final : public VideoFrame {
++public:
++    static constexpr uint32_t formatBGRA = ('B' << 24) | ('G' << 16) | ('R' << 8) | 'A';
++
++    // stride: bytes a row in data (at least width * 4)
++    static Ref<VideoFrameRISCOS> create(MediaTime, IntSize, Vector<uint8_t>&& bgra, size_t stride, Rotation = Rotation::None, bool isMirrored = false);
++    // From the three planes of an I420 (YUV 4:2:0) picture, converted
++    static RefPtr<VideoFrameRISCOS> createFromI420(MediaTime, IntSize, const uint8_t* const planes[3], const int strides[3]);
++
++    // Every frame in this build is a VideoFrameRISCOS
++    static VideoFrameRISCOS& from(VideoFrame& frame) { return static_cast<VideoFrameRISCOS&>(frame); }
++
++    IntSize size() const { return m_size; }
++    size_t stride() const { return m_stride; }
++    const uint8_t* data() const { return m_data.data(); }
++
++    // Drawn into a rectangle of a page or canvas
++    void paint(GraphicsContext&, const FloatRect&) const;
++
++    // The picture as I420 (for encoders), into buffers it sizes
++    void toI420(Vector<uint8_t>& y, Vector<uint8_t>& u, Vector<uint8_t>& v) const;
++
++    FloatSize presentationSize() const final { return m_size; }
++    uint32_t pixelFormat() const final { return formatBGRA; }
++
++private:
++    VideoFrameRISCOS(MediaTime, IntSize, Vector<uint8_t>&&, size_t stride, Rotation, bool isMirrored);
++    Ref<VideoFrame> clone() final;
++
++    IntSize m_size;
++    size_t m_stride;
++    Vector<uint8_t> m_data;
++};
++
++} // namespace WebCore
++
++#endif // ENABLE(VIDEO) && USE(REEL)
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mock/MockRealtimeAudioSource.cpp webkitgtk-2.44.0/Source/WebCore/platform/mock/MockRealtimeAudioSource.cpp
 --- orig/webkitgtk-2.44.0/Source/WebCore/platform/mock/MockRealtimeAudioSource.cpp	2024-03-16 06:45:50.552671200 +0000
 +++ webkitgtk-2.44.0/Source/WebCore/platform/mock/MockRealtimeAudioSource.cpp	2026-11-08 09:54:40.900719907 +0000
@@ -6325,7 +10241,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/CMakeLists.txt webkitgtk-2
      BrowserSettingsDialog.c
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2024-03-16 06:45:51.328670000 +0000
-+++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2026-11-08 08:33:54.678783090 +0000
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2026-11-08 14:40:39.356143236 +0000
 @@ -39,7 +39,7 @@
  #include <webkit2/webkit2.h>
  #endif
@@ -6647,7 +10563,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
      g_option_context_add_group(context, gst_init_get_option_group());
  #endif
  
-@@ -997,6 +1259,14 @@
+@@ -997,6 +1259,26 @@
      webkit_settings_set_enable_developer_extras(webkitSettings, TRUE);
      webkit_settings_set_enable_webgl(webkitSettings, TRUE);
      webkit_settings_set_enable_media_stream(webkitSettings, TRUE);
@@ -6658,6 +10574,18 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
 +    /* riscos: RTCPeerConnection and data channels (libdatachannel), in the
 +       WEBRTC=1 build; off in WebKitGTK unless asked for */
 +    webkit_settings_set_enable_webrtc(webkitSettings, TRUE);
++    /* riscos: getDisplayMedia() (screen sharing, "RISC OS screen"): WebKit
++       turns it on by default only for Macs and GStreamer builds */
++    {
++        WebKitFeatureList *features = webkit_settings_get_all_features();
++        for (gsize i = 0; i < webkit_feature_list_get_length(features); i++) {
++            WebKitFeature *feature = webkit_feature_list_get(features, i);
++            const char *identifier = webkit_feature_get_identifier(feature);
++            if (!g_strcmp0(identifier, "ScreenCaptureEnabled") || !g_strcmp0(identifier, "ScreenCapture"))
++                webkit_settings_set_feature_enabled(webkitSettings, feature, TRUE);
++        }
++        webkit_feature_list_unref(features);
++    }
 +#endif
      if (!addSettingsGroupToContext(context, webkitSettings))
          g_clear_object(&webkitSettings);

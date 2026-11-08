@@ -28,11 +28,14 @@ coding assistant on this port.
 - Tabs, bookmarks, history, address-bar suggestions, and a page menu with
   Open Link in New Tab and Bookmark Link (below).
 - Web Audio (the `MEDIA=1` build), out through SharedSoundBuffer (below).
-- WebRTC data channels (`MEDIA=1 WEBRTC=1`), by libdatachannel on Mbed
-  TLS: a data channel to Chromium works (below).
+- WebRTC (`MEDIA=1 WEBRTC=1`), by libdatachannel on Mbed TLS: data
+  channels, and video calls with Google Chrome both ways (H.264 sent and
+  received, VP8 received, the other side's Opus sound played), screen
+  sharing, and cameras (a test pattern; Linux's webcams under RISC OS for
+  Linux running natively) (below).
 
-Not yet: audio and video WebRTC calls (data channels only so far), the
-camera and microphone, YouTube and other Media Source Extensions sites (they need a
+Not yet: a microphone (calls send no sound), a camera on RISC OS itself,
+YouTube and other Media Source Extensions sites (they need a
 reelcore that reads from the browser: asked of riscos-ffmpeg), a native
 RISC OS front end, the Web Inspector, shared libraries (each task loads
 its own copy of the program).
@@ -202,14 +205,46 @@ in WebKitGTK's source), so there's a third,
   `connectionState` and `pc.sctp` work);
 - host candidates are given as they are, not as mDNS names (as WebKit's
   GStreamer backend does);
-- no capture devices (`platform/mediastream/riscos/`): `getUserMedia()`
-  finds none. Audio and video tracks aren't done yet.
+- audio and video (`LDCRtpBackends.cpp`): each transceiver is a
+  libdatachannel track (an SDP section). Sent: H.264 from x264 (baseline,
+  zero latency, 600 kbit/s, through FFmpeg), packetised by libdatachannel,
+  with RTCP sender reports, NACK resends and a keyframe whenever the other
+  side asks (PLI, FIR). Received: H.264 (libdatachannel's depacketiser) and
+  VP8 (one of our own, RFC 7741), decoded by FFmpeg on a thread of their
+  own; Opus decoded and played through SharedSoundBuffer while a `<video>`
+  or `<audio>` shows the call. In an answer, each section is cut down to
+  one codec (H.264 constrained baseline first, then VP8; Opus) with no
+  RTX, FEC or transport-cc. `addTrack()` reuses the other side's
+  transceivers (JSEP's rule), and `track` events carry the other side's
+  streams;
+- Strada is always the DTLS client (`setup:active`, also in its offers):
+  Mbed TLS as a DTLS server can't take a ClientHello in fragments, and
+  Chrome 157's comes in fragments (`patches/libdatachannel-riscos.diff`);
+- capture (`platform/mediastream/riscos/`): cameras are Linux's V4L2
+  webcams when RISC OS runs natively on Linux (`LinuxCameraSourceRISCOS`:
+  YUYV or MJPEG through `IXSupport_LinuxSyscall`, as LinuxCodec does; QEMU
+  doesn't pass the ioctls on, so it's untested here) and "RISC OS test
+  pattern" (colour bars and a clock, 640 x 480 at 15 fps); the microphone
+  is "Silence"; `getDisplayMedia()` gives "RISC OS screen", read from screen
+  memory (OS_ReadVduVariables, 32 and 16 bits a pixel) 5 times a second at
+  up to 1280 x 720. `<video>` shows a MediaStream with
+  `MediaPlayerPrivateMediaStreamRISCOS`; pictures are BGRA
+  (`VideoFrameRISCOS`, swscale for I420). Strada turns screen capture on
+  (WebKit does only for Macs and GStreamer builds).
 
 Tested (8 November 2026, the QEMU kit, ROM 5.31-18, NativeSupport 0.31):
 `tests/rtc/loopback.html` passes (messages both ways in about 10 s under
 QEMU), and so does `tests/rtc/peer.html` against Chromium 141 on the build
 machine (Mbed TLS's DTLS with Chrome's BoringSSL; 3 pings and replies in
-13 s). WebKit's GTK service-worker provider and `parseIceCandidateSDP`
+13 s). Video calls (`tests/rtc/call.html`, against Google Chrome 157 on
+the build machine, whose fake camera is the other side): Strada calling
+and Strada answering both pass (each side shows the other's 640 x 480
+H.264; Strada's x264 manages about 1.5 pictures a second under QEMU's
+emulation), VP8 from Chrome is shown, and sharing the RISC OS screen
+(1152 x 720) passes. `tests/rtc/camera.html` shows the test pattern in a
+`<video>` and a canvas. `getUserMedia()` needs a secure page: http:// is
+one only for localhost, so the kit opens the pages as files with
+`&server=http://10.0.2.2:8000` (`signal-server.py` allows that). WebKit's GTK service-worker provider and `parseIceCandidateSDP`
 assumed GStreamer: the first falls back to the plain `WebRTCProvider`, the
 second is in `LDCPeerConnectionBackend.cpp`.
 
@@ -315,6 +350,9 @@ Each task's output goes to `<Wimp$ScrapDir>.MiniBrowser.Log`,
   one RISC OS program); `loopback.html`, two peers on one page;
   `peer.html`, a data channel to another browser through
   `signal-server.py` (`peer.html?role=offer` on RISC OS,
-  `?role=answer` in, say, Chromium on the build machine).
+  `?role=answer` in, say, Chromium on the build machine); `call.html`, a
+  video call (`?role=offer|answer`, `&screen=1` to share the screen,
+  `&codec=vp8`); `camera.html`, `getUserMedia()` into a `<video>` and a
+  canvas.
 - `package/minibrowser/Test/index.html`: the browser's own start page
   (layout, text, JavaScript checks, canvas, a form).

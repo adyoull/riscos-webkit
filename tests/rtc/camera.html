@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Strada camera check</title>
+<style>
+body { font-family: sans-serif; margin: 12px; background: #eee; }
+video, canvas { width: 320px; height: 240px; background: #000; border: 1px solid #888; }
+#log { font-family: monospace; white-space: pre-wrap; font-size: 13px; }
+.pass { color: #070; font-weight: bold; } .fail { color: #a00; font-weight: bold; }
+</style>
+</head>
+<body>
+<h2>Camera check (getUserMedia)</h2>
+<p><button id="start">Start camera</button></p>
+<video id="v" autoplay playsinline muted></video>
+<canvas id="c" width="320" height="240"></canvas>
+<div id="result">Not run</div>
+<div id="log"></div>
+<script>
+const log = (s) => { document.getElementById('log').textContent += s + '\n'; };
+const result = (ok, s) => { const r = document.getElementById('result'); r.className = ok ? 'pass' : 'fail'; r.textContent = (ok ? 'PASS: ' : 'FAIL: ') + s; };
+
+async function run() {
+  try {
+    const before = await navigator.mediaDevices.enumerateDevices();
+    log('devices before permission: ' + before.map(d => d.kind).join(', '));
+    const t0 = performance.now();
+    const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+    log('getUserMedia ' + Math.round(performance.now() - t0) + ' ms');
+    for (const t of stream.getTracks())
+      log(t.kind + ': "' + t.label + '" ' + JSON.stringify(t.getSettings()));
+    const v = document.getElementById('v');
+    v.srcObject = stream;
+    await new Promise((ok, bad) => { v.onloadeddata = ok; setTimeout(() => bad(new Error('no picture in 10 s')), 10000); });
+    log('video ' + v.videoWidth + ' x ' + v.videoHeight);
+    // A picture painted into a canvas: the bars' first colour (light grey)
+    await new Promise(r => setTimeout(r, 1500));
+    const c = document.getElementById('c'), g = c.getContext('2d');
+    g.drawImage(v, 0, 0, c.width, c.height);
+    const p = g.getImageData(10, 10, 1, 1).data;
+    log('canvas pixel at 10,10: ' + Array.from(p).join(','));
+    const grey = Math.abs(p[0] - 191) < 20 && Math.abs(p[1] - 191) < 20 && Math.abs(p[2] - 191) < 20;
+    const q = g.getImageData(c.width - 10, 10, 1, 1).data;
+    log('canvas pixel at right: ' + Array.from(q).join(','));
+    const blue = q[2] > 150 && q[0] < 40 && q[1] < 40;
+    if (v.videoWidth === 640 && grey && blue)
+      result(true, 'test pattern shown, 640 x 480, colours right');
+    else
+      result(false, 'size ' + v.videoWidth + ', grey ' + grey + ', blue ' + blue);
+  } catch (e) {
+    result(false, e.name + ': ' + e.message);
+  }
+}
+document.getElementById('start').onclick = run;
+if (location.hash === '#auto') run();
+</script>
+</body>
+</html>

@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<!-- riscos-webkit: a video call between two browsers, through
+     signal-server.py. call.html?role=offer calls, call.html?role=answer
+     answers; either side can be Strada. Each side sends its camera (Strada:
+     the RISC OS test pattern) and shows the other's. &codec=vp8 on the
+     offering side asks for VP8 only (then Strada receives VP8 and can't
+     send); &screen=1 shares the screen (getDisplayMedia) instead of the
+     camera; &server=http://host:port when the page is opened from a file
+     (a file: page is secure, as getUserMedia() needs; http: is only on
+     localhost). Copyright (c) 2026 Andrew Youll. BSD-2-Clause. -->
+<html><head><meta charset="utf-8"><title>WebRTC video call (two browsers)</title>
+<style>
+body { font: 15px sans-serif; margin: 12px; background: #eee; }
+h1 { font-size: 20px; margin: 4px 0; }
+.videos { display: flex; gap: 10px; flex-wrap: wrap; }
+.videos div { text-align: center; }
+video { width: 320px; height: 240px; background: #000; border: 1px solid #888; display: block; }
+#result { font-size: 22px; font-weight: bold; margin: 8px 0; }
+.pass { color: #080; } .fail { color: #c00; }
+#log { font: 12px monospace; white-space: pre-wrap; }
+</style></head>
+<body>
+<h1>WebRTC video call</h1>
+<div id="who"></div>
+<div class="videos">
+  <div><video id="local" autoplay playsinline muted></video>This side</div>
+  <div><video id="remote" autoplay playsinline></video>The other side</div>
+</div>
+<div id="result">Running…</div>
+<div id="log"></div>
+<script>
+const params = new URLSearchParams(location.search);
+const role = params.get('role') || 'offer';
+const other = role == 'offer' ? 'answer' : 'offer';
+const codec = params.get('codec');
+// From a file (file: pages are secure, as getUserMedia needs), the server's address
+const server = params.get('server') || '';
+document.getElementById('who').textContent = 'This page: ' + role + '. ' + navigator.userAgent;
+const log = (s) => { document.getElementById('log').textContent += s + '\n'; };
+const result = (ok, s) => { const r = document.getElementById('result'); r.textContent = s; r.className = ok ? 'pass' : 'fail'; document.title = (ok ? 'PASS' : 'FAIL') + ': call'; };
+const send = (m) => fetch(server + '/signal/' + other, { method: 'POST', body: JSON.stringify(m) });
+const t0 = performance.now();
+const ms = () => Math.round(performance.now() - t0) + ' ms';
+
+const pc = new RTCPeerConnection({ iceServers: [] });
+pc.onconnectionstatechange = () => log(ms() + ' connectionState ' + pc.connectionState);
+pc.oniceconnectionstatechange = () => log(ms() + ' iceConnectionState ' + pc.iceConnectionState);
+pc.onicecandidate = (e) => { if (e.candidate) send({ candidate: e.candidate }); };
+
+const remote = document.getElementById('remote');
+pc.ontrack = (e) => {
+  log(ms() + ' track: ' + e.track.kind + ' (streams ' + e.streams.length + ')');
+  if (!remote.srcObject) remote.srcObject = e.streams[0] || new MediaStream();
+  if (!e.streams.length) remote.srcObject.addTrack(e.track);
+};
+
+// Pictures arriving: the remote <video> has a size, and its frames change
+async function watch() {
+  let lastSize = '';
+  for (let i = 0; i < 900; i++) {
+    await new Promise(r => setTimeout(r, 1000));
+    const size = remote.videoWidth + ' x ' + remote.videoHeight;
+    if (remote.videoWidth && size != lastSize) { log(ms() + ' remote video ' + size); lastSize = size; }
+    let frames = remote.getVideoPlaybackQuality ? remote.getVideoPlaybackQuality().totalVideoFrames : 0;
+    if (remote.webkitDecodedFrameCount !== undefined) frames = remote.webkitDecodedFrameCount;
+    const stats = await pc.getStats();
+    let inbound = '';
+    stats.forEach(s => { if (s.type == 'inbound-rtp' && s.kind == 'video') inbound = ' (in ' + s.framesDecoded + ' decoded, ' + (s.codecId || '') + ')'; });
+    if (i % 5 == 4) log(ms() + ' remote frames ' + frames + inbound);
+    if (remote.videoWidth > 0 && frames > 30) {
+      result(true, 'PASS: the other side\'s video, ' + size + ', ' + frames + ' frames, in ' + ms());
+      return;
+    }
+  }
+  result(false, 'FAIL: no video from the other side');
+}
+
+const early = [];
+async function poll() {
+  for (;;) {
+    const r = await fetch(server + '/signal/' + role);
+    if (r.status != 200) continue;
+    const m = await r.json();
+    if (m.sdp) {
+      log(ms() + ' remote ' + m.sdp.type + ': ' + (m.sdp.sdp.match(/a=rtpmap:\d+ (H264|VP8|opus)/gi) || []).join(', '));
+      await pc.setRemoteDescription(m.sdp);
+      for (const c of early.splice(0)) await pc.addIceCandidate(c);
+      if (m.sdp.type == 'offer') {
+        await addMedia();
+        await pc.setLocalDescription(await pc.createAnswer());
+        log(ms() + ' answer: ' + (pc.localDescription.sdp.match(/a=rtpmap:\d+ (H264|VP8|opus)[^\r\n]*/gi) || []).join(', '));
+        send({ sdp: pc.localDescription });
+      }
+    } else if (m.candidate) {
+      if (pc.remoteDescription) await pc.addIceCandidate(m.candidate); else early.push(m.candidate);
+    }
+  }
+}
+
+let stream;
+async function addMedia() {
+  for (const t of stream.getTracks()) pc.addTrack(t, stream);
+  if (codec) {
+    for (const tr of pc.getTransceivers()) {
+      if (tr.receiver.track.kind != 'video' || !tr.setCodecPreferences || !RTCRtpReceiver.getCapabilities) continue;
+      const want = RTCRtpReceiver.getCapabilities('video').codecs.filter(c => c.mimeType.toLowerCase() == 'video/' + codec);
+      if (want.length) tr.setCodecPreferences(want);
+    }
+  }
+}
+
+// getDisplayMedia() needs a click: with &screen=1 a button starts the call
+async function start() {
+  try {
+    stream = params.get('screen') ? await navigator.mediaDevices.getDisplayMedia({ video: true })
+                                  : await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+    document.getElementById('local').srcObject = stream;
+    log(ms() + (params.get('screen') ? ' screen: ' : ' camera: ') + stream.getVideoTracks()[0].label + ' ' + JSON.stringify(stream.getVideoTracks()[0].getSettings()));
+    poll().catch((e) => { log(String(e)); result(false, 'FAIL: ' + e); });
+    if (role == 'offer') {
+      await addMedia();
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      log(ms() + ' offer: ' + (pc.localDescription.sdp.match(/a=rtpmap:\d+ (H264|VP8|opus)/gi) || []).join(', '));
+      send({ sdp: pc.localDescription });
+    }
+    watch();
+  } catch (e) {
+    log(String(e)); result(false, 'FAIL: ' + e);
+  }
+}
+if (params.get('screen')) {
+  const b = document.createElement('button');
+  b.textContent = 'Share the screen';
+  b.style.cssText = 'font-size: 20px; padding: 8px 16px; margin: 8px 0';
+  b.onclick = () => { b.remove(); start(); };
+  document.getElementById('result').before(b);
+} else
+  start();
+</script>
+</body></html>
