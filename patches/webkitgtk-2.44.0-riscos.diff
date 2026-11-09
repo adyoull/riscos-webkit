@@ -8891,8 +8891,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp webkit
              return makeUnexpected(Error::Timeout);
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp	2024-03-16 06:45:50.872670700 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp	2026-11-01 08:46:47.445585331 +0000
-@@ -46,6 +46,26 @@
++++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp	2026-11-09 14:39:45.878508737 +0000
+@@ -46,6 +46,27 @@
  #include <gio/gio.h>
  #endif
  
@@ -8912,6 +8912,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +#include <netinet/tcp.h>
 +#include <stdio.h>
 +#include <sys/mman.h>
++#include <sys/stat.h>
 +#include <unixlib/local.h>
 +#include <wtf/RunLoop.h>
 +#endif
@@ -8919,7 +8920,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  #if OS(DARWIN)
  #define MSG_NOSIGNAL 0
  #endif
-@@ -89,11 +109,170 @@
+@@ -89,11 +110,243 @@
      void setNull() { m_isNull = true; }
      bool isNull() const { return m_isNull; }
  
@@ -8967,6 +8968,76 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +    return fd != -1 && __unixlib_is_shm(fd);
 +}
 +
++// Shared memory travels by name, and goes when no task has it open (as a
++// descriptor would in SCM_RIGHTS's hands), so the sender holds each object
++// until the receiver has opened it for itself. The receiver says so in a
++// table all of WebKit's tasks share: it writes the object's number in the
++// object's slot. (A fixed time wasn't enough: RISC OS's desktop is
++// co-operative, and a busy task can keep the receiver from reading for
++// longer than any time chosen; then the object had gone and the browser
++// lost the message: "IPC: shared memory ... No such file".)
++static constexpr unsigned riscosAckSlots = 8192;
++
++static volatile uint32_t* riscosAckTable()
++{
++    static volatile uint32_t* table = [] () -> volatile uint32_t* {
++        size_t size = riscosAckSlots * sizeof(uint32_t);
++        // RISC OS's shm_open() fails with EEXIST for O_CREAT when the object
++        // is there already (POSIX would open it), so: open it, and make it
++        // only when it isn't there; two tasks making it at once: open again
++        int fd = shm_open("/WK2SharedMemoryAcks", O_RDWR, 0600);
++        if (fd == -1 && errno == ENOENT)
++            fd = shm_open("/WK2SharedMemoryAcks", O_RDWR | O_CREAT | O_EXCL, 0600);
++        if (fd == -1 && errno == EEXIST)
++            fd = shm_open("/WK2SharedMemoryAcks", O_RDWR, 0600);
++        if (fd == -1) {
++            WTFLogAlways("IPC: no table for shared memory acknowledgements: %s", safeStrerror(errno).data());
++            return nullptr;
++        }
++        struct stat info;
++        if (fstat(fd, &info) || static_cast<size_t>(info.st_size) < size) {
++            // The first task to get here makes it (zeros); the others find it
++            ftruncate(fd, size);
++        }
++        void* data = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++        // The descriptor stays open for the program's life: the table lasts
++        // while any of WebKit's tasks runs
++        if (data == MAP_FAILED) {
++            WTFLogAlways("IPC: can't map the shared memory acknowledgements: %s", safeStrerror(errno).data());
++            return nullptr;
++        }
++        return static_cast<volatile uint32_t*>(data);
++    }();
++    return table;
++}
++
++static void riscosAcknowledge(unsigned number)
++{
++    if (auto* table = riscosAckTable())
++        table[number % riscosAckSlots] = number;
++}
++
++static bool riscosAcknowledged(unsigned number)
++{
++    auto* table = riscosAckTable();
++    return table && table[number % riscosAckSlots] == number;
++}
++
++// The sender's hold: let go once the receiver has opened the object, or
++// after 5 minutes (a receiver that never reads: gone, or hung)
++static void riscosReleaseWhenOpened(int inFlight, unsigned number, MonotonicTime since)
++{
++    if (riscosAcknowledged(number) || MonotonicTime::now() - since > 300_s) {
++        if (!riscosAcknowledged(number))
++            WTFLogAlways("IPC: shared memory /WK2SharedMemory.%u not opened by the receiver in 5 minutes", number);
++        close(inFlight);
++        return;
++    }
++    RunLoop::main().dispatchAfter(250_ms, [inFlight, number, since] {
++        riscosReleaseWhenOpened(inFlight, number, since);
++    });
++}
++
 +// Once per message, before it is first sent: what each attachment travels
 +// as. As SCM_RIGHTS does, the receiver gets references of its own.
 +static void riscosExportAttachments(UnixMessage& message)
@@ -8989,15 +9060,16 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +            }
 +            // A reference while the message is on its way, as SCM_RIGHTS
 +            // gives: the sender may close its own at once. Let go of it
-+            // once the receiver has surely opened the object itself.
++            // once the receiver has opened the object itself.
 +            int inFlight = shm_open(name, O_RDWR, 0600);
 +            if (inFlight == -1)
 +                WTFLogAlways("IPC: can't hold shared memory %s for the receiver: %s", name, safeStrerror(errno).data());
 +            else if (riscosIPCTraceOn())
 +                WTFLogAlways("IPC: shared memory %s (descriptor %#x) sent", name, fd);
 +            if (inFlight != -1) {
-+                RunLoop::main().dispatchAfter(10_s, [inFlight] {
-+                    close(inFlight);
++                auto since = MonotonicTime::now();
++                RunLoop::main().dispatch([inFlight, number, since] {
++                    riscosReleaseWhenOpened(inFlight, number, since);
 +                });
 +            }
 +            handles.append({ RISCOSSharedMemory, static_cast<int>(number) });
@@ -9073,6 +9145,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +        int fd = shm_open(name, O_RDWR, 0600);
 +        if (fd == -1)
 +            WTFLogAlways("IPC: shared memory %s from another task: %s", name, safeStrerror(errno).data());
++        else
++            riscosAcknowledge(static_cast<unsigned>(info.handle())); // the sender can let go
 +        return fd;
 +    }
 +    case RISCOSSocket: {
@@ -9090,7 +9164,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  static_assert(sizeof(MessageInfo) + sizeof(AttachmentInfo) * attachmentMaxAmount <= messageMaxSize, "messageMaxSize is too small.");
  
  void Connection::platformInitialize(Identifier identifier)
-@@ -174,11 +353,18 @@
+@@ -174,11 +427,18 @@
      Vector<Attachment> attachments(attachmentCount);
      RefPtr<WebCore::SharedMemory> oolMessageBody;
  
@@ -9109,7 +9183,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  
      if (messageInfo.isBodyOutOfLine()) {
          ASSERT(messageInfo.bodySize());
-@@ -188,7 +374,11 @@
+@@ -188,7 +448,11 @@
              return false;
          }
  
@@ -9121,7 +9195,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
          if (!fd) {
              ASSERT_NOT_REACHED();
              return false;
-@@ -213,6 +403,9 @@
+@@ -213,6 +477,9 @@
      if (!decoder)
          return false;
  
@@ -9131,7 +9205,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      processIncomingMessage(makeUniqueRefFromNonNullUniquePtr(WTFMove(decoder)));
  
      if (m_readBuffer.size() > messageLength) {
-@@ -235,6 +428,23 @@
+@@ -235,6 +502,23 @@
  
  static ssize_t readBytesFromSocket(int socketDescriptor, Vector<uint8_t>& buffer, Vector<int>& fileDescriptors)
  {
@@ -9155,7 +9229,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      struct msghdr message;
      memset(&message, 0, sizeof(message));
  
-@@ -255,7 +465,13 @@
+@@ -255,7 +539,13 @@
      message.msg_iovlen = 1;
  
      while (true) {
@@ -9169,7 +9243,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  
          if (bytesRead < 0) {
              if (errno == EINTR)
-@@ -298,6 +514,7 @@
+@@ -298,6 +588,7 @@
      }
  
      return -1;
@@ -9177,7 +9251,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  }
  
  void Connection::readyReadHandler()
-@@ -423,6 +640,10 @@
+@@ -423,6 +714,10 @@
          outputMessage.appendAttachment(handle->releaseHandle());
      }
  
@@ -9188,7 +9262,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      return sendOutputMessage(outputMessage);
  }
  
-@@ -447,6 +668,17 @@
+@@ -447,6 +742,17 @@
      MallocPtr<char> attachmentFDBuffer;
  
      auto& attachments = outputMessage.attachments();
@@ -9206,7 +9280,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      if (!attachments.isEmpty()) {
          int* fdPtr = 0;
  
-@@ -484,6 +716,7 @@
+@@ -484,6 +790,7 @@
          iov[iovLength].iov_len = sizeof(AttachmentInfo) * attachments.size();
          ++iovLength;
      }
@@ -9214,7 +9288,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  
      if (!messageInfo.isBodyOutOfLine() && outputMessage.bodySize()) {
          iov[iovLength].iov_base = reinterpret_cast<void*>(outputMessage.body());
-@@ -493,7 +726,11 @@
+@@ -493,7 +800,11 @@
  
      message.msg_iovlen = iovLength;
  
@@ -9226,7 +9300,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
          if (errno == EINTR)
              continue;
          if (errno == EAGAIN || errno == EWOULDBLOCK) {
-@@ -548,7 +785,20 @@
+@@ -548,7 +859,20 @@
  SocketPair createPlatformConnection(unsigned options)
  {
      int sockets[2];

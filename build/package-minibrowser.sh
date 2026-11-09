@@ -64,22 +64,10 @@ for f in package/minibrowser/app/*; do
   sed -e "s/@SLOT@/$slot/g" -e "s/@VERSION@/$VERSION/g" -e "s/@WEBKIT_VERSION@/$WEBKIT_VERSION/g" \
       "$f" > "$A/$(basename "$f")"
 done
-# The template's icons, renamed !strada and sm!strada (the Filer shows an
-# application's icon by its directory's name)
-for f in '!Sprites,ff9' '!Sprites11,ff9'; do
-  python3 - "$GTK_SDK/template/app/$f" "$A/$f" <<'EOP'
-import struct, sys
-d = bytearray(open(sys.argv[1], 'rb').read())
-n, first = struct.unpack('<2I', d[:8])
-o = first - 4
-for i in range(n):
-    name = bytes(d[o + 4:o + 16]).split(b'\0')[0]
-    new = name.replace(b'hello', b'strada')
-    d[o + 4:o + 16] = new.ljust(12, b'\0')
-    o += struct.unpack('<I', d[o:o + 4])[0]
-open(sys.argv[2], 'wb').write(d)
-EOP
-done
+# Strada's icons (!strada, sm!strada: the Filer shows an application's icon
+# by its directory's name), from package/minibrowser/icon/strada-1024.png:
+# a road ("strada", in Spanish "estrada") running to a globe, the web
+python3 package/minibrowser/icon/mksprites.py "$A"
 cp package/minibrowser/Test/* "$A/Test/"
 for f in "$A"/Test/*; do mv "$f" "$f,faf"; done
 mv "$A/Test/style.css,faf" "$A/Test/style.css,f79"
