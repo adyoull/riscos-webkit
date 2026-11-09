@@ -9961,6 +9961,1680 @@ diff -ruN orig/webkitgtk-2.44.0/Source/cmake/WebKitCommon.cmake webkitgtk-2.44.0
  
      # -----------------------------------------------------------------------------
      # Install JavaScript shell
+diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserChoices.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserChoices.c
+--- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserChoices.c	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserChoices.c	2026-11-09 15:26:53.282797406 +0000
+@@ -0,0 +1,382 @@
++/*
++ * riscos: Strada's Choices. The few settings a person would change, in
++ * plain words, as RISC OS programs have them (the RISC OS Style Guide's
++ * Choices window: Default, Cancel, Set). They are kept in the Choices
++ * file, <Choices$Write>.MiniBrowser.Choices (a GLib key file, so it can
++ * be read and edited), and applied to WebKit's settings. WebKit's own long
++ * list (BrowserSettingsDialog) is still there behind "Advanced...".
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause.
++ */
++#include "BrowserChoices.h"
++
++#include "BrowserPasswords.h"
++#include "BrowserWindow.h"
++#include <string.h>
++#ifdef __riscos__
++#include <gdk/gdkriscos.h>
++#endif
++
++typedef struct {
++    const char *name;
++    const char *searchPrefix; /* the text, escaped, goes after this */
++} SearchEngine;
++
++static const SearchEngine searchEngines[] = {
++    { "DuckDuckGo", "https://duckduckgo.com/?q=" },
++    { "Google", "https://www.google.com/search?q=" },
++    { "Bing", "https://www.bing.com/search?q=" },
++    { "Startpage", "https://www.startpage.com/do/search?q=" },
++    { "Ecosia", "https://www.ecosia.org/search?q=" },
++};
++
++typedef struct {
++    char *homePage;
++    int searchEngine;    /* index into searchEngines */
++    int textSize;        /* WebKit's default font size, pixels */
++    gboolean pictures;   /* load pictures */
++    gboolean javaScript; /* run JavaScript */
++    gboolean blockPopUps;
++    gboolean savePasswords;
++} Choices;
++
++static Choices choices;
++static gboolean loaded;
++static WebKitSettings *appliedTo;
++static GtkWidget *choicesWindow;
++
++static void setDefaults(Choices *c)
++{
++    g_free(c->homePage);
++    c->homePage = g_strdup(BROWSER_DEFAULT_URL);
++    c->searchEngine = 0;
++    c->textSize = 16;
++    c->pictures = TRUE;
++    c->javaScript = TRUE;
++    c->blockPopUps = TRUE;
++    c->savePasswords = TRUE;
++}
++
++static char *choicesPath(void)
++{
++    /* g_get_user_config_dir() is <Choices$Write> (riscos-gtk), as
++       BrowserPlaces uses for Bookmarks and History */
++    return g_build_filename(g_get_user_config_dir(), "MiniBrowser", "Choices", NULL);
++}
++
++static void load(void)
++{
++    if (loaded)
++        return;
++    loaded = TRUE;
++    setDefaults(&choices);
++
++    GKeyFile *file = g_key_file_new();
++    char *path = choicesPath();
++    if (g_key_file_load_from_file(file, path, G_KEY_FILE_NONE, NULL)) {
++        char *text = g_key_file_get_string(file, "Strada", "HomePage", NULL);
++        if (text && *text) {
++            g_free(choices.homePage);
++            choices.homePage = text;
++        } else
++            g_free(text);
++        text = g_key_file_get_string(file, "Strada", "Search", NULL);
++        for (guint i = 0; text && i < G_N_ELEMENTS(searchEngines); i++) {
++            if (!g_ascii_strcasecmp(text, searchEngines[i].name))
++                choices.searchEngine = i;
++        }
++        g_free(text);
++        GError *error = NULL;
++        int size = g_key_file_get_integer(file, "Strada", "TextSize", &error);
++        if (!error && size >= 8 && size <= 48)
++            choices.textSize = size;
++        g_clear_error(&error);
++#define READ_BOOL(key, field) \
++        { gboolean value = g_key_file_get_boolean(file, "Strada", key, &error); \
++          if (!error) choices.field = value; g_clear_error(&error); }
++        READ_BOOL("Pictures", pictures);
++        READ_BOOL("JavaScript", javaScript);
++        READ_BOOL("BlockPopUps", blockPopUps);
++        READ_BOOL("SavePasswords", savePasswords);
++#undef READ_BOOL
++    }
++    g_free(path);
++    g_key_file_unref(file);
++}
++
++static void save(void)
++{
++    GKeyFile *file = g_key_file_new();
++    g_key_file_set_comment(file, NULL, NULL, " Strada's Choices (set in its Choices window)", NULL);
++    g_key_file_set_string(file, "Strada", "HomePage", choices.homePage);
++    g_key_file_set_string(file, "Strada", "Search", searchEngines[choices.searchEngine].name);
++    g_key_file_set_integer(file, "Strada", "TextSize", choices.textSize);
++    g_key_file_set_boolean(file, "Strada", "Pictures", choices.pictures);
++    g_key_file_set_boolean(file, "Strada", "JavaScript", choices.javaScript);
++    g_key_file_set_boolean(file, "Strada", "BlockPopUps", choices.blockPopUps);
++    g_key_file_set_boolean(file, "Strada", "SavePasswords", choices.savePasswords);
++
++    char *path = choicesPath();
++    char *folder = g_path_get_dirname(path);
++    g_mkdir_with_parents(folder, 0755);
++    GError *error = NULL;
++    if (!g_key_file_save_to_file(file, path, &error)) {
++        g_warning("Strada: couldn't save the Choices (%s): %s", path, error->message);
++        g_error_free(error);
++    }
++    g_free(folder);
++    g_free(path);
++    g_key_file_unref(file);
++}
++
++static void apply(WebKitSettings *settings)
++{
++    if (!settings)
++        return;
++    webkit_settings_set_default_font_size(settings, choices.textSize);
++    /* the fixed-width font a little smaller, as browsers have it */
++    webkit_settings_set_default_monospace_font_size(settings, MAX(8, choices.textSize * 13 / 16));
++    webkit_settings_set_auto_load_images(settings, choices.pictures);
++    webkit_settings_set_enable_javascript(settings, choices.javaScript);
++    webkit_settings_set_javascript_can_open_windows_automatically(settings, !choices.blockPopUps);
++}
++
++void browser_choices_init(WebKitSettings *settings)
++{
++    load();
++    appliedTo = settings;
++    apply(settings);
++}
++
++gboolean browser_choices_save_passwords(void)
++{
++    load();
++    return choices.savePasswords;
++}
++
++/* Shown as typed (file:///<MiniBrowser$Dir>/...), loaded escaped */
++static char *homePageShown(const char *uri)
++{
++    char *shown = g_uri_unescape_string(uri, NULL);
++    return shown ? shown : g_strdup(uri);
++}
++
++char *browser_choices_home_page(void)
++{
++    load();
++    GString *uri = g_string_new(NULL);
++    for (const char *c = choices.homePage; *c; c++) {
++        if (*c == '<')
++            g_string_append(uri, "%3C");
++        else if (*c == '>')
++            g_string_append(uri, "%3E");
++        else if (*c == ' ')
++            g_string_append(uri, "%20");
++        else
++            g_string_append_c(uri, *c);
++    }
++    return g_string_free(uri, FALSE);
++}
++
++char *browser_choices_search_uri(const char *text)
++{
++    load();
++    char *query = g_uri_escape_string(text, NULL, FALSE);
++    char *uri = g_strconcat(searchEngines[choices.searchEngine].searchPrefix, query, NULL);
++    g_free(query);
++    return uri;
++}
++
++/* ---- The Choices window ---- */
++
++typedef struct {
++    GtkWindow *browserWindow;
++    char *currentURI;
++    GtkWidget *homePage;
++    GtkWidget *search;
++    GtkWidget *textSize;
++    GtkWidget *pictures;
++    GtkWidget *javaScript;
++    GtkWidget *blockPopUps;
++    GtkWidget *savePasswords;
++} ChoicesWindow;
++
++static void showValues(ChoicesWindow *cw, const Choices *c)
++{
++    char *home = homePageShown(c->homePage);
++    gtk_entry_set_text(GTK_ENTRY(cw->homePage), home);
++    g_free(home);
++    gtk_combo_box_set_active(GTK_COMBO_BOX(cw->search), c->searchEngine);
++    gtk_spin_button_set_value(GTK_SPIN_BUTTON(cw->textSize), c->textSize);
++    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(cw->pictures), c->pictures);
++    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(cw->javaScript), c->javaScript);
++    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(cw->blockPopUps), c->blockPopUps);
++    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(cw->savePasswords), c->savePasswords);
++}
++
++static void useCurrentPage(GtkButton *button, ChoicesWindow *cw)
++{
++    if (cw->currentURI)
++        gtk_entry_set_text(GTK_ENTRY(cw->homePage), cw->currentURI);
++}
++
++static void clearHistory(GtkButton *button, ChoicesWindow *cw)
++{
++#ifdef __riscos__
++    if (!gdk_riscos_ask("Clear the list of pages visited (History)?", "Clear"))
++        return;
++#endif
++    g_action_group_activate_action(G_ACTION_GROUP(cw->browserWindow), "clear-history", NULL);
++}
++
++static void savedPasswords(GtkButton *button, ChoicesWindow *cw)
++{
++    browser_passwords_show_manager(cw->browserWindow);
++}
++
++static void advanced(GtkButton *button, ChoicesWindow *cw)
++{
++    g_action_group_activate_action(G_ACTION_GROUP(cw->browserWindow), "advanced-settings", NULL);
++}
++
++enum { RESPONSE_DEFAULT = 1, RESPONSE_SET = 2 };
++
++static void response(GtkDialog *dialog, int id, ChoicesWindow *cw)
++{
++    if (id == RESPONSE_DEFAULT) {
++        /* Shown only; Set keeps them, Cancel doesn't */
++        Choices defaults = { 0 };
++        setDefaults(&defaults);
++        showValues(cw, &defaults);
++        g_free(defaults.homePage);
++        return;
++    }
++    if (id == RESPONSE_SET) {
++        const char *home = gtk_entry_get_text(GTK_ENTRY(cw->homePage));
++        g_free(choices.homePage);
++        choices.homePage = g_strdup(*home ? home : BROWSER_DEFAULT_URL);
++        choices.searchEngine = MAX(0, gtk_combo_box_get_active(GTK_COMBO_BOX(cw->search)));
++        choices.textSize = gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(cw->textSize));
++        choices.pictures = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(cw->pictures));
++        choices.javaScript = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(cw->javaScript));
++        choices.blockPopUps = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(cw->blockPopUps));
++        choices.savePasswords = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(cw->savePasswords));
++        save();
++        apply(appliedTo);
++    }
++    gtk_widget_destroy(GTK_WIDGET(dialog));
++}
++
++static void windowGone(gpointer data, GObject *dialog)
++{
++    ChoicesWindow *cw = data;
++    g_free(cw->currentURI);
++    g_free(cw);
++    choicesWindow = NULL;
++}
++
++/* A heading in bold, as RISC OS groups its Choices */
++static GtkWidget *heading(const char *text)
++{
++    GtkWidget *label = gtk_label_new(NULL);
++    char *markup = g_markup_printf_escaped("<b>%s</b>", text);
++    gtk_label_set_markup(GTK_LABEL(label), markup);
++    g_free(markup);
++    gtk_widget_set_halign(label, GTK_ALIGN_START);
++    gtk_widget_set_margin_top(label, 8);
++    return label;
++}
++
++static GtkWidget *leftLabel(const char *text, GtkWidget *mnemonicFor)
++{
++    GtkWidget *label = gtk_label_new_with_mnemonic(text);
++    gtk_widget_set_halign(label, GTK_ALIGN_END);
++    gtk_label_set_mnemonic_widget(GTK_LABEL(label), mnemonicFor);
++    return label;
++}
++
++void browser_choices_show(GtkWindow *window, WebKitWebView *currentView)
++{
++    load();
++    if (choicesWindow) {
++        gtk_window_present(GTK_WINDOW(choicesWindow));
++        return;
++    }
++
++    ChoicesWindow *cw = g_new0(ChoicesWindow, 1);
++    cw->browserWindow = window;
++    if (currentView)
++        cw->currentURI = g_strdup(webkit_web_view_get_uri(currentView));
++
++    GtkWidget *dialog = gtk_dialog_new_with_buttons("Strada choices", window, GTK_DIALOG_DESTROY_WITH_PARENT,
++        "_Default", RESPONSE_DEFAULT, "_Cancel", GTK_RESPONSE_CANCEL, "_Set", RESPONSE_SET, NULL);
++    gtk_dialog_set_default_response(GTK_DIALOG(dialog), RESPONSE_SET);
++    gtk_window_set_resizable(GTK_WINDOW(dialog), FALSE);
++    choicesWindow = dialog;
++    g_object_weak_ref(G_OBJECT(dialog), windowGone, cw);
++    g_signal_connect(dialog, "response", G_CALLBACK(response), cw);
++
++    GtkWidget *grid = gtk_grid_new();
++    gtk_grid_set_row_spacing(GTK_GRID(grid), 6);
++    gtk_grid_set_column_spacing(GTK_GRID(grid), 8);
++    gtk_container_set_border_width(GTK_CONTAINER(grid), 12);
++    int row = 0;
++
++    gtk_grid_attach(GTK_GRID(grid), heading("Starting"), 0, row++, 3, 1);
++    cw->homePage = gtk_entry_new();
++    gtk_entry_set_activates_default(GTK_ENTRY(cw->homePage), TRUE);
++    gtk_entry_set_width_chars(GTK_ENTRY(cw->homePage), 40);
++    gtk_widget_set_tooltip_text(cw->homePage, "The page the Home button (Alt+Home) opens");
++    gtk_grid_attach(GTK_GRID(grid), leftLabel("_Home page", cw->homePage), 0, row, 1, 1);
++    gtk_grid_attach(GTK_GRID(grid), cw->homePage, 1, row, 1, 1);
++    GtkWidget *button = gtk_button_new_with_mnemonic("Use _current page");
++    gtk_widget_set_sensitive(button, cw->currentURI != NULL);
++    g_signal_connect(button, "clicked", G_CALLBACK(useCurrentPage), cw);
++    gtk_grid_attach(GTK_GRID(grid), button, 2, row++, 1, 1);
++
++    cw->search = gtk_combo_box_text_new();
++    for (guint i = 0; i < G_N_ELEMENTS(searchEngines); i++)
++        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(cw->search), searchEngines[i].name);
++    gtk_widget_set_tooltip_text(cw->search, "Words typed in the address bar are searched for with this");
++    gtk_widget_set_halign(cw->search, GTK_ALIGN_START);
++    gtk_grid_attach(GTK_GRID(grid), leftLabel("_Search with", cw->search), 0, row, 1, 1);
++    gtk_grid_attach(GTK_GRID(grid), cw->search, 1, row++, 2, 1);
++
++    gtk_grid_attach(GTK_GRID(grid), heading("Pages"), 0, row++, 3, 1);
++    cw->textSize = gtk_spin_button_new_with_range(8, 48, 1);
++    gtk_widget_set_tooltip_text(cw->textSize, "The size of text a page doesn't set itself, in pixels (normally 16)");
++    gtk_widget_set_halign(cw->textSize, GTK_ALIGN_START);
++    gtk_grid_attach(GTK_GRID(grid), leftLabel("_Text size", cw->textSize), 0, row, 1, 1);
++    gtk_grid_attach(GTK_GRID(grid), cw->textSize, 1, row++, 2, 1);
++    cw->pictures = gtk_check_button_new_with_mnemonic("Show _pictures");
++    gtk_grid_attach(GTK_GRID(grid), cw->pictures, 1, row++, 2, 1);
++    cw->javaScript = gtk_check_button_new_with_mnemonic("Run _JavaScript (most sites need it)");
++    gtk_grid_attach(GTK_GRID(grid), cw->javaScript, 1, row++, 2, 1);
++    cw->blockPopUps = gtk_check_button_new_with_mnemonic("_Block pop-up windows");
++    gtk_grid_attach(GTK_GRID(grid), cw->blockPopUps, 1, row++, 2, 1);
++
++    gtk_grid_attach(GTK_GRID(grid), heading("Privacy"), 0, row++, 3, 1);
++    cw->savePasswords = gtk_check_button_new_with_mnemonic("_Offer to save passwords");
++    gtk_widget_set_tooltip_text(cw->savePasswords, "After you log in to a site, Strada asks whether to save the password, and fills it in next time");
++    gtk_grid_attach(GTK_GRID(grid), cw->savePasswords, 1, row, 1, 1);
++    button = gtk_button_new_with_mnemonic("Saved pass_words…");
++    g_signal_connect(button, "clicked", G_CALLBACK(savedPasswords), cw);
++    gtk_grid_attach(GTK_GRID(grid), button, 2, row++, 1, 1);
++    button = gtk_button_new_with_mnemonic("Clear _history…");
++    gtk_widget_set_tooltip_text(button, "Forget the pages visited (bookmarks are kept)");
++    gtk_widget_set_halign(button, GTK_ALIGN_START);
++    g_signal_connect(button, "clicked", G_CALLBACK(clearHistory), cw);
++    gtk_widget_set_sensitive(button, window != NULL);
++    gtk_grid_attach(GTK_GRID(grid), button, 1, row++, 2, 1);
++
++    button = gtk_button_new_with_mnemonic("_Advanced…");
++    gtk_widget_set_tooltip_text(button, "All of WebKit's settings (for testing)");
++    gtk_widget_set_halign(button, GTK_ALIGN_START);
++    gtk_widget_set_margin_top(button, 8);
++    g_signal_connect(button, "clicked", G_CALLBACK(advanced), cw);
++    gtk_widget_set_sensitive(button, window != NULL);
++    gtk_grid_attach(GTK_GRID(grid), button, 0, row++, 3, 1);
++
++    showValues(cw, &choices);
++    gtk_container_add(GTK_CONTAINER(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), grid);
++    gtk_widget_show_all(dialog);
++}
+diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserChoices.h webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserChoices.h
+--- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserChoices.h	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserChoices.h	2026-11-09 15:26:53.282122718 +0000
+@@ -0,0 +1,33 @@
++/*
++ * riscos: Strada's Choices (the settings a person would change), kept in
++ * <Choices$Write>.MiniBrowser.Choices, and the Choices window.
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause.
++ */
++#pragma once
++
++#include <gtk/gtk.h>
++#if GTK_CHECK_VERSION(3, 98, 0)
++#include <webkit/webkit.h>
++#else
++#include <webkit2/webkit2.h>
++#endif
++
++G_BEGIN_DECLS
++
++/* Read the Choices file (once) and apply it to settings */
++void browser_choices_init(WebKitSettings *settings);
++
++/* Offer to save passwords (BrowserPasswords) */
++gboolean browser_choices_save_passwords(void);
++
++/* The home page (newly allocated) */
++char *browser_choices_home_page(void);
++
++/* The address that searches for text (newly allocated) */
++char *browser_choices_search_uri(const char *text);
++
++/* Open the Choices window for window (a BrowserWindow: its "clear-history"
++   and "advanced-settings" actions are used); one at a time */
++void browser_choices_show(GtkWindow *window, WebKitWebView *currentView);
++
++G_END_DECLS
+diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserPasswords.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserPasswords.c
+--- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserPasswords.c	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserPasswords.c	2026-11-09 16:12:55.827281353 +0000
+@@ -0,0 +1,1202 @@
++/*
++ * riscos: Strada's saved passwords.
++ *
++ * Finding logins: a user script runs in every frame, in a script world of
++ * its own ("strada-passwords"), so the page's own scripts can neither see
++ * it nor call its message handler. When a form with a password is sent (or
++ * a button pressed, or Return in a password field, for sites that log in
++ * from script), it posts the frame's origin, the username (the visible text
++ * field before the password) and the password. When a page has a visible
++ * password field it asks for the logins saved for its origin, and fills the
++ * most recently used one in (https pages only; others through the menu).
++ *
++ * Asking: "Save the password for NAME on SITE?" in a bar above the page,
++ * with Save (or Update), Never for this site, and Not now. Private windows
++ * never save.
++ *
++ * Keeping: <Choices$Write>.MiniBrowser.Passwords, a GLib key file
++ * encrypted with AES-256-GCM (libgcrypt, already in the program for
++ * WebCrypto). The 256-bit key is made at random the first time and kept in
++ * <Choices$Write>.MiniBrowser.PasswordKey: that keeps passwords out of
++ * plain sight (in backups, in a search through files), but anyone with both
++ * files can read them. A primary password would close that.
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause.
++ */
++#include "BrowserPasswords.h"
++
++#include "BrowserChoices.h"
++#include "BrowserTab.h"
++#include "BrowserWindow.h"
++#include <gcrypt.h>
++#ifdef __riscos__
++#include <gdk/gdkriscos.h>
++#endif
++#include <glib/gstdio.h>
++#include <string.h>
++
++#define WORLD "strada-passwords"
++#define HANDLER "stradaPasswords"
++#define MAGIC "STRADAPW1"
++#define MAGIC_LENGTH 9
++#define NONCE_LENGTH 12
++#define TAG_LENGTH 16
++#define KEY_LENGTH 32
++
++static GPtrArray *logins;     /* of BrowserLogin */
++static GPtrArray *neverSites; /* of char * (origins) */
++static gboolean loaded;
++static gboolean unreadable;   /* the file is there but couldn't be read: don't overwrite it */
++
++/* ---- The script ---- */
++
++static const char userScript[] =
++"(function () {\n"
++"  const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers." HANDLER ";\n"
++"  if (!handler) return;\n"
++"  const visible = (e) => e.offsetWidth > 0 && e.offsetHeight > 0;\n"
++"  const textTypes = ['text', 'email', 'tel', ''];\n"
++"  function userFieldFor(password) {\n"
++"    const inputs = Array.from((password.form || document).querySelectorAll('input'));\n"
++"    for (let i = inputs.indexOf(password) - 1; i >= 0; i--) {\n"
++"      const type = (inputs[i].getAttribute('type') || '').toLowerCase();\n"
++"      if (textTypes.includes(type) && visible(inputs[i])) return inputs[i];\n"
++"    }\n"
++"    return null;\n"
++"  }\n"
++"  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;\n"
++"  function put(field, value) {\n"
++"    setValue.call(field, value);\n"
++"    field.dispatchEvent(new Event('input', { bubbles: true }));\n"
++"    field.dispatchEvent(new Event('change', { bubbles: true }));\n"
++"  }\n"
++"  function passwordFields(root) {\n"
++"    return Array.from((root || document).querySelectorAll('input[type=password]')).filter(visible);\n"
++"  }\n"
++"  window.__stradaFill = function (username, password) {\n"
++"    const fields = passwordFields();\n"
++"    if (!fields.length) return false;\n"
++"    const user = userFieldFor(fields[0]);\n"
++"    if (user && username) put(user, username);\n"
++"    put(fields[0], password);\n"
++"    return true;\n"
++"  };\n"
++"  let asked = false;\n"
++"  async function offer() {\n"
++"    if (asked || !passwordFields().length) return;\n"
++"    asked = true;\n"
++"    const found = await handler.postMessage({ kind: 'logins', origin: location.origin });\n"
++"    if (!found || !found.length) return;\n"
++"    const fields = passwordFields();\n"
++"    if (!fields.length || fields[0].value) return;\n"
++"    const user = userFieldFor(fields[0]);\n"
++"    if (user && user.value && user.value !== found[0].username) return;\n"
++"    if (user && !user.value) put(user, found[0].username);\n"
++"    put(fields[0], found[0].password);\n"
++"  }\n"
++"  function sent(root) {\n"
++"    const fields = passwordFields(root).filter((f) => f.value);\n"
++"    if (!fields.length) return;\n"
++"    const user = userFieldFor(fields[0]);\n"
++"    /* a form with two or three password fields is changing one: the new one is the last */\n"
++"    handler.postMessage({ kind: 'sent', origin: location.origin, username: user ? user.value : '',\n"
++"                          password: fields[fields.length - 1].value, changing: fields.length > 1 });\n"
++"  }\n"
++"  document.addEventListener('submit', (e) => sent(e.target), true);\n"
++"  document.addEventListener('keydown', (e) => {\n"
++"    if (e.key === 'Enter' && e.target && e.target.type === 'password') sent(e.target.form);\n"
++"  }, true);\n"
++"  document.addEventListener('click', (e) => {\n"
++"    const button = e.target && e.target.closest && e.target.closest('button, input[type=submit], [role=button]');\n"
++"    if (button) sent(button.form);\n"
++"  }, true);\n"
++"  offer();\n"
++"  /* forms that arrive later (made by script): look again, at most every\n"
++"     second, for half a minute */\n"
++"  let waiting = null;\n"
++"  const watcher = new MutationObserver(() => {\n"
++"    if (asked || waiting) return;\n"
++"    waiting = setTimeout(() => { waiting = null; offer(); }, 1000);\n"
++"  });\n"
++"  watcher.observe(document.documentElement, { childList: true, subtree: true });\n"
++"  setTimeout(() => watcher.disconnect(), 30000);\n"
++"})();\n";
++
++/* ---- Keeping them ---- */
++
++static char *choicesFile(const char *name)
++{
++    return g_build_filename(g_get_user_config_dir(), "MiniBrowser", name, NULL);
++}
++
++static void loginFree(gpointer data)
++{
++    BrowserLogin *login = data;
++    g_free(login->origin);
++    g_free(login->username);
++    if (login->password) {
++        memset(login->password, 0, strlen(login->password));
++        g_free(login->password);
++    }
++    g_free(login);
++}
++
++static gboolean cryptoReady(void)
++{
++    static int ready = -1;
++    if (ready < 0) {
++        ready = gcry_check_version("1.8.0") != NULL;
++        if (ready && !gcry_control(GCRYCTL_INITIALIZATION_FINISHED_P))
++            gcry_control(GCRYCTL_INITIALIZATION_FINISHED, 0);
++    }
++    return ready;
++}
++
++/* ---- The key ----
++ *
++ * The passwords are encrypted with a random 256-bit key. Without a primary
++ * password the key is kept as it is in PasswordKey (32 bytes). With one,
++ * PasswordKey holds the key encrypted with a key made from the primary
++ * password: KEY_MAGIC, salt (16), rounds (4, big-endian), nonce (12),
++ * tag (16), the encrypted key (32). PBKDF2-SHA256 makes the key from the
++ * password; AES-256-GCM encrypts. The primary password itself is never
++ * kept; the key is kept in memory, once unlocked, until Lock or quitting.
++ */
++#define KEY_MAGIC "STRADAPK2"
++#define KEY_MAGIC_LENGTH 9
++#define SALT_LENGTH 16
++#define ROUNDS 150000
++#define WRAPPED_LENGTH (KEY_MAGIC_LENGTH + SALT_LENGTH + 4 + NONCE_LENGTH + TAG_LENGTH + KEY_LENGTH)
++
++static unsigned char dataKey[KEY_LENGTH];
++static gboolean haveKey;
++
++static gcry_cipher_hd_t cipherFor(const unsigned char *key, const unsigned char *nonce, const char *label, size_t labelLength)
++{
++    gcry_cipher_hd_t cipher = NULL;
++    if (gcry_cipher_open(&cipher, GCRY_CIPHER_AES256, GCRY_CIPHER_MODE_GCM, 0))
++        return NULL;
++    if (gcry_cipher_setkey(cipher, key, KEY_LENGTH) || gcry_cipher_setiv(cipher, nonce, NONCE_LENGTH)
++        || gcry_cipher_authenticate(cipher, label, labelLength)) {
++        gcry_cipher_close(cipher);
++        return NULL;
++    }
++    return cipher;
++}
++
++typedef enum { KEY_NONE, KEY_PLAIN, KEY_WRAPPED, KEY_DAMAGED } KeyState;
++
++/* PasswordKey's contents (to be freed with wipeFree) */
++static KeyState readKeyFile(unsigned char **data)
++{
++    char *path = choicesFile("PasswordKey");
++    gsize length = 0;
++    *data = NULL;
++    gboolean there = g_file_get_contents(path, (char **)data, &length, NULL);
++    g_free(path);
++    if (!there)
++        return KEY_NONE;
++    if (length == KEY_LENGTH)
++        return KEY_PLAIN;
++    if (length == WRAPPED_LENGTH && !memcmp(*data, KEY_MAGIC, KEY_MAGIC_LENGTH))
++        return KEY_WRAPPED;
++    return KEY_DAMAGED;
++}
++
++static void wipeFree(unsigned char *data, gsize length)
++{
++    if (data) {
++        memset(data, 0, length);
++        g_free(data);
++    }
++}
++
++static gboolean writeKeyFile(const unsigned char *data, gsize length)
++{
++    char *path = choicesFile("PasswordKey");
++    char *folder = g_path_get_dirname(path);
++    g_mkdir_with_parents(folder, 0700);
++    g_free(folder);
++    GError *error = NULL;
++    gboolean ok = g_file_set_contents(path, (const char *)data, length, &error);
++    if (!ok) {
++        g_printerr("Strada passwords: couldn't save the key (%s): %s\n", path, error->message);
++        g_error_free(error);
++    }
++    g_free(path);
++    return ok;
++}
++
++static gboolean deriveKey(const char *primary, const unsigned char *salt, guint32 rounds, unsigned char out[KEY_LENGTH])
++{
++    return !gcry_kdf_derive(primary, strlen(primary), GCRY_KDF_PBKDF2, GCRY_MD_SHA256,
++        salt, SALT_LENGTH, rounds, KEY_LENGTH, out);
++}
++
++/* dataKey from a wrapped PasswordKey and the primary password: FALSE if
++   the password is wrong */
++static gboolean unwrapKey(const unsigned char *data, const char *primary)
++{
++    const unsigned char *salt = data + KEY_MAGIC_LENGTH, *roundBytes = salt + SALT_LENGTH;
++    const unsigned char *nonce = roundBytes + 4, *tag = nonce + NONCE_LENGTH, *body = tag + TAG_LENGTH;
++    guint32 rounds = ((guint32)roundBytes[0] << 24) | (roundBytes[1] << 16) | (roundBytes[2] << 8) | roundBytes[3];
++    unsigned char wrapping[KEY_LENGTH], key[KEY_LENGTH];
++    if (!deriveKey(primary, salt, rounds, wrapping))
++        return FALSE;
++    gcry_cipher_hd_t cipher = cipherFor(wrapping, nonce, KEY_MAGIC, KEY_MAGIC_LENGTH);
++    memset(wrapping, 0, sizeof wrapping);
++    gboolean ok = cipher && !gcry_cipher_decrypt(cipher, key, KEY_LENGTH, body, KEY_LENGTH) && !gcry_cipher_checktag(cipher, tag, TAG_LENGTH);
++    if (cipher)
++        gcry_cipher_close(cipher);
++    if (ok) {
++        memcpy(dataKey, key, KEY_LENGTH);
++        haveKey = TRUE;
++    }
++    memset(key, 0, sizeof key);
++    return ok;
++}
++
++/* Keep dataKey in PasswordKey: locked with primary, or as it is (NULL) */
++static gboolean storeKey(const char *primary)
++{
++    if (!haveKey)
++        return FALSE;
++    if (!primary)
++        return writeKeyFile(dataKey, KEY_LENGTH);
++    unsigned char out[WRAPPED_LENGTH], wrapping[KEY_LENGTH];
++    unsigned char *salt = out + KEY_MAGIC_LENGTH, *roundBytes = salt + SALT_LENGTH;
++    unsigned char *nonce = roundBytes + 4, *tag = nonce + NONCE_LENGTH, *body = tag + TAG_LENGTH;
++    memcpy(out, KEY_MAGIC, KEY_MAGIC_LENGTH);
++    gcry_randomize(salt, SALT_LENGTH, GCRY_STRONG_RANDOM);
++    roundBytes[0] = ROUNDS >> 24;
++    roundBytes[1] = (ROUNDS >> 16) & 255;
++    roundBytes[2] = (ROUNDS >> 8) & 255;
++    roundBytes[3] = ROUNDS & 255;
++    gcry_create_nonce(nonce, NONCE_LENGTH);
++    gboolean ok = deriveKey(primary, salt, ROUNDS, wrapping);
++    gcry_cipher_hd_t cipher = ok ? cipherFor(wrapping, nonce, KEY_MAGIC, KEY_MAGIC_LENGTH) : NULL;
++    memset(wrapping, 0, sizeof wrapping);
++    ok = cipher && !gcry_cipher_encrypt(cipher, body, KEY_LENGTH, dataKey, KEY_LENGTH) && !gcry_cipher_gettag(cipher, tag, TAG_LENGTH);
++    if (cipher)
++        gcry_cipher_close(cipher);
++    ok = ok && writeKeyFile(out, sizeof out);
++    memset(out, 0, sizeof out);
++    return ok;
++}
++
++static gboolean hasPrimary(void)
++{
++    unsigned char *data;
++    KeyState state = readKeyFile(&data);
++    wipeFree(data, state == KEY_WRAPPED ? WRAPPED_LENGTH : state == KEY_PLAIN ? KEY_LENGTH : 0);
++    return state == KEY_WRAPPED;
++}
++
++static GtkWindow *frontWindow(void);
++static void forgetEverything(void);
++
++/* A password asked for in a small window (gtk_dialog_run); NULL: Cancel.
++   forgotten (if not NULL) is set when "Forgotten it?" was chosen. */
++enum { RESPONSE_FORGOTTEN = 10 };
++
++static char *askForPassword(GtkWindow *parent, const char *title, const char *message, gboolean *forgotten)
++{
++    GtkWidget *dialog = gtk_dialog_new_with_buttons(title, parent, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
++        "_Cancel", GTK_RESPONSE_CANCEL, "_OK", GTK_RESPONSE_OK, NULL);
++    if (forgotten) {
++        GtkWidget *button = gtk_dialog_add_button(GTK_DIALOG(dialog), "_Forgotten it?", RESPONSE_FORGOTTEN);
++        gtk_button_box_set_child_secondary(GTK_BUTTON_BOX(gtk_widget_get_parent(button)), button, TRUE);
++        *forgotten = FALSE;
++    }
++    gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_OK);
++    gtk_window_set_resizable(GTK_WINDOW(dialog), FALSE);
++    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
++    gtk_container_set_border_width(GTK_CONTAINER(box), 12);
++    gtk_box_set_spacing(GTK_BOX(box), 8);
++    GtkWidget *label = gtk_label_new(message);
++    gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
++    gtk_label_set_max_width_chars(GTK_LABEL(label), 50);
++    gtk_label_set_xalign(GTK_LABEL(label), 0);
++    GtkWidget *entry = gtk_entry_new();
++    gtk_entry_set_visibility(GTK_ENTRY(entry), FALSE);
++    gtk_entry_set_activates_default(GTK_ENTRY(entry), TRUE);
++    gtk_entry_set_input_purpose(GTK_ENTRY(entry), GTK_INPUT_PURPOSE_PASSWORD);
++    gtk_box_pack_start(GTK_BOX(box), label, FALSE, FALSE, 0);
++    gtk_box_pack_start(GTK_BOX(box), entry, FALSE, FALSE, 0);
++    gtk_widget_show_all(dialog);
++    gtk_widget_grab_focus(entry);
++    int response = gtk_dialog_run(GTK_DIALOG(dialog));
++    char *password = response == GTK_RESPONSE_OK ? g_strdup(gtk_entry_get_text(GTK_ENTRY(entry))) : NULL;
++    if (forgotten && response == RESPONSE_FORGOTTEN)
++        *forgotten = TRUE;
++    gtk_entry_set_text(GTK_ENTRY(entry), "");
++    gtk_widget_destroy(dialog);
++    return password;
++}
++
++static void wipeString(char *text)
++{
++    if (text) {
++        memset(text, 0, strlen(text));
++        g_free(text);
++    }
++}
++
++static gboolean asking; /* one primary password question at a time */
++
++/* The key, from PasswordKey; made the first time (make). With a primary
++   password, it's asked for when ask is set: FALSE if not given. */
++static gboolean obtainKey(gboolean make, gboolean ask)
++{
++    if (haveKey)
++        return TRUE;
++    if (!cryptoReady())
++        return FALSE;
++    unsigned char *data;
++    KeyState state = readKeyFile(&data);
++    gboolean ok = FALSE;
++    if (state == KEY_PLAIN) {
++        memcpy(dataKey, data, KEY_LENGTH);
++        haveKey = ok = TRUE;
++    } else if (state == KEY_WRAPPED && ask && !asking) {
++        asking = TRUE;
++        const char *message = "Type Strada's primary password to use your saved passwords.";
++        for (;;) {
++            gboolean forgotten = FALSE;
++            char *primary = askForPassword(frontWindow(), "Primary password", message, &forgotten);
++            if (forgotten) {
++#ifdef __riscos__
++                if (gdk_riscos_ask("Without the primary password the saved passwords can't be read. "
++                    "Remove all saved passwords and the primary password, and start again?", "Remove all"))
++#endif
++                    forgetEverything();
++                break;
++            }
++            if (!primary)
++                break;
++            ok = unwrapKey(data, primary);
++            wipeString(primary);
++            if (ok)
++                break;
++            message = "That isn't the primary password. Try again (letters must be in the same case).";
++        }
++        asking = FALSE;
++    } else if (state == KEY_NONE && make) {
++        gcry_randomize(dataKey, KEY_LENGTH, GCRY_STRONG_RANDOM);
++        haveKey = TRUE;
++        ok = storeKey(NULL);
++        if (!ok)
++            haveKey = FALSE;
++    } else if (state == KEY_DAMAGED)
++        g_printerr("Strada passwords: PasswordKey isn't Strada's key file; the saved passwords can't be read\n");
++    wipeFree(data, state == KEY_WRAPPED ? WRAPPED_LENGTH : state == KEY_PLAIN ? KEY_LENGTH : 0);
++    return ok;
++}
++
++/* ---- The Passwords file ---- */
++
++/* MAGIC, nonce, tag, then the key file's text encrypted */
++static void save(void)
++{
++    if (!loaded || unreadable || !cryptoReady())
++        return;
++    if (!obtainKey(TRUE, TRUE)) {
++        g_printerr("Strada passwords: not saved (no key, or the primary password wasn't given)\n");
++        return;
++    }
++    GKeyFile *file = g_key_file_new();
++    for (guint i = 0; i < logins->len; i++) {
++        BrowserLogin *login = g_ptr_array_index(logins, i);
++        char group[32];
++        g_snprintf(group, sizeof group, "Login %u", i + 1);
++        g_key_file_set_string(file, group, "Site", login->origin);
++        g_key_file_set_string(file, group, "Username", login->username);
++        g_key_file_set_string(file, group, "Password", login->password);
++        g_key_file_set_int64(file, group, "Used", login->used);
++    }
++    if (neverSites->len)
++        g_key_file_set_string_list(file, "Never", "Sites", (const char * const *)neverSites->pdata, neverSites->len);
++    gsize length = 0;
++    char *text = g_key_file_to_data(file, &length, NULL);
++    g_key_file_unref(file);
++
++    gsize size = MAGIC_LENGTH + NONCE_LENGTH + TAG_LENGTH + length;
++    unsigned char *out = g_malloc(size);
++    memcpy(out, MAGIC, MAGIC_LENGTH);
++    unsigned char *nonce = out + MAGIC_LENGTH, *tag = nonce + NONCE_LENGTH, *body = tag + TAG_LENGTH;
++    gcry_create_nonce(nonce, NONCE_LENGTH);
++    gcry_cipher_hd_t cipher = cipherFor(dataKey, nonce, MAGIC, MAGIC_LENGTH);
++    gboolean ok = cipher && !gcry_cipher_encrypt(cipher, body, length, text, length) && !gcry_cipher_gettag(cipher, tag, TAG_LENGTH);
++    if (cipher)
++        gcry_cipher_close(cipher);
++    memset(text, 0, length);
++    g_free(text);
++    if (ok) {
++        char *path = choicesFile("Passwords");
++        GError *error = NULL;
++        if (!g_file_set_contents(path, (const char *)out, size, &error)) {
++            g_printerr("Strada passwords: couldn't save them (%s): %s\n", path, error->message);
++            g_error_free(error);
++        }
++        g_free(path);
++    } else
++        g_printerr("Strada passwords: couldn't encrypt them\n");
++    g_free(out);
++}
++
++static void clearLoaded(void)
++{
++    g_ptr_array_set_size(logins, 0);
++    g_ptr_array_set_size(neverSites, 0);
++    loaded = FALSE;
++    unreadable = FALSE;
++}
++
++/* The saved passwords read in (once); with a primary password, only when
++   it's given (asked for when ask is set). FALSE: not read (locked). */
++static gboolean ensureLoaded(gboolean ask)
++{
++    if (!logins) {
++        logins = g_ptr_array_new_with_free_func(loginFree);
++        neverSites = g_ptr_array_new_with_free_func(g_free);
++    }
++    if (loaded)
++        return TRUE;
++
++    char *path = choicesFile("Passwords");
++    char *data = NULL;
++    gsize length = 0;
++    gboolean there = g_file_get_contents(path, &data, &length, NULL);
++    g_free(path);
++    if (!there) {
++        loaded = TRUE; /* nothing saved yet */
++        return TRUE;
++    }
++    if (!obtainKey(FALSE, ask)) {
++        g_free(data);
++        return FALSE;
++    }
++    loaded = TRUE;
++    unreadable = TRUE; /* until it has been read */
++    if (length < MAGIC_LENGTH + NONCE_LENGTH + TAG_LENGTH || memcmp(data, MAGIC, MAGIC_LENGTH)) {
++        g_printerr("Strada passwords: the Passwords file isn't Strada's; it's left as it is\n");
++        g_free(data);
++        return TRUE;
++    }
++    unsigned char *nonce = (unsigned char *)data + MAGIC_LENGTH, *tag = nonce + NONCE_LENGTH, *body = tag + TAG_LENGTH;
++    gsize bodyLength = length - (MAGIC_LENGTH + NONCE_LENGTH + TAG_LENGTH);
++    char *text = g_malloc(bodyLength + 1);
++    gcry_cipher_hd_t cipher = cipherFor(dataKey, nonce, MAGIC, MAGIC_LENGTH);
++    gboolean ok = cipher && !gcry_cipher_decrypt(cipher, text, bodyLength, body, bodyLength) && !gcry_cipher_checktag(cipher, tag, TAG_LENGTH);
++    if (cipher)
++        gcry_cipher_close(cipher);
++    g_free(data);
++    text[bodyLength] = '\0';
++
++    GKeyFile *file = g_key_file_new();
++    if (ok && g_key_file_load_from_data(file, text, bodyLength, G_KEY_FILE_NONE, NULL)) {
++        unreadable = FALSE;
++        gchar **groups = g_key_file_get_groups(file, NULL);
++        for (int i = 0; groups[i]; i++) {
++            if (!g_str_has_prefix(groups[i], "Login "))
++                continue;
++            BrowserLogin *login = g_new0(BrowserLogin, 1);
++            login->origin = g_key_file_get_string(file, groups[i], "Site", NULL);
++            login->username = g_key_file_get_string(file, groups[i], "Username", NULL);
++            login->password = g_key_file_get_string(file, groups[i], "Password", NULL);
++            login->used = g_key_file_get_int64(file, groups[i], "Used", NULL);
++            if (login->origin && login->username && login->password)
++                g_ptr_array_add(logins, login);
++            else
++                loginFree(login);
++        }
++        g_strfreev(groups);
++        gchar **sites = g_key_file_get_string_list(file, "Never", "Sites", NULL, NULL);
++        for (int i = 0; sites && sites[i]; i++)
++            g_ptr_array_add(neverSites, g_strdup(sites[i]));
++        g_strfreev(sites);
++    } else
++        g_printerr("Strada passwords: the Passwords file can't be read (wrong key, or damaged); it's left as it is\n");
++    g_key_file_unref(file);
++    memset(text, 0, bodyLength);
++    g_free(text);
++    return TRUE;
++}
++
++/* Lock: forget the key and the passwords read in */
++static void lockPasswords(void)
++{
++    memset(dataKey, 0, sizeof dataKey);
++    haveKey = FALSE;
++    if (logins)
++        clearLoaded();
++}
++
++/* Forgotten primary password: start again with nothing saved */
++static void forgetEverything(void)
++{
++    lockPasswords();
++    char *path = choicesFile("Passwords");
++    g_unlink(path);
++    g_free(path);
++    path = choicesFile("PasswordKey");
++    g_unlink(path);
++    g_free(path);
++}
++
++static BrowserLogin *findLogin(const char *origin, const char *username)
++{
++    for (guint i = 0; i < logins->len; i++) {
++        BrowserLogin *login = g_ptr_array_index(logins, i);
++        if (!g_strcmp0(login->origin, origin) && !g_strcmp0(login->username, username))
++            return login;
++    }
++    return NULL;
++}
++
++static gboolean isNever(const char *origin)
++{
++    for (guint i = 0; i < neverSites->len; i++) {
++        if (!g_strcmp0(g_ptr_array_index(neverSites, i), origin))
++            return TRUE;
++    }
++    return FALSE;
++}
++
++static int byMostRecent(gconstpointer a, gconstpointer b)
++{
++    const BrowserLogin *x = *(BrowserLogin * const *)a, *y = *(BrowserLogin * const *)b;
++    return x->used < y->used ? 1 : x->used > y->used ? -1 : 0;
++}
++
++static GPtrArray *loginsFor(const char *origin)
++{
++    GPtrArray *found = g_ptr_array_new();
++    for (guint i = 0; origin && i < logins->len; i++) {
++        BrowserLogin *login = g_ptr_array_index(logins, i);
++        if (!g_strcmp0(login->origin, origin))
++            g_ptr_array_add(found, login);
++    }
++    g_ptr_array_sort(found, byMostRecent);
++    return found;
++}
++
++/* scheme://host[:port] of uri, as a page's location.origin */
++static char *originOf(const char *uri)
++{
++    GUri *parsed = uri ? g_uri_parse(uri, G_URI_FLAGS_NONE, NULL) : NULL;
++    if (!parsed)
++        return NULL;
++    char *origin = NULL;
++    const char *scheme = g_uri_get_scheme(parsed), *host = g_uri_get_host(parsed);
++    if (scheme && host && *host) {
++        int port = g_uri_get_port(parsed);
++        gboolean defaultPort = port < 0 || (!g_ascii_strcasecmp(scheme, "https") && port == 443)
++            || (!g_ascii_strcasecmp(scheme, "http") && port == 80);
++        char *lowerHost = g_ascii_strdown(host, -1);
++        origin = defaultPort ? g_strdup_printf("%s://%s", scheme, lowerHost) : g_strdup_printf("%s://%s:%d", scheme, lowerHost, port);
++        g_free(lowerHost);
++    }
++    g_uri_unref(parsed);
++    return origin;
++}
++
++GPtrArray *browser_passwords_for_uri(const char *uri)
++{
++    char *origin = originOf(uri);
++    GPtrArray *found = ensureLoaded(FALSE) ? loginsFor(origin) : g_ptr_array_new();
++    g_free(origin);
++    return found;
++}
++
++/* Filled in without asking only where nobody on the way can see or change
++   the page: https, and this computer's own servers */
++static gboolean fillsByItself(const char *origin)
++{
++    return g_str_has_prefix(origin, "https://") || g_str_has_prefix(origin, "http://localhost")
++        || g_str_has_prefix(origin, "http://127.0.0.1");
++}
++
++/* ---- Asking whether to save ---- */
++
++typedef struct {
++    char *origin;
++    char *username;
++    char *password;
++} Pending;
++
++static void pendingFree(gpointer data)
++{
++    Pending *pending = data;
++    g_free(pending->origin);
++    g_free(pending->username);
++    if (pending->password) {
++        memset(pending->password, 0, strlen(pending->password));
++        g_free(pending->password);
++    }
++    g_free(pending);
++}
++
++enum { RESPONSE_SAVE = 1, RESPONSE_NEVER = 2, RESPONSE_NOT_NOW = 3 };
++
++static void saveAnswered(GtkInfoBar *bar, int response, Pending *pending)
++{
++    if ((response == RESPONSE_SAVE || response == RESPONSE_NEVER) && !ensureLoaded(TRUE)) {
++        /* the primary password wasn't given: nothing saved */
++        gtk_widget_destroy(GTK_WIDGET(bar));
++        return;
++    }
++    if (response == RESPONSE_SAVE) {
++        BrowserLogin *login = findLogin(pending->origin, pending->username);
++        if (!login) {
++            login = g_new0(BrowserLogin, 1);
++            login->origin = g_strdup(pending->origin);
++            login->username = g_strdup(pending->username);
++            g_ptr_array_add(logins, login);
++        } else if (login->password) {
++            memset(login->password, 0, strlen(login->password));
++            g_free(login->password);
++        }
++        login->password = g_strdup(pending->password);
++        login->used = g_get_real_time() / G_USEC_PER_SEC;
++        save();
++    } else if (response == RESPONSE_NEVER) {
++        if (!isNever(pending->origin))
++            g_ptr_array_add(neverSites, g_strdup(pending->origin));
++        save();
++    }
++    gtk_widget_destroy(GTK_WIDGET(bar));
++}
++
++/* The browser window in front (else the first one) */
++static GtkWindow *frontWindow(void)
++{
++    GApplication *application = g_application_get_default();
++    if (!application || !GTK_IS_APPLICATION(application))
++        return NULL;
++    GtkWindow *window = gtk_application_get_active_window(GTK_APPLICATION(application));
++    if (window && BROWSER_IS_WINDOW(window))
++        return window;
++    for (GList *l = gtk_application_get_windows(GTK_APPLICATION(application)); l; l = l->next) {
++        if (BROWSER_IS_WINDOW(l->data))
++            return l->data;
++    }
++    return NULL;
++}
++
++static BrowserTab *activeTab(void)
++{
++    GtkWindow *window = frontWindow();
++    return window ? browser_window_get_active_tab(BROWSER_WINDOW(window)) : NULL;
++}
++
++static gboolean isPrivate(WebKitWebView *view)
++{
++#if GTK_CHECK_VERSION(3, 98, 0)
++    return webkit_network_session_is_ephemeral(webkit_web_view_get_network_session(view));
++#else
++    return webkit_web_view_is_ephemeral(view);
++#endif
++}
++
++static void barGone(GtkWidget *bar, BrowserTab *tab)
++{
++    if (g_object_get_data(G_OBJECT(tab), "strada-password-bar") == bar)
++        g_object_set_data(G_OBJECT(tab), "strada-password-bar", NULL);
++}
++
++static void askToSave(const char *origin, const char *username, const char *password)
++{
++    BrowserTab *tab = activeTab();
++    if (!tab) {
++        g_printerr("Strada passwords: no browser window to ask in\n");
++        return;
++    }
++    if (isPrivate(browser_tab_get_web_view(tab)))
++        return;
++    BrowserLogin *existing = loaded ? findLogin(origin, username) : NULL;
++
++    /* one question at a time on a tab: a newer one replaces it */
++    GtkWidget *old = g_object_get_data(G_OBJECT(tab), "strada-password-bar");
++    if (old)
++        gtk_widget_destroy(old);
++
++    Pending *pending = g_new0(Pending, 1);
++    pending->origin = g_strdup(origin);
++    pending->username = g_strdup(username);
++    pending->password = g_strdup(password);
++
++    GtkWidget *bar = gtk_info_bar_new_with_buttons(existing ? "_Update" : "_Save", RESPONSE_SAVE,
++        "_Never for this site", RESPONSE_NEVER, "Not _now", RESPONSE_NOT_NOW, NULL);
++    gtk_info_bar_set_message_type(GTK_INFO_BAR(bar), GTK_MESSAGE_QUESTION);
++    const char *host = strstr(origin, "://") ? strstr(origin, "://") + 3 : origin;
++    char *text;
++    if (existing)
++        text = g_markup_printf_escaped("Update the saved password for <b>%s</b> on <b>%s</b>?", *username ? username : "(no name)", host);
++    else if (*username)
++        text = g_markup_printf_escaped("Save the password for <b>%s</b> on <b>%s</b>? Strada will fill it in next time.", username, host);
++    else
++        text = g_markup_printf_escaped("Save this password for <b>%s</b>? Strada will fill it in next time.", host);
++    GtkWidget *label = gtk_label_new(NULL);
++    gtk_label_set_markup(GTK_LABEL(label), text);
++    gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
++    gtk_label_set_xalign(GTK_LABEL(label), 0);
++    g_free(text);
++    GtkWidget *icon = gtk_image_new_from_icon_name("dialog-password", GTK_ICON_SIZE_LARGE_TOOLBAR);
++    GtkWidget *content = gtk_info_bar_get_content_area(GTK_INFO_BAR(bar));
++    gtk_box_pack_start(GTK_BOX(content), icon, FALSE, FALSE, 0);
++    gtk_box_pack_start(GTK_BOX(content), label, TRUE, TRUE, 0);
++    g_signal_connect_data(bar, "response", G_CALLBACK(saveAnswered), pending, (GClosureNotify)pendingFree, 0);
++    g_object_set_data(G_OBJECT(tab), "strada-password-bar", bar);
++    g_signal_connect(bar, "destroy", G_CALLBACK(barGone), tab);
++    gtk_box_pack_start(GTK_BOX(tab), bar, FALSE, FALSE, 0);
++    gtk_box_reorder_child(GTK_BOX(tab), bar, 0);
++    /* it's put up as the form is sent: it stays through the page the login loads */
++    g_object_set_data(G_OBJECT(bar), "strada-keep-through-loads", GINT_TO_POINTER(1));
++    gtk_widget_show_all(bar);
++    gtk_info_bar_set_default_response(GTK_INFO_BAR(bar), RESPONSE_SAVE);
++}
++
++/* ---- Messages from the script ---- */
++
++static char *member(JSCValue *value, const char *name)
++{
++    JSCValue *property = jsc_value_object_get_property(value, name);
++    char *text = property && jsc_value_is_string(property) ? jsc_value_to_string(property) : NULL;
++    if (property)
++        g_object_unref(property);
++    return text;
++}
++
++/* The same login sent twice in a row (a click, then the form's submit) is
++   asked about once */
++static char *lastSent;
++
++/* The logins saved for origin, as the script wants them: [{username,
++   password}], most recent first; none for sites not filled in by
++   themselves */
++static void replyWithLogins(JSCContext *context, const char *origin, WebKitScriptMessageReply *reply)
++{
++    GString *json = g_string_new("[");
++    if (fillsByItself(origin) && ensureLoaded(FALSE)) {
++        GPtrArray *found = loginsFor(origin);
++        for (guint i = 0; i < found->len; i++) {
++            BrowserLogin *login = g_ptr_array_index(found, i);
++            JSCValue *user = jsc_value_new_string(context, login->username);
++            JSCValue *password = jsc_value_new_string(context, login->password);
++            char *userJSON = jsc_value_to_json(user, 0), *passwordJSON = jsc_value_to_json(password, 0);
++            g_string_append_printf(json, "%s{\"username\":%s,\"password\":%s}", i ? "," : "", userJSON, passwordJSON);
++            g_free(userJSON);
++            wipeString(passwordJSON);
++            g_object_unref(user);
++            g_object_unref(password);
++        }
++        g_ptr_array_free(found, TRUE);
++    }
++    g_string_append_c(json, ']');
++    JSCValue *answer = jsc_value_new_from_json(context, json->str);
++    webkit_script_message_reply_return_value(reply, answer);
++    g_object_unref(answer);
++    memset(json->str, 0, json->len);
++    g_string_free(json, TRUE);
++}
++
++/* A login page while the saved passwords are locked: the primary password
++   is asked for (once: Cancel leaves them locked until asked again from the
++   menu or Choices), then the answer goes back */
++typedef struct {
++    JSCContext *context;
++    char *origin;
++    WebKitScriptMessageReply *reply;
++} LateReply;
++
++static gboolean declinedThisSession;
++
++static gboolean answerLater(gpointer data)
++{
++    LateReply *late = data;
++    if (!declinedThisSession && !ensureLoaded(TRUE))
++        declinedThisSession = TRUE;
++    replyWithLogins(late->context, late->origin, late->reply);
++    g_object_unref(late->context);
++    g_free(late->origin);
++    webkit_script_message_reply_unref(late->reply);
++    g_free(late);
++    return G_SOURCE_REMOVE;
++}
++
++static gboolean messageReceived(WebKitUserContentManager *manager, JSCValue *value, WebKitScriptMessageReply *reply, gpointer data)
++{
++    if (!jsc_value_is_object(value))
++        return TRUE;
++    char *kind = member(value, "kind");
++    char *origin = member(value, "origin");
++    if (!kind || !origin || !strstr(origin, "://")) {
++        g_free(kind);
++        g_free(origin);
++        return TRUE;
++    }
++    ensureLoaded(FALSE);
++    static gboolean heard;
++    if (!heard) {
++        /* once, so a Log shows the login script is working */
++        heard = TRUE;
++        g_printerr("Strada passwords: the login script is running (first message: %s)\n", kind);
++    }
++
++    if (!strcmp(kind, "logins")) {
++        if (!loaded && fillsByItself(origin) && !declinedThisSession && !asking) {
++            /* locked: ask for the primary password outside this signal */
++            LateReply *late = g_new0(LateReply, 1);
++            late->context = g_object_ref(jsc_value_get_context(value));
++            late->origin = g_strdup(origin);
++            late->reply = webkit_script_message_reply_ref(reply);
++            g_idle_add(answerLater, late);
++        } else
++            replyWithLogins(jsc_value_get_context(value), origin, reply);
++    } else if (!strcmp(kind, "sent") && browser_choices_save_passwords() && (!loaded || !isNever(origin))) {
++        char *username = member(value, "username");
++        char *password = member(value, "password");
++        if (password && *password) {
++            BrowserLogin *existing = loaded ? findLogin(origin, username ? username : "") : NULL;
++            char *key = g_strdup_printf("%s\n%s\n%s", origin, username ? username : "", password);
++            if (existing && !g_strcmp0(existing->password, password)) {
++                existing->used = g_get_real_time() / G_USEC_PER_SEC;
++                save();
++            } else if (g_strcmp0(key, lastSent))
++                askToSave(origin, username ? username : "", password);
++            wipeString(lastSent);
++            lastSent = key;
++        }
++        g_free(username);
++        wipeString(password);
++    }
++    g_free(kind);
++    g_free(origin);
++    return TRUE;
++}
++
++void browser_passwords_init(WebKitUserContentManager *manager)
++{
++    WebKitUserScript *script = webkit_user_script_new_for_world(userScript, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
++        WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, WORLD, NULL, NULL);
++    webkit_user_content_manager_add_script(manager, script);
++    webkit_user_script_unref(script);
++    webkit_user_content_manager_register_script_message_handler_with_reply(manager, HANDLER, WORLD);
++    g_signal_connect(manager, "script-message-with-reply-received::" HANDLER, G_CALLBACK(messageReceived), NULL);
++}
++
++/* ---- Filling in on request (the page's menu) ---- */
++
++void browser_passwords_fill(WebKitWebView *view, const char *origin, const char *username)
++{
++    if (!ensureLoaded(TRUE))
++        return;
++    BrowserLogin *login = findLogin(origin, username);
++    char *pageOrigin = originOf(webkit_web_view_get_uri(view));
++    /* only into the site it was saved for */
++    if (login && !g_strcmp0(pageOrigin, origin)) {
++        login->used = g_get_real_time() / G_USEC_PER_SEC;
++        save();
++        char *userArgument = g_strescape(login->username, NULL), *passwordArgument = g_strescape(login->password, NULL);
++        char *code = g_strdup_printf("window.__stradaFill && window.__stradaFill(\"%s\", \"%s\")", userArgument, passwordArgument);
++        webkit_web_view_evaluate_javascript(view, code, -1, WORLD, NULL, NULL, NULL, NULL);
++        memset(code, 0, strlen(code));
++        memset(passwordArgument, 0, strlen(passwordArgument));
++        g_free(code);
++        g_free(userArgument);
++        g_free(passwordArgument);
++    }
++    g_free(pageOrigin);
++}
++
++/* ---- The Saved passwords window ---- */
++
++enum { COLUMN_SITE, COLUMN_USERNAME, COLUMN_SHOWN, COLUMN_LOGIN, COLUMNS };
++
++typedef struct {
++    GtkListStore *store;
++    GtkWidget *view;
++    GtkWidget *show;
++    GtkWidget *remove;
++    GtkWidget *primaryState;
++    GtkWidget *primaryButton;
++    GtkWidget *lockButton;
++} Manager;
++
++static GtkWidget *managerWindow;
++
++static void fillStore(Manager *m)
++{
++    gboolean show = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(m->show));
++    gtk_list_store_clear(m->store);
++    for (guint i = 0; i < logins->len; i++) {
++        BrowserLogin *login = g_ptr_array_index(logins, i);
++        GtkTreeIter iter;
++        gtk_list_store_append(m->store, &iter);
++        const char *host = strstr(login->origin, "://") ? strstr(login->origin, "://") + 3 : login->origin;
++        gtk_list_store_set(m->store, &iter, COLUMN_SITE, host, COLUMN_USERNAME, login->username,
++            COLUMN_SHOWN, show ? login->password : "••••••••", COLUMN_LOGIN, login, -1);
++    }
++}
++
++static void showToggled(GtkToggleButton *button, Manager *m)
++{
++    fillStore(m);
++}
++
++static void selectionChanged(GtkTreeSelection *selection, Manager *m)
++{
++    gtk_widget_set_sensitive(m->remove, gtk_tree_selection_count_selected_rows(selection) > 0);
++}
++
++enum { RESPONSE_REMOVE = 1, RESPONSE_REMOVE_ALL = 2, RESPONSE_FORGET_NEVER = 3 };
++
++static void managerResponse(GtkDialog *dialog, int response, Manager *m)
++{
++    if (response == RESPONSE_REMOVE) {
++        GtkTreeSelection *selection = gtk_tree_view_get_selection(GTK_TREE_VIEW(m->view));
++        GtkTreeModel *model;
++        GList *rows = gtk_tree_selection_get_selected_rows(selection, &model);
++        for (GList *l = rows; l; l = l->next) {
++            GtkTreeIter iter;
++            BrowserLogin *login = NULL;
++            if (gtk_tree_model_get_iter(model, &iter, l->data))
++                gtk_tree_model_get(model, &iter, COLUMN_LOGIN, &login, -1);
++            if (login)
++                g_ptr_array_remove(logins, login);
++        }
++        g_list_free_full(rows, (GDestroyNotify)gtk_tree_path_free);
++        save();
++        fillStore(m);
++        return;
++    }
++    if (response == RESPONSE_REMOVE_ALL) {
++#ifdef __riscos__
++        if (logins->len && gdk_riscos_ask("Remove all saved passwords?", "Remove all")) {
++#else
++        if (logins->len) {
++#endif
++            g_ptr_array_set_size(logins, 0);
++            save();
++            fillStore(m);
++        }
++        return;
++    }
++    if (response == RESPONSE_FORGET_NEVER) {
++        g_ptr_array_set_size(neverSites, 0);
++        save();
++        gtk_widget_set_sensitive(gtk_dialog_get_widget_for_response(dialog, RESPONSE_FORGET_NEVER), FALSE);
++        return;
++    }
++    gtk_widget_destroy(GTK_WIDGET(dialog));
++}
++
++/* ---- The primary password ---- */
++
++static GtkWidget *passwordEntry(GtkGrid *grid, int row, const char *label)
++{
++    GtkWidget *text = gtk_label_new_with_mnemonic(label);
++    gtk_widget_set_halign(text, GTK_ALIGN_END);
++    GtkWidget *entry = gtk_entry_new();
++    gtk_entry_set_visibility(GTK_ENTRY(entry), FALSE);
++    gtk_entry_set_input_purpose(GTK_ENTRY(entry), GTK_INPUT_PURPOSE_PASSWORD);
++    gtk_entry_set_activates_default(GTK_ENTRY(entry), TRUE);
++    gtk_entry_set_width_chars(GTK_ENTRY(entry), 28);
++    gtk_label_set_mnemonic_widget(GTK_LABEL(text), entry);
++    gtk_grid_attach(grid, text, 0, row, 1, 1);
++    gtk_grid_attach(grid, entry, 1, row, 1, 1);
++    return entry;
++}
++
++enum { RESPONSE_SET_PRIMARY = 1, RESPONSE_REMOVE_PRIMARY = 2 };
++
++/* Set, change or remove the primary password (the passwords are read in
++   and the key known already: the manager window asked) */
++static void primaryPasswordWindow(GtkWindow *parent)
++{
++    gboolean set = hasPrimary();
++    GtkWidget *dialog = gtk_dialog_new_with_buttons(set ? "Change primary password" : "Set a primary password", parent,
++        GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "_Cancel", GTK_RESPONSE_CANCEL, NULL);
++    if (set) {
++        GtkWidget *remove = gtk_dialog_add_button(GTK_DIALOG(dialog), "_Remove it", RESPONSE_REMOVE_PRIMARY);
++        gtk_button_box_set_child_secondary(GTK_BUTTON_BOX(gtk_widget_get_parent(remove)), remove, TRUE);
++    }
++    gtk_dialog_add_button(GTK_DIALOG(dialog), "_Set", RESPONSE_SET_PRIMARY);
++    gtk_dialog_set_default_response(GTK_DIALOG(dialog), RESPONSE_SET_PRIMARY);
++    gtk_window_set_resizable(GTK_WINDOW(dialog), FALSE);
++
++    GtkWidget *grid = gtk_grid_new();
++    gtk_grid_set_row_spacing(GTK_GRID(grid), 6);
++    gtk_grid_set_column_spacing(GTK_GRID(grid), 8);
++    gtk_container_set_border_width(GTK_CONTAINER(grid), 12);
++    GtkWidget *note = gtk_label_new(
++        "Strada will ask for the primary password once each time it starts, before it fills in or "
++        "shows a saved password. Nobody can read your saved passwords without it, even with a copy "
++        "of your Choices files. Choose one you'll remember: if it's forgotten, the saved passwords "
++        "can't be got back (only removed, to start again).");
++    gtk_label_set_line_wrap(GTK_LABEL(note), TRUE);
++    gtk_label_set_max_width_chars(GTK_LABEL(note), 52);
++    gtk_label_set_xalign(GTK_LABEL(note), 0);
++    gtk_grid_attach(GTK_GRID(grid), note, 0, 0, 2, 1);
++    int row = 1;
++    GtkWidget *current = set ? passwordEntry(GTK_GRID(grid), row++, "C_urrent password") : NULL;
++    GtkWidget *fresh = passwordEntry(GTK_GRID(grid), row++, "_New password");
++    GtkWidget *again = passwordEntry(GTK_GRID(grid), row++, "New password _again");
++    GtkWidget *problem = gtk_label_new(NULL);
++    gtk_label_set_xalign(GTK_LABEL(problem), 0);
++    gtk_label_set_line_wrap(GTK_LABEL(problem), TRUE);
++    gtk_grid_attach(GTK_GRID(grid), problem, 0, row++, 2, 1);
++    gtk_container_add(GTK_CONTAINER(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), grid);
++    gtk_widget_show_all(dialog);
++    gtk_widget_grab_focus(current ? current : fresh);
++
++    for (;;) {
++        int response = gtk_dialog_run(GTK_DIALOG(dialog));
++        if (response != RESPONSE_SET_PRIMARY && response != RESPONSE_REMOVE_PRIMARY)
++            break;
++        const char *problemText = NULL;
++        if (set) {
++            /* the current one, checked against PasswordKey */
++            unsigned char *data;
++            KeyState state = readKeyFile(&data);
++            gboolean right = state == KEY_WRAPPED && unwrapKey(data, gtk_entry_get_text(GTK_ENTRY(current)));
++            wipeFree(data, state == KEY_WRAPPED ? WRAPPED_LENGTH : state == KEY_PLAIN ? KEY_LENGTH : 0);
++            if (!right)
++                problemText = "The current password isn't right.";
++        }
++        const char *newText = gtk_entry_get_text(GTK_ENTRY(fresh));
++        if (!problemText && response == RESPONSE_SET_PRIMARY) {
++            if (strlen(newText) < 8)
++                problemText = "Use at least 8 characters (a few words together is easy to remember and hard to guess).";
++            else if (strcmp(newText, gtk_entry_get_text(GTK_ENTRY(again))))
++                problemText = "The new password and the one typed again aren't the same.";
++        }
++        if (problemText) {
++            char *markup = g_markup_printf_escaped("<span foreground='#b00000'>%s</span>", problemText);
++            gtk_label_set_markup(GTK_LABEL(problem), markup);
++            g_free(markup);
++            continue;
++        }
++        gboolean ok = response == RESPONSE_SET_PRIMARY ? storeKey(newText) : storeKey(NULL);
++        if (!ok) {
++            gtk_label_set_text(GTK_LABEL(problem), "Couldn't save the key (see the Log). Nothing has changed.");
++            continue;
++        }
++        break;
++    }
++    if (current)
++        gtk_entry_set_text(GTK_ENTRY(current), "");
++    gtk_entry_set_text(GTK_ENTRY(fresh), "");
++    gtk_entry_set_text(GTK_ENTRY(again), "");
++    gtk_widget_destroy(dialog);
++}
++
++static void showPrimaryState(Manager *m)
++{
++    gboolean set = hasPrimary();
++    gtk_label_set_text(GTK_LABEL(m->primaryState), set
++        ? "Primary password: on. Strada asks for it once each time it starts."
++        : "Primary password: off. Anyone with your Choices files could read these passwords.");
++    gtk_button_set_label(GTK_BUTTON(m->primaryButton), set ? "Change primary password…" : "Set a primary password…");
++    gtk_widget_set_visible(m->lockButton, set);
++}
++
++static void primaryClicked(GtkButton *button, Manager *m)
++{
++    primaryPasswordWindow(GTK_WINDOW(managerWindow));
++    showPrimaryState(m);
++}
++
++static void lockClicked(GtkButton *button, Manager *m)
++{
++    lockPasswords();
++    declinedThisSession = FALSE;
++    gtk_widget_destroy(managerWindow);
++}
++
++gboolean browser_passwords_locked(void)
++{
++    return !loaded && hasPrimary();
++}
++
++static void managerGone(gpointer data, GObject *dialog)
++{
++    g_free(data);
++    managerWindow = NULL;
++}
++
++void browser_passwords_show_manager(GtkWindow *parent)
++{
++    if (!ensureLoaded(TRUE))
++        return;
++    if (managerWindow) {
++        gtk_window_present(GTK_WINDOW(managerWindow));
++        return;
++    }
++    Manager *m = g_new0(Manager, 1);
++    GtkWidget *dialog = gtk_dialog_new_with_buttons("Saved passwords", parent, GTK_DIALOG_DESTROY_WITH_PARENT,
++        "_Remove", RESPONSE_REMOVE, "Remove _all", RESPONSE_REMOVE_ALL, "_Close", GTK_RESPONSE_CLOSE, NULL);
++    managerWindow = dialog;
++    g_object_weak_ref(G_OBJECT(dialog), managerGone, m);
++    gtk_window_set_default_size(GTK_WINDOW(dialog), 560, 360);
++
++    m->store = gtk_list_store_new(COLUMNS, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_POINTER);
++    m->view = gtk_tree_view_new_with_model(GTK_TREE_MODEL(m->store));
++    g_object_unref(m->store);
++    const char *titles[] = { "Site", "Username", "Password" };
++    for (int i = 0; i < 3; i++) {
++        GtkTreeViewColumn *column = gtk_tree_view_column_new_with_attributes(titles[i], gtk_cell_renderer_text_new(), "text", i, NULL);
++        gtk_tree_view_column_set_resizable(column, TRUE);
++        gtk_tree_view_column_set_sort_column_id(column, i);
++        gtk_tree_view_append_column(GTK_TREE_VIEW(m->view), column);
++    }
++    GtkTreeSelection *selection = gtk_tree_view_get_selection(GTK_TREE_VIEW(m->view));
++    gtk_tree_selection_set_mode(selection, GTK_SELECTION_MULTIPLE);
++    GtkWidget *scrolled = gtk_scrolled_window_new(NULL, NULL);
++    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
++    gtk_scrolled_window_set_shadow_type(GTK_SCROLLED_WINDOW(scrolled), GTK_SHADOW_IN);
++    gtk_container_add(GTK_CONTAINER(scrolled), m->view);
++
++    m->show = gtk_check_button_new_with_mnemonic("_Show passwords");
++    m->remove = gtk_dialog_get_widget_for_response(GTK_DIALOG(dialog), RESPONSE_REMOVE);
++    gtk_widget_set_sensitive(m->remove, FALSE);
++    g_signal_connect(m->show, "toggled", G_CALLBACK(showToggled), m);
++    g_signal_connect(selection, "changed", G_CALLBACK(selectionChanged), m);
++
++    GtkWidget *note = gtk_label_new(neverSites->len
++        ? "Strada also remembers the sites you said never to save passwords for."
++        : "Logins are saved when you choose Save in the bar Strada shows after you log in.");
++    gtk_label_set_line_wrap(GTK_LABEL(note), TRUE);
++    gtk_label_set_xalign(GTK_LABEL(note), 0);
++
++    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
++    gtk_container_set_border_width(GTK_CONTAINER(box), 8);
++    gtk_box_set_spacing(GTK_BOX(box), 6);
++    gtk_box_pack_start(GTK_BOX(box), scrolled, TRUE, TRUE, 0);
++    gtk_box_pack_start(GTK_BOX(box), m->show, FALSE, FALSE, 0);
++    gtk_box_pack_start(GTK_BOX(box), note, FALSE, FALSE, 0);
++
++    GtkWidget *primaryRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
++    m->primaryState = gtk_label_new(NULL);
++    gtk_label_set_line_wrap(GTK_LABEL(m->primaryState), TRUE);
++    gtk_label_set_xalign(GTK_LABEL(m->primaryState), 0);
++    m->primaryButton = gtk_button_new_with_label("");
++    m->lockButton = gtk_button_new_with_mnemonic("_Lock");
++    gtk_widget_set_tooltip_text(m->lockButton, "Forget the primary password until it's typed again");
++    g_signal_connect(m->primaryButton, "clicked", G_CALLBACK(primaryClicked), m);
++    g_signal_connect(m->lockButton, "clicked", G_CALLBACK(lockClicked), m);
++    gtk_box_pack_start(GTK_BOX(primaryRow), m->primaryState, TRUE, TRUE, 0);
++    gtk_box_pack_start(GTK_BOX(primaryRow), m->primaryButton, FALSE, FALSE, 0);
++    gtk_box_pack_start(GTK_BOX(primaryRow), m->lockButton, FALSE, FALSE, 0);
++    gtk_widget_set_margin_top(primaryRow, 6);
++    gtk_box_pack_start(GTK_BOX(box), primaryRow, FALSE, FALSE, 0);
++    if (neverSites->len) {
++        GtkWidget *forget = gtk_dialog_add_button(GTK_DIALOG(dialog), "_Forget \"never\" sites", RESPONSE_FORGET_NEVER);
++        gtk_button_box_set_child_secondary(GTK_BUTTON_BOX(gtk_widget_get_parent(forget)), forget, TRUE);
++    }
++    g_signal_connect(dialog, "response", G_CALLBACK(managerResponse), m);
++    fillStore(m);
++    gtk_widget_show_all(dialog);
++    showPrimaryState(m);
++}
+diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserPasswords.h webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserPasswords.h
+--- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserPasswords.h	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserPasswords.h	2026-11-09 15:37:58.871247695 +0000
+@@ -0,0 +1,41 @@
++/*
++ * riscos: Strada's saved passwords. A script in its own world (pages'
++ * scripts can't see it) notices logins and fills them in again; the
++ * logins are kept encrypted in <Choices$Write>.MiniBrowser.Passwords.
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause.
++ */
++#pragma once
++
++#include <gtk/gtk.h>
++#if GTK_CHECK_VERSION(3, 98, 0)
++#include <webkit/webkit.h>
++#else
++#include <webkit2/webkit2.h>
++#endif
++
++G_BEGIN_DECLS
++
++typedef struct {
++    char *origin;   /* scheme://host[:port], as the page's location.origin */
++    char *username;
++    char *password;
++    gint64 used;    /* last saved or filled in: seconds since 1970 */
++} BrowserLogin;
++
++/* The script and its message handler, in every page of manager's views */
++void browser_passwords_init(WebKitUserContentManager *manager);
++
++/* The logins saved for the origin of uri, most recently used first
++   (a new array of borrowed BrowserLogin pointers; free the array only) */
++GPtrArray *browser_passwords_for_uri(const char *uri);
++
++/* Fill username and password in on view's page (its main frame) */
++void browser_passwords_fill(WebKitWebView *view, const char *origin, const char *username);
++
++/* TRUE while a primary password is set and hasn't been given yet */
++gboolean browser_passwords_locked(void);
++
++/* The Saved passwords window (asks for the primary password first) */
++void browser_passwords_show_manager(GtkWindow *parent);
++
++G_END_DECLS
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserPlaces.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserPlaces.c
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserPlaces.c	1970-01-01 01:00:00.000000000 +0100
 +++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserPlaces.c	2026-11-07 23:22:09.623436678 +0000
@@ -10304,8 +11978,95 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserPlaces.h webkitgtk-
 +G_END_DECLS
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c	2024-03-16 06:45:51.328670000 +0000
-+++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c	2026-11-07 23:05:58.637624841 +0000
-@@ -619,6 +619,22 @@
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c	2026-11-09 15:48:23.995164395 +0000
+@@ -30,6 +30,9 @@
+ 
+ #include "BrowserSearchBox.h"
+ #include "BrowserWindow.h"
++#ifdef __riscos__
++#include "BrowserChoices.h"
++#endif
+ #include <string.h>
+ 
+ enum {
+@@ -55,6 +58,9 @@
+     GtkWidget *titleBox;
+     GtkWidget *titleLabel;
+     GtkWidget *titleSpinner;
++#ifdef __riscos__
++    GtkWidget *titleIcon; /* the site's icon (favicon) */
++#endif
+     GtkWidget *titleAudioButton;
+     GtkWidget *titleCloseButton;
+ };
+@@ -104,8 +110,40 @@
+     const char *title = webkit_web_view_get_title(webView);
+     if (title && *title)
+         gtk_label_set_text(GTK_LABEL(tab->titleLabel), title);
++#ifdef __riscos__
++    /* riscos: the whole title when the pointer rests on a tab */
++    gtk_widget_set_tooltip_text(tab->titleBox, title && *title ? title : NULL);
++#endif
++}
++
++#if defined(__riscos__) && !GTK_CHECK_VERSION(3, 98, 0)
++/* riscos: the site's icon on its tab (the address bar shows the padlock);
++   the spinner takes its place while the page loads */
++static void showTitleIcon(BrowserTab *tab)
++{
++    cairo_surface_t *surface = webkit_web_view_get_favicon(tab->webView);
++    GdkPixbuf *icon = NULL;
++    if (surface && !webkit_web_view_is_loading(tab->webView)) {
++        int width = cairo_image_surface_get_width(surface);
++        int height = cairo_image_surface_get_height(surface);
++        GdkPixbuf *full = width > 0 && height > 0 ? gdk_pixbuf_get_from_surface(surface, 0, 0, width, height) : NULL;
++        if (full) {
++            icon = gdk_pixbuf_scale_simple(full, 16, 16, GDK_INTERP_BILINEAR);
++            g_object_unref(full);
++        }
++    }
++    gtk_image_set_from_pixbuf(GTK_IMAGE(tab->titleIcon), icon);
++    gtk_widget_set_visible(tab->titleIcon, icon != NULL);
++    if (icon)
++        g_object_unref(icon);
+ }
+ 
++static void faviconChanged(WebKitWebView *webView, GParamSpec *pspec, BrowserTab *tab)
++{
++    showTitleIcon(tab);
++}
++#endif
++
+ static void isLoadingChanged(WebKitWebView *webView, GParamSpec *paramSpec, BrowserTab *tab)
+ {
+     if (webkit_web_view_is_loading(webView)) {
+@@ -115,6 +153,9 @@
+         gtk_spinner_stop(GTK_SPINNER(tab->titleSpinner));
+         gtk_widget_hide(tab->titleSpinner);
+     }
++#if defined(__riscos__) && !GTK_CHECK_VERSION(3, 98, 0)
++    showTitleIcon(tab);
++#endif
+ }
+ 
+ static gboolean decidePolicy(WebKitWebView *webView, WebKitPolicyDecision *decision, WebKitPolicyDecisionType decisionType, BrowserTab *tab)
+@@ -136,6 +177,15 @@
+ #if !GTK_CHECK_VERSION(3, 98, 5)
+ static void removeChildIfInfoBar(GtkWidget *child, GtkContainer *tab)
+ {
++#ifdef __riscos__
++    /* riscos: the "Save password?" bar is put up as a login form is sent,
++       so it stays through the page that the login loads */
++    int keep = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(child), "strada-keep-through-loads"));
++    if (keep > 0) {
++        g_object_set_data(G_OBJECT(child), "strada-keep-through-loads", GINT_TO_POINTER(keep - 1));
++        return;
++    }
++#endif
+     if (GTK_IS_INFO_BAR(child))
+         gtk_container_remove(tab, child);
+ }
+@@ -619,6 +669,22 @@
      gtk_widget_show(overlay);
  #endif
  
@@ -10328,7 +12089,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.4
      tab->statusLabel = gtk_label_new(NULL);
      gtk_widget_set_halign(tab->statusLabel, GTK_ALIGN_START);
      gtk_widget_set_valign(tab->statusLabel, GTK_ALIGN_END);
-@@ -627,6 +643,7 @@
+@@ -627,6 +693,7 @@
      gtk_widget_set_margin_top(tab->statusLabel, 1);
      gtk_widget_set_margin_bottom(tab->statusLabel, 1);
      gtk_overlay_add_overlay(GTK_OVERLAY(overlay), tab->statusLabel);
@@ -10336,7 +12097,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.4
  
      tab->fullScreenMessageLabel = gtk_label_new(NULL);
      gtk_widget_set_halign(tab->fullScreenMessageLabel, GTK_ALIGN_CENTER);
-@@ -651,6 +668,13 @@
+@@ -651,6 +718,13 @@
      gtk_container_add(GTK_CONTAINER(overlay), GTK_WIDGET(tab->webView));
      gtk_widget_show(GTK_WIDGET(tab->webView));
  #endif
@@ -10350,7 +12111,27 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.4
  
      tab->titleBox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
  
-@@ -763,8 +787,70 @@
+@@ -665,8 +739,19 @@
+     gtk_box_pack_start(GTK_BOX(hbox), tab->titleSpinner, FALSE, FALSE, 0);
+ #endif
+ 
++#if defined(__riscos__) && !GTK_CHECK_VERSION(3, 98, 0)
++    tab->titleIcon = gtk_image_new();
++    gtk_box_pack_start(GTK_BOX(hbox), tab->titleIcon, FALSE, FALSE, 0);
++    g_signal_connect(tab->webView, "notify::favicon", G_CALLBACK(faviconChanged), tab);
++#endif
++
+     tab->titleLabel = gtk_label_new(NULL);
+     gtk_label_set_ellipsize(GTK_LABEL(tab->titleLabel), PANGO_ELLIPSIZE_END);
++#ifdef __riscos__
++    /* riscos: tabs stay a readable width however long the page's title */
++    gtk_label_set_width_chars(GTK_LABEL(tab->titleLabel), 8);
++    gtk_label_set_max_width_chars(GTK_LABEL(tab->titleLabel), 24);
++#endif
+     gtk_label_set_single_line_mode(GTK_LABEL(tab->titleLabel), TRUE);
+ #if GTK_CHECK_VERSION(3, 98, 5)
+     gtk_box_append(GTK_BOX(hbox), tab->titleLabel);
+@@ -763,8 +848,70 @@
              G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY));
  }
  
@@ -10364,7 +12145,8 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.4
 +     - a name with a dot and no spaces (bbc.co.uk, news.bbc.co.uk/sport):
 +       https://name; localhost and IP addresses: http://, as local servers
 +       seldom have certificates;
-+     - anything else (words, a name with spaces): a search, with DuckDuckGo.
++     - anything else (words, a name with spaces): a search, with the
++       search engine set in Choices (DuckDuckGo to start with).
 +   The returned string is newly allocated. */
 +static gboolean isHostWithPort(const char *text, const char *host)
 +{
@@ -10383,7 +12165,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.4
 +}
 +
 +static char *typedTextToURI(const char *typed)
- {
++{
 +    static const char *const schemesWithoutSlashes[] = { "about:", "data:", "javascript:", "mailto:", "view-source:", "webkit:", "file:", NULL };
 +    char *text = g_strstrip(g_strdup(typed));
 +    char *uri;
@@ -10401,9 +12183,8 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.4
 +    else if (strchr(text, '.') && !strchr(text, ' '))
 +        uri = g_strconcat("https://", text, NULL);
 +    else {
-+        char *query = g_uri_escape_string(text, NULL, FALSE);
-+        uri = g_strconcat("https://duckduckgo.com/?q=", query, NULL);
-+        g_free(query);
++        /* with the search engine chosen in Choices (DuckDuckGo unless set) */
++        uri = browser_choices_search_uri(text);
 +    }
 +    if (!uri)
 +        uri = g_strdup(text);
@@ -10413,7 +12194,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.4
 +#endif
 +
 +static char *getInternalURI(const char *typedURI)
-+{
+ {
 +#ifdef __riscos__
 +    g_autofree char *uri = typedTextToURI(typedURI);
 +#else
@@ -10422,7 +12203,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.4
      if (g_str_equal(uri, "about:gpu"))
          return g_strdup("webkit://gpu");
  
-@@ -816,8 +902,13 @@
+@@ -816,8 +963,13 @@
  {
      g_return_if_fail(BROWSER_IS_TAB(tab));
  
@@ -10438,24 +12219,27 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.4
  void browser_tab_toggle_inspector(BrowserTab *tab)
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c	2024-03-16 06:45:51.328670000 +0000
-+++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c	2026-11-08 08:33:54.685095604 +0000
-@@ -33,6 +33,9 @@
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c	2026-11-09 16:18:48.641865585 +0000
+@@ -33,6 +33,11 @@
  #include "BrowserDownloadsBar.h"
  #include "BrowserSettingsDialog.h"
  #include "BrowserTab.h"
 +#ifdef __riscos__
++#include "BrowserChoices.h"
++#include "BrowserPasswords.h"
 +#include "BrowserPlaces.h"
 +#endif
  #include <gdk/gdkkeysyms.h>
  #include <string.h>
  
-@@ -67,13 +70,21 @@
+@@ -67,13 +72,22 @@
      guint resetEntryProgressTimeoutId;
      gchar *sessionFile;
      GdkRGBA backgroundColor;
 +#ifdef __riscos__
 +    GMenu *bookmarksMenu;
 +    GMenu *historyMenu;
++    GtkWidget *menuButton;
 +#endif
  };
  
@@ -10471,7 +12255,43 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  static const gdouble minimumZoomLevel = 0.5;
  static const gdouble maximumZoomLevel = 3;
  static const gdouble defaultZoomLevel = 1;
-@@ -379,6 +390,9 @@
+@@ -81,6 +95,8 @@
+ 
+ G_DEFINE_TYPE(BrowserWindow, browser_window, GTK_TYPE_APPLICATION_WINDOW)
+ 
++static void updateUriEntryIcon(BrowserWindow *);
++
+ static char *getExternalURI(const char *uri)
+ {
+     /* From the user point of view we support about: prefix. */
+@@ -143,6 +159,16 @@
+     gtk_widget_show(window->settingsDialog);
+ }
+ 
++#ifdef __riscos__
++/* riscos: Choices... (the icon bar menu's too): Strada's own short list;
++   WebKit's long one (settingsCallback) is its Advanced... button */
++static void choicesCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
++{
++    BrowserWindow *window = BROWSER_WINDOW(userData);
++    browser_choices_show(GTK_WINDOW(window), window->activeTab ? browser_tab_get_web_view(window->activeTab) : NULL);
++}
++#endif
++
+ static void webViewURIChanged(WebKitWebView *webView, GParamSpec *pspec, BrowserWindow *window)
+ {
+     char *externalURI = getExternalURI(webkit_web_view_get_uri(webView));
+@@ -152,6 +178,9 @@
+     gtk_entry_set_text(GTK_ENTRY(window->uriEntry), externalURI ? externalURI : "");
+ #endif
+     g_free(externalURI);
++#ifdef __riscos__
++    updateUriEntryIcon(window);
++#endif
+ }
+ 
+ static void webViewTitleChanged(WebKitWebView *webView, GParamSpec *pspec, BrowserWindow *window)
+@@ -379,6 +408,9 @@
  {
      BrowserWindow *window = BROWSER_WINDOW(userData);
      browserWindowSaveSession(window);
@@ -10481,7 +12301,92 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  
      GSList *webViews = NULL;
      int n = gtk_notebook_get_n_pages(GTK_NOTEBOOK(window->notebook));
-@@ -548,6 +562,13 @@
+@@ -508,10 +540,84 @@
+     return FALSE;
+ }
+ 
++#ifdef __riscos__
++/* riscos: why a page couldn't be opened, in plain words, and what to try */
++static void explainLoadError(const GError *error, const char *host, const char **headline, const char **advice)
++{
++    *headline = "Strada couldn't open this page.";
++    *advice = "Check the address, then try again.";
++    if (error->domain == G_RESOLVER_ERROR
++        || (error->domain == G_IO_ERROR && error->code == G_IO_ERROR_HOST_NOT_FOUND)) {
++        *headline = "Strada couldn't find this site.";
++        *advice = "Check the address is spelt right, and that this computer is on the internet.";
++    } else if (error->domain == G_IO_ERROR && error->code == G_IO_ERROR_CONNECTION_REFUSED) {
++        *headline = "The site refused the connection.";
++        *advice = "It may be down for a while. Try again in a few minutes.";
++    } else if (error->domain == G_IO_ERROR && error->code == G_IO_ERROR_TIMED_OUT) {
++        *headline = "The site took too long to answer.";
++        *advice = "It may be busy, or the connection slow. Try again.";
++    } else if (error->domain == G_IO_ERROR && (error->code == G_IO_ERROR_NETWORK_UNREACHABLE || error->code == G_IO_ERROR_HOST_UNREACHABLE)) {
++        *headline = "This computer isn't connected to the internet.";
++        *advice = "Check the network cable or Wi-Fi, and the network settings in !Configure.";
++    } else if (error->domain == G_TLS_ERROR) {
++        *headline = "Strada couldn't make a secure connection to this site.";
++        *advice = "The site may be using an old kind of security. Check the date and time on this computer, then try again.";
++    } else if (error->domain == WEBKIT_NETWORK_ERROR && error->code == WEBKIT_NETWORK_ERROR_FILE_DOES_NOT_EXIST) {
++        *headline = "There is no file at this address.";
++        *advice = "Check the file's name and where it is.";
++    } else if (error->domain == WEBKIT_NETWORK_ERROR && error->code == WEBKIT_NETWORK_ERROR_UNKNOWN_PROTOCOL) {
++        *headline = "Strada can't open this kind of address.";
++        *advice = "Addresses usually start with https:// or http://.";
++    }
++}
++
++/* A page saying what went wrong, with a Try again button, in place of the
++   blank page (the address stays the one that failed, so Reload works too) */
++static gboolean showLoadError(WebKitWebView *webView, const char *failingURI, GError *error)
++{
++    /* Not errors to show: stopped, replaced by another load, or a download */
++    if ((error->domain == WEBKIT_NETWORK_ERROR && error->code == WEBKIT_NETWORK_ERROR_CANCELLED)
++        || (error->domain == WEBKIT_POLICY_ERROR && error->code == WEBKIT_POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE)
++        || (error->domain == WEBKIT_PLUGIN_ERROR && error->code == WEBKIT_PLUGIN_ERROR_WILL_HANDLE_LOAD)
++        || (error->domain == WEBKIT_POLICY_ERROR && error->code == WEBKIT_POLICY_ERROR_CANNOT_SHOW_MIME_TYPE))
++        return FALSE;
++
++    GUri *parsed = g_uri_parse(failingURI, G_URI_FLAGS_NONE, NULL);
++    char *host = g_strdup(parsed && g_uri_get_host(parsed) ? g_uri_get_host(parsed) : failingURI);
++    if (parsed)
++        g_uri_unref(parsed);
++    const char *headline, *advice;
++    explainLoadError(error, host, &headline, &advice);
++
++    char *html = g_markup_printf_escaped(
++        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Can't open %s</title><style>"
++        "body{font-family:sans-serif;background:#f4f4f4;color:#222;margin:0}"
++        ".box{max-width:36em;margin:12vh auto;padding:2em 2.5em;background:#fff;border:1px solid #ccc;border-radius:6px}"
++        "h1{font-size:1.5em;margin:0 0 .6em}p{line-height:1.45}"
++        ".site{font-weight:bold;word-break:break-all}"
++        "a.button{display:inline-block;margin-top:1em;padding:.5em 1.4em;background:#2a62b8;color:#fff;border-radius:4px;text-decoration:none;font-weight:bold}"
++        "a.button:focus,a.button:hover{background:#1d4c94}"
++        "details{margin-top:1.6em;color:#666;font-size:.9em}"
++        "</style></head><body><div class=\"box\"><h1>%s</h1>"
++        "<p class=\"site\">%s</p><p>%s</p>"
++        "<a class=\"button\" href=\"%s\">Try again</a>"
++        "<details><summary>Details</summary><p>%s</p></details></div></body></html>",
++        host, headline, failingURI, advice, failingURI, error->message);
++    webkit_web_view_load_alternate_html(webView, html, failingURI, NULL);
++    g_free(html);
++    g_free(host);
++    return TRUE;
++}
++#endif
++
+ static gboolean webViewLoadFailed(WebKitWebView *webView, WebKitLoadEvent loadEvent, const char *failingURI, GError *error, BrowserWindow *window)
+ {
+     gtk_entry_set_progress_fraction(GTK_ENTRY(window->uriEntry), 0.);
++#ifdef __riscos__
++    return showLoadError(webView, failingURI, error);
++#else
+     return FALSE;
++#endif
+ }
+ 
+ static gboolean webViewDecidePolicy(WebKitWebView *webView, WebKitPolicyDecision *decision, WebKitPolicyDecisionType decisionType, BrowserWindow *window)
+@@ -548,6 +654,13 @@
  
  static void webViewMouseTargetChanged(WebKitWebView *webView, WebKitHitTestResult *hitTestResult, guint mouseModifiers, BrowserWindow *window)
  {
@@ -10495,7 +12400,96 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
      if (!webkit_hit_test_result_context_is_link(hitTestResult)) {
          browserWindowSetStatusText(window, NULL);
          return;
-@@ -783,7 +804,13 @@
+@@ -637,6 +750,44 @@
+     browserWindowUpdateZoomActions(window);
+ }
+ 
++#ifdef __riscos__
++/* riscos: the address bar's left icon says how private the page is (the
++   site's own icon is on its tab): a closed padlock for https with a
++   trusted certificate, a warning for a certificate that isn't trusted, an
++   open padlock for http, a page for files; nothing for blank pages, or an
++   https page not (yet) reached */
++static void updateUriEntryIcon(BrowserWindow *window)
++{
++    GtkEntry *entry = GTK_ENTRY(window->uriEntry);
++    WebKitWebView *webView = window->activeTab ? browser_tab_get_web_view(window->activeTab) : NULL;
++    const char *uri = webView ? webkit_web_view_get_uri(webView) : NULL;
++    const char *icon = NULL;
++    char *tip = NULL;
++    if (uri && g_str_has_prefix(uri, "https:")) {
++        GTlsCertificate *certificate = NULL;
++        GTlsCertificateFlags errors = 0;
++        gboolean known = webkit_web_view_get_tls_info(webView, &certificate, &errors);
++        if (known && errors) {
++            icon = "dialog-warning-symbolic";
++            tip = g_strdup("Not secure: this site's certificate isn't trusted, so it may not be the site it says it is");
++        } else if (known) {
++            /* (nothing until the connection is made: a page that couldn't
++               be reached, or is still on its way, isn't shown as secure) */
++            icon = "changes-prevent-symbolic";
++            tip = g_strdup("Secure connection: what you send and see here is private between you and the site");
++        }
++    } else if (uri && g_str_has_prefix(uri, "http:")) {
++        icon = "changes-allow-symbolic";
++        tip = g_strdup("Not secure: what you send and see here could be read by others on the way. Don't type passwords here.");
++    } else if (uri && g_str_has_prefix(uri, "file:")) {
++        icon = "text-x-generic-symbolic";
++        tip = g_strdup("A page from a file on this computer");
++    }
++    gtk_entry_set_icon_from_icon_name(entry, GTK_ENTRY_ICON_PRIMARY, icon);
++    gtk_entry_set_icon_tooltip_text(entry, GTK_ENTRY_ICON_PRIMARY, tip);
++    g_free(tip);
++}
++#else
+ static void updateUriEntryIcon(BrowserWindow *window)
+ {
+     GtkEntry *entry = GTK_ENTRY(window->uriEntry);
+@@ -649,6 +800,7 @@
+     else
+         gtk_entry_set_icon_from_icon_name(entry, GTK_ENTRY_ICON_PRIMARY, "document-new");
+ }
++#endif
+ 
+ static void faviconChanged(WebKitWebView *webView, GParamSpec *paramSpec, BrowserWindow *window)
+ {
+@@ -752,6 +904,9 @@
+ #endif
+     GAction *action = g_action_map_lookup_action(G_ACTION_MAP(window), "stop-load");
+     g_simple_action_set_enabled(G_SIMPLE_ACTION(action), isLoading);
++#ifdef __riscos__
++    gtk_widget_set_tooltip_text(window->reloadOrStopButton, isLoading ? "Stop loading this page (Escape)" : "Reload this page (F5)");
++#endif
+ }
+ 
+ static void zoomInCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
+@@ -770,6 +925,25 @@
+     webkit_web_view_set_zoom_level(webView, defaultZoomLevel);
+ }
+ 
++#ifdef __riscos__
++/* riscos: Ctrl+Page Down and Ctrl+Page Up go round the tabs (GTK keeps Ctrl+Tab for moving between controls) */
++static void nextTabCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
++{
++    GtkNotebook *notebook = GTK_NOTEBOOK(BROWSER_WINDOW(userData)->notebook);
++    int count = gtk_notebook_get_n_pages(notebook);
++    if (count > 1)
++        gtk_notebook_set_current_page(notebook, (gtk_notebook_get_current_page(notebook) + 1) % count);
++}
++
++static void previousTabCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
++{
++    GtkNotebook *notebook = GTK_NOTEBOOK(BROWSER_WINDOW(userData)->notebook);
++    int count = gtk_notebook_get_n_pages(notebook);
++    if (count > 1)
++        gtk_notebook_set_current_page(notebook, (gtk_notebook_get_current_page(notebook) + count - 1) % count);
++}
++#endif
++
+ static void searchCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
+ {
+     browser_tab_start_search(BROWSER_WINDOW(userData)->activeTab);
+@@ -783,7 +957,13 @@
          return;
  
      browser_window_append_view(window, WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,
@@ -10509,7 +12503,61 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  #if GTK_CHECK_VERSION(3, 98, 0)
          "network-session", window->networkSession,
  #endif
-@@ -1250,6 +1277,210 @@
+@@ -873,7 +1053,13 @@
+ {
+     BrowserWindow *window = BROWSER_WINDOW(userData);
+     WebKitWebView *webView = browser_tab_get_web_view(window->activeTab);
++#ifdef __riscos__
++    char *home = browser_choices_home_page();
++    webkit_web_view_load_uri(webView, home);
++    g_free(home);
++#else
+     webkit_web_view_load_uri(webView, BROWSER_DEFAULT_URL);
++#endif
+ }
+ 
+ static void toggleFullScreen(GSimpleAction *action, GVariant *parameter, gpointer userData)
+@@ -1052,6 +1238,12 @@
+     TOOLBAR_BUTTON_MENU
+ } ToolbarButtonType;
+ 
++#ifdef __riscos__
++/* riscos: toolbar pictures big enough to hit easily with a mouse */
++#define TOOLBAR_ICON_SIZE GTK_ICON_SIZE_LARGE_TOOLBAR
++#else
++#define TOOLBAR_ICON_SIZE GTK_ICON_SIZE_MENU
++#endif
+ static GtkWidget *addToolbarButton(GtkWidget *box, ToolbarButtonType type, const char *iconName, const char *actionName)
+ {
+     GtkWidget *button;
+@@ -1060,7 +1252,7 @@
+ #if GTK_CHECK_VERSION(3, 98, 5)
+         button = gtk_button_new_from_icon_name(iconName);
+ #else
+-        button = gtk_button_new_from_icon_name(iconName, GTK_ICON_SIZE_MENU);
++        button = gtk_button_new_from_icon_name(iconName, TOOLBAR_ICON_SIZE);
+ #endif
+         break;
+     case TOOLBAR_BUTTON_TOGGLE:
+@@ -1068,7 +1260,7 @@
+ #if GTK_CHECK_VERSION(3, 98, 5)
+         gtk_button_set_icon_name(GTK_BUTTON(button), iconName);
+ #else
+-        gtk_button_set_image(GTK_BUTTON(button), gtk_image_new_from_icon_name(iconName, GTK_ICON_SIZE_MENU));
++        gtk_button_set_image(GTK_BUTTON(button), gtk_image_new_from_icon_name(iconName, TOOLBAR_ICON_SIZE));
+ #endif
+         break;
+     case TOOLBAR_BUTTON_MENU:
+@@ -1076,7 +1268,7 @@
+ #if GTK_CHECK_VERSION(3, 98, 5)
+         gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(button), iconName);
+ #else
+-        gtk_button_set_image(GTK_BUTTON(button), gtk_image_new_from_icon_name(iconName, GTK_ICON_SIZE_MENU));
++        gtk_button_set_image(GTK_BUTTON(button), gtk_image_new_from_icon_name(iconName, TOOLBAR_ICON_SIZE));
+ #endif
+ 
+         break;
+@@ -1250,6 +1442,282 @@
  #endif
  }
  
@@ -10625,6 +12673,8 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
 +{
 +    if (event == WEBKIT_LOAD_COMMITTED && !isEphemeral(webView))
 +        browser_places_visited(webkit_web_view_get_uri(webView), webkit_web_view_get_title(webView));
++    if (event == WEBKIT_LOAD_COMMITTED || event == WEBKIT_LOAD_FINISHED)
++        updateUriEntryIcon(window);
 +}
 +
 +static void webViewTitleChangedForHistory(WebKitWebView *webView, GParamSpec *pspec, BrowserWindow *window)
@@ -10656,6 +12706,78 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
 +    browserWindowRefreshPlacesMenus(BROWSER_WINDOW(userData));
 +}
 +
++/* The Menu button anywhere on the page gives Strada's menu, as RISC OS
++   programs do: after WebKit's items for what's under the pointer, the
++   page's bookmark, Bookmarks, History, New Tab, Find, Print, Choices */
++static WebKitContextMenuItem *actionItem(BrowserWindow *window, const char *action, const char *label, GVariant *target)
++{
++    return webkit_context_menu_item_new_from_gaction(g_action_map_lookup_action(G_ACTION_MAP(window), action), label, target);
++}
++
++static WebKitContextMenu *placesSubmenu(BrowserWindow *window, const GPtrArray *places, guint most, const char *none)
++{
++    WebKitContextMenu *submenu = webkit_context_menu_new();
++    for (guint i = 0; i < places->len && i < most; i++) {
++        char *label = placeLabel(g_ptr_array_index(places, i));
++        webkit_context_menu_append(submenu, actionItem(window, "open-place", label, g_variant_new_string(((BrowserPlace *)g_ptr_array_index(places, i))->uri)));
++        g_free(label);
++    }
++    if (!places->len)
++        webkit_context_menu_append(submenu, actionItem(window, "nothing", none, NULL));
++    return submenu;
++}
++
++static void appendStradaMenuItems(BrowserWindow *window, WebKitWebView *webView, WebKitContextMenu *menu)
++{
++    const char *uri = webkit_web_view_get_uri(webView);
++    webkit_context_menu_append(menu, webkit_context_menu_item_new_separator());
++    webkit_context_menu_append(menu, actionItem(window, "bookmark-page", browser_places_is_bookmarked(uri) ? "Remove bookmark" : "Bookmark this page", NULL));
++    webkit_context_menu_append(menu, webkit_context_menu_item_new_with_submenu("Bookmarks",
++        placesSubmenu(window, browser_places_bookmarks(), 40, "(No bookmarks yet)")));
++    webkit_context_menu_append(menu, webkit_context_menu_item_new_with_submenu("History",
++        placesSubmenu(window, browser_places_history(), 20, "(No history)")));
++    webkit_context_menu_append(menu, webkit_context_menu_item_new_separator());
++    webkit_context_menu_append(menu, actionItem(window, "new-tab", "New tab", NULL));
++    webkit_context_menu_append(menu, actionItem(window, "find", "Find in page...", NULL));
++    webkit_context_menu_append(menu, actionItem(window, "print", "Print...", NULL));
++    webkit_context_menu_append(menu, webkit_context_menu_item_new_separator());
++    /* Saved logins for this site: choose one to fill it in */
++    GPtrArray *saved = browser_passwords_for_uri(uri);
++    WebKitContextMenu *passwords = webkit_context_menu_new();
++    for (guint i = 0; i < saved->len && i < 20; i++) {
++        BrowserLogin *login = g_ptr_array_index(saved, i);
++        char *label = g_strdup_printf("Fill in %s", *login->username ? login->username : "(no name)");
++        webkit_context_menu_append(passwords, actionItem(window, "fill-login", label, g_variant_new("(ss)", login->origin, login->username)));
++        g_free(label);
++    }
++    if (saved->len)
++        webkit_context_menu_append(passwords, webkit_context_menu_item_new_separator());
++    webkit_context_menu_append(passwords, actionItem(window, "show-passwords",
++        browser_passwords_locked() ? "Unlock saved passwords..." : "Saved passwords...", NULL));
++    g_ptr_array_free(saved, TRUE);
++    webkit_context_menu_append(menu, webkit_context_menu_item_new_with_submenu("Passwords", passwords));
++    webkit_context_menu_append(menu, actionItem(window, "preferences", "Choices...", NULL));
++}
++
++static void fillLoginCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
++{
++    BrowserWindow *window = BROWSER_WINDOW(userData);
++    const char *origin = NULL, *username = NULL;
++    g_variant_get(parameter, "(&s&s)", &origin, &username);
++    if (window->activeTab)
++        browser_passwords_fill(browser_tab_get_web_view(window->activeTab), origin, username);
++}
++
++static void showPasswordsCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
++{
++    browser_passwords_show_manager(GTK_WINDOW(userData));
++}
++
++BrowserTab *browser_window_get_active_tab(BrowserWindow *window)
++{
++    return window->activeTab;
++}
++
 +#if GTK_CHECK_VERSION(3, 98, 0)
 +static gboolean webViewContextMenu(WebKitWebView *webView, WebKitContextMenu *menu, WebKitHitTestResult *hitTest, BrowserWindow *window)
 +#else
@@ -10666,23 +12788,21 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
 +    /* riscos-gtk's Menu click can reach WebKit with a position that hits the
 +       page rather than the link the pointer is over (the status bar shows
 +       that link): use the link last hovered over */
-+    if (!webkit_hit_test_result_context_is_link(hitTest)) {
++    if (!webkit_hit_test_result_context_is_link(hitTest))
 +        hitTest = g_object_get_data(G_OBJECT(webView), "riscos-hover-link");
-+        if (!hitTest)
-+            return FALSE;
-+    }
-+    const char *linkURI = webkit_hit_test_result_get_link_uri(hitTest);
-+    if (!linkURI)
-+        return FALSE;
-+    const char *linkLabel = webkit_hit_test_result_get_link_label(hitTest);
-+    if (!linkLabel)
-+        linkLabel = webkit_hit_test_result_get_link_title(hitTest);
++    const char *linkURI = hitTest ? webkit_hit_test_result_get_link_uri(hitTest) : NULL;
++    if (linkURI) {
++        const char *linkLabel = webkit_hit_test_result_get_link_label(hitTest);
++        if (!linkLabel)
++            linkLabel = webkit_hit_test_result_get_link_title(hitTest);
 +
-+    GAction *newTab = g_action_map_lookup_action(G_ACTION_MAP(window), "open-in-new-tab");
-+    webkit_context_menu_insert(menu, webkit_context_menu_item_new_from_gaction(newTab, "Open Link in New Tab", g_variant_new_string(linkURI)), 0);
-+    GAction *bookmark = g_action_map_lookup_action(G_ACTION_MAP(window), "bookmark-link");
-+    webkit_context_menu_append(menu, webkit_context_menu_item_new_separator());
-+    webkit_context_menu_append(menu, webkit_context_menu_item_new_from_gaction(bookmark, "Bookmark Link", g_variant_new("(ss)", linkURI, linkLabel ? linkLabel : "")));
++        GAction *newTab = g_action_map_lookup_action(G_ACTION_MAP(window), "open-in-new-tab");
++        webkit_context_menu_insert(menu, webkit_context_menu_item_new_from_gaction(newTab, "Open Link in New Tab", g_variant_new_string(linkURI)), 0);
++        GAction *bookmark = g_action_map_lookup_action(G_ACTION_MAP(window), "bookmark-link");
++        webkit_context_menu_append(menu, webkit_context_menu_item_new_separator());
++        webkit_context_menu_append(menu, webkit_context_menu_item_new_from_gaction(bookmark, "Bookmark Link", g_variant_new("(ss)", linkURI, linkLabel ? linkLabel : "")));
++    }
++    appendStradaMenuItems(window, webView, menu);
 +    return FALSE;
 +}
 +
@@ -10720,7 +12840,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint tabIndex, BrowserWindow *window)
  {
      if (window->activeTab == tab)
-@@ -1292,6 +1523,11 @@
+@@ -1292,6 +1760,11 @@
      g_signal_connect(webView, "load-failed", G_CALLBACK(webViewLoadFailed), window);
      g_signal_connect(webView, "decide-policy", G_CALLBACK(webViewDecidePolicy), window);
      g_signal_connect(webView, "mouse-target-changed", G_CALLBACK(webViewMouseTargetChanged), window);
@@ -10732,7 +12852,20 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
      g_signal_connect(webView, "notify::zoom-level", G_CALLBACK(webViewZoomLevelChanged), window);
      g_signal_connect(webView, "notify::favicon", G_CALLBACK(faviconChanged), window);
      g_signal_connect(webView, "enter-fullscreen", G_CALLBACK(webViewEnterFullScreen), window);
-@@ -1341,6 +1577,18 @@
+@@ -1313,7 +1786,12 @@
+ 
+ static void browserWindowTabAddedOrRemoved(GtkNotebook *notebook, BrowserTab *tab, guint tabIndex, BrowserWindow *window)
+ {
++#ifdef __riscos__
++    /* riscos: the tabs are always shown, so where a new one goes is clear */
++    gtk_notebook_set_show_tabs(GTK_NOTEBOOK(window->notebook), TRUE);
++#else
+     gtk_notebook_set_show_tabs(GTK_NOTEBOOK(window->notebook), gtk_notebook_get_n_pages(notebook) > 1);
++#endif
+ }
+ 
+ static void browserWindowBuildPopoverMenu(BrowserWindow *window, GtkWidget *parent)
+@@ -1341,11 +1819,36 @@
      g_object_unref(sectionItem);
      g_object_unref(section);
  
@@ -10740,18 +12873,36 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
 +    section = g_menu_new();
 +    window->bookmarksMenu = g_menu_new();
 +    window->historyMenu = g_menu_new();
++    g_menu_append(section, "New _Tab", "win.new-tab");
++    g_menu_append(section, "New _Private Window", "win.open-private-window");
++    g_menu_append_section(menu, NULL, G_MENU_MODEL(section));
++    g_object_unref(section);
++    section = g_menu_new();
 +    g_menu_append_submenu(section, "_Bookmarks", G_MENU_MODEL(window->bookmarksMenu));
 +    g_menu_append_submenu(section, "_History", G_MENU_MODEL(window->historyMenu));
-+    g_menu_append(section, "New _Tab", "win.new-tab");
++    g_menu_append_section(menu, NULL, G_MENU_MODEL(section));
++    g_object_unref(section);
++    section = g_menu_new();
 +    g_menu_append(section, "_Find in Page…", "win.find");
++    g_menu_append(section, "_Print…", "win.print");
 +    g_menu_append_section(menu, NULL, G_MENU_MODEL(section));
 +    g_object_unref(section);
 +    browserWindowRefreshPlacesMenus(window);
-+#endif
++
++    section = g_menu_new();
++    g_menu_insert(section, -1, "_Choices…", "win.preferences");
++    g_menu_insert(section, -1, "_Quit", "win.quit");
++#else
      section = g_menu_new();
      g_menu_insert(section, -1, "_New Private Window", "win.open-private-window");
      g_menu_insert(section, -1, "_Print…", "win.print");
-@@ -1358,8 +1606,12 @@
+     g_menu_insert(section, -1, "Prefere_nces…", "win.preferences");
+     g_menu_insert(section, -1, "_Quit", "win.quit");
++#endif
+     g_menu_append_section(menu, NULL, G_MENU_MODEL(section));
+     g_object_unref(section);
+ 
+@@ -1358,8 +1861,12 @@
      g_object_unref(menu);
  
      gtk_menu_button_set_popover(GTK_MENU_BUTTON(parent), popover);
@@ -10764,7 +12915,22 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  static const GActionEntry actions[] = {
      { "reload", reloadPage, NULL, NULL, NULL, { 0 } },
      { "reload-no-cache", reloadPageIgnoringCache, NULL, NULL, NULL, { 0 } },
-@@ -1381,6 +1633,14 @@
+@@ -1375,14 +1882,76 @@
+     { "zoom-out", zoomOutCallback, NULL, NULL, NULL, { 0 } },
+     { "zoom-default", defaultZoomCallback, NULL, NULL, NULL, { 0 } },
+     { "find", searchCallback, NULL, NULL, NULL, { 0 } },
++#ifdef __riscos__
++    { "preferences", choicesCallback, NULL, NULL, NULL, { 0 } },
++    { "advanced-settings", settingsCallback, NULL, NULL, NULL, { 0 } },
++    { "next-tab", nextTabCallback, NULL, NULL, NULL, { 0 } },
++    { "fill-login", fillLoginCallback, "(ss)", NULL, NULL, { 0 } },
++    { "show-passwords", showPasswordsCallback, NULL, NULL, NULL, { 0 } },
++    { "previous-tab", previousTabCallback, NULL, NULL, NULL, { 0 } },
++#else
+     { "preferences", settingsCallback, NULL, NULL, NULL, { 0 } },
++#endif
+     { "new-tab", newTabCallback, NULL, NULL, NULL, { 0 } },
+     { "toggle-fullscreen", toggleFullScreen, NULL, NULL, NULL, { 0 } },
      { "print", printPage, NULL, NULL, NULL, { 0 } },
      { "close", browserWindowTryCloseCurrentWebView, NULL, NULL, NULL, { 0 } },
      { "quit", browserWindowTryClose, NULL, NULL, NULL, { 0 } },
@@ -10778,8 +12944,74 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
 +#endif
  };
  
++#ifdef __riscos__
++/* riscos: bigger toolbar targets, and a load progress bar that can be seen
++   (a thick line under the address, in the selection colour) */
++static void browserWindowApplyStyle(void)
++{
++    static gboolean done;
++    if (done)
++        return;
++    done = TRUE;
++    GtkCssProvider *provider = gtk_css_provider_new();
++    gtk_css_provider_load_from_data(provider,
++        ".strada-toolbar button { min-width: 28px; min-height: 28px; padding: 3px 5px; }\n"
++        ".strada-toolbar entry { min-height: 30px; }\n"
++        ".strada-toolbar entry progress { border-style: solid; border-width: 0 0 4px 0; border-color: @theme_selected_bg_color;"
++        " background-image: none; background-color: transparent; border-radius: 0; box-shadow: none; margin: 0 -4px; }\n",
++        -1, NULL);
++    gtk_style_context_add_provider_for_screen(gdk_screen_get_default(), GTK_STYLE_PROVIDER(provider), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
++    g_object_unref(provider);
++}
++
++/* Menu on the toolbar (not on a button or the address) opens Strada's menu,
++   as Menu over the page does */
++static gboolean browserWindowMenuClick(GtkWidget *widget, GdkEventButton *event, gpointer data)
++{
++    BrowserWindow *window = BROWSER_WINDOW(widget);
++    if (!gdk_event_triggers_context_menu((GdkEvent *)event) || !window->menuButton)
++        return FALSE;
++    GtkWidget *target = gtk_get_event_widget((GdkEvent *)event);
++    if (target != widget && target != window->toolbar && !gtk_widget_is_ancestor(target, window->toolbar))
++        return FALSE;
++    if (target == widget) {
++        int x = 0, y = 0;
++        GtkAllocation toolbar;
++        gtk_widget_get_allocation(window->toolbar, &toolbar);
++        if (!gtk_widget_translate_coordinates(widget, window->toolbar, (int)event->x, (int)event->y, &x, &y)
++            || y < 0 || y >= toolbar.height)
++            return FALSE;
++    }
++    GtkPopover *popover = gtk_menu_button_get_popover(GTK_MENU_BUTTON(window->menuButton));
++    if (popover)
++        gtk_popover_popup(popover);
++    return TRUE;
++}
++#endif
++
  static void browser_window_init(BrowserWindow *window)
-@@ -1439,6 +1699,9 @@
+ {
+     window->backgroundColor.red = window->backgroundColor.green = window->backgroundColor.blue = 1.0;
+@@ -1430,8 +1999,18 @@
+     gtk_widget_show(navigationBox);
+ #endif
+ 
++#ifdef __riscos__
++    /* riscos: every button says what it does (and its key) when the pointer
++       rests on it; New Tab is the + at the end of the tabs */
++    gtk_widget_set_tooltip_text(window->backItem, "Back to the previous page (Alt+Left)");
++    gtk_widget_set_tooltip_text(window->forwardItem, "Forward again (Alt+Right)");
++    gtk_widget_set_tooltip_text(addToolbarButton(toolbar, TOOLBAR_BUTTON_NORMAL, "go-home-symbolic", "win.load-homepage"),
++        "Home page (Alt+Home); set it in Choices");
++    gtk_style_context_add_class(gtk_widget_get_style_context(toolbar), "strada-toolbar");
++#else
+     addToolbarButton(toolbar, TOOLBAR_BUTTON_NORMAL, "go-home-symbolic", "win.load-homepage");
+     addToolbarButton(toolbar, TOOLBAR_BUTTON_NORMAL, "tab-new-symbolic", "win.new-tab");
++#endif
+ 
+     window->uriEntry = gtk_entry_new();
+     gtk_widget_set_halign(window->uriEntry, GTK_ALIGN_FILL);
+@@ -1439,6 +2018,9 @@
      g_signal_connect_swapped(window->uriEntry, "activate", G_CALLBACK(activateUriEntryCallback), (gpointer)window);
      gtk_entry_set_icon_activatable(GTK_ENTRY(window->uriEntry), GTK_ENTRY_ICON_PRIMARY, FALSE);
      updateUriEntryIcon(window);
@@ -10789,7 +13021,51 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  #if GTK_CHECK_VERSION(3, 98, 5)
      gtk_box_append(GTK_BOX(toolbar), window->uriEntry);
  #else
-@@ -1594,6 +1857,17 @@
+@@ -1447,8 +2029,21 @@
+ #endif
+ 
+     window->reloadOrStopButton = addToolbarButton(toolbar, TOOLBAR_BUTTON_NORMAL, "view-refresh-symbolic", "win.reload-stop");
++#ifdef __riscos__
++    gtk_widget_set_tooltip_text(window->reloadOrStopButton, "Reload this page (F5)");
++    gtk_entry_set_placeholder_text(GTK_ENTRY(window->uriEntry), "Type an address, or words to search for");
++    gtk_widget_set_tooltip_text(window->uriEntry, "The page's address (Ctrl+L). Type an address, or words to search for, then press Return.");
++    gtk_widget_set_tooltip_text(addToolbarButton(toolbar, TOOLBAR_BUTTON_NORMAL, "starred-symbolic", "win.bookmark-page"),
++        "Bookmark this page, or remove its bookmark (Ctrl+D)");
++    gtk_widget_set_tooltip_text(addToolbarButton(toolbar, TOOLBAR_BUTTON_NORMAL, "edit-find-symbolic", "win.find"),
++        "Find text in this page (Ctrl+F)");
++    GtkWidget *button = addToolbarButton(toolbar, TOOLBAR_BUTTON_MENU, "open-menu-symbolic", NULL);
++    gtk_widget_set_tooltip_text(button, "Strada's menu (or press Menu anywhere on the page)");
++    window->menuButton = button;
++#else
+     addToolbarButton(toolbar, TOOLBAR_BUTTON_NORMAL, "edit-find-symbolic", "win.find");
+     GtkWidget *button = addToolbarButton(toolbar, TOOLBAR_BUTTON_MENU, "open-menu-symbolic", NULL);
++#endif
+     browserWindowBuildPopoverMenu(window, button);
+ 
+     GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+@@ -1466,6 +2061,21 @@
+     g_signal_connect(window->notebook, "page-removed", G_CALLBACK(browserWindowTabAddedOrRemoved), window);
+     gtk_notebook_set_show_tabs(GTK_NOTEBOOK(window->notebook), FALSE);
+     gtk_notebook_set_show_border(GTK_NOTEBOOK(window->notebook), FALSE);
++#ifdef __riscos__
++    {
++        /* riscos: + after the tabs makes a new one; many tabs scroll */
++        gtk_notebook_set_scrollable(GTK_NOTEBOOK(window->notebook), TRUE);
++        GtkWidget *newTab = gtk_button_new_from_icon_name("list-add-symbolic", GTK_ICON_SIZE_MENU);
++        gtk_button_set_relief(GTK_BUTTON(newTab), GTK_RELIEF_NONE);
++        gtk_widget_set_focus_on_click(newTab, FALSE);
++        gtk_actionable_set_action_name(GTK_ACTIONABLE(newTab), "win.new-tab");
++        gtk_widget_set_tooltip_text(newTab, "New tab (Ctrl+T)");
++        gtk_widget_show(newTab);
++        gtk_notebook_set_action_widget(GTK_NOTEBOOK(window->notebook), newTab, GTK_PACK_END);
++        browserWindowApplyStyle();
++        g_signal_connect(window, "button-press-event", G_CALLBACK(browserWindowMenuClick), NULL);
++    }
++#endif
+ #if GTK_CHECK_VERSION(3, 98, 5)
+     gtk_box_append(GTK_BOX(window->mainBox), window->notebook);
+     gtk_window_set_child(GTK_WINDOW(window), vbox);
+@@ -1594,6 +2204,17 @@
      browser_tab_load_uri(window->activeTab, uri);
  }
  
@@ -10809,7 +13085,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
      g_return_if_fail(BROWSER_IS_WINDOW(window));
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.h webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.h
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.h	2024-03-16 06:45:51.328670000 +0000
-+++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.h	2026-11-07 23:22:09.635431109 +0000
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.h	2026-11-09 15:26:53.279814095 +0000
 @@ -42,7 +42,13 @@
  #define BROWSER_IS_WINDOW(obj)         (G_TYPE_CHECK_INSTANCE_TYPE((obj), BROWSER_TYPE_WINDOW))
  #define BROWSER_IS_WINDOW_CLASS(klass) (G_TYPE_CHECK_CLASS_TYPE((klass),  BROWSER_TYPE_WINDOW))
@@ -10824,7 +13100,13 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.h webkitgtk-
  #define BROWSER_ABOUT_SCHEME           "minibrowser-about"
  
  typedef struct _BrowserWindow        BrowserWindow;
-@@ -61,6 +67,9 @@
+@@ -58,9 +64,15 @@
+ #endif
+ WebKitWebContext* browser_window_get_web_context(BrowserWindow*);
+ void browser_window_append_view(BrowserWindow*, WebKitWebView*);
++#ifdef __riscos__
++struct _BrowserTab *browser_window_get_active_tab(BrowserWindow*);
++#endif
  void browser_window_fullscreen(BrowserWindow*);
  void browser_window_load_uri(BrowserWindow*, const char *uri);
  void browser_window_load_session(BrowserWindow *, const char *sessionFile);
@@ -10836,11 +13118,17 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.h webkitgtk-
  WebKitWebView *browser_window_create_web_view_in_new_tab_for_automation(BrowserWindow*);
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/CMakeLists.txt webkitgtk-2.44.0/Tools/MiniBrowser/gtk/CMakeLists.txt
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/CMakeLists.txt	2024-03-16 06:45:51.328670000 +0000
-+++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/CMakeLists.txt	2026-11-07 23:22:20.511427224 +0000
-@@ -8,6 +8,8 @@
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/CMakeLists.txt	2026-11-09 15:27:08.298127143 +0000
+@@ -6,8 +6,14 @@
+     ${MiniBrowser_DERIVED_SOURCES_DIR}/BrowserMarshal.c
+     BrowserCellRendererVariant.c
      BrowserCellRendererVariant.h
++    BrowserChoices.c
++    BrowserChoices.h
      BrowserDownloadsBar.c
      BrowserDownloadsBar.h
++    BrowserPasswords.c
++    BrowserPasswords.h
 +    BrowserPlaces.c
 +    BrowserPlaces.h
      BrowserSearchBox.c
@@ -10848,8 +13136,19 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/CMakeLists.txt webkitgtk-2
      BrowserSettingsDialog.c
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2024-03-16 06:45:51.328670000 +0000
-+++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2026-11-08 14:40:39.356143236 +0000
-@@ -39,7 +39,7 @@
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2026-11-09 15:27:08.297643466 +0000
+@@ -28,6 +28,10 @@
+ #include "cmakeconfig.h"
+ 
+ #include "BrowserWindow.h"
++#ifdef __riscos__
++#include "BrowserChoices.h"
++#include "BrowserPasswords.h"
++#endif
+ #include "BuildRevision.h"
+ #include <errno.h>
+ #include <gtk/gtk.h>
+@@ -39,7 +43,7 @@
  #include <webkit2/webkit2.h>
  #endif
  
@@ -10858,7 +13157,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
  #include <gst/gst.h>
  #endif
  
-@@ -104,7 +104,22 @@
+@@ -104,7 +108,22 @@
  
  static WebKitWebView *createBrowserTab(BrowserWindow *window, WebKitSettings *webkitSettings, WebKitUserContentManager *userContentManager, WebKitWebsitePolicies *defaultWebsitePolicies)
  {
@@ -10882,7 +13181,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
          "web-context", browser_window_get_web_context(window),
  #if GTK_CHECK_VERSION(3, 98, 0)
          "network-session", browser_window_get_network_session(window),
-@@ -115,6 +130,12 @@
+@@ -115,6 +134,12 @@
          "website-policies", defaultWebsitePolicies,
          NULL));
  
@@ -10895,7 +13194,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
      if (editorMode)
          webkit_web_view_set_editable(webView, TRUE);
  
-@@ -653,7 +674,13 @@
+@@ -653,7 +678,13 @@
  
      path = webkit_uri_scheme_request_get_path(request);
      if (!g_strcmp0(path, "minibrowser")) {
@@ -10910,7 +13209,65 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
              webkit_get_major_version(),
              webkit_get_minor_version(),
              webkit_get_micro_version());
-@@ -931,6 +958,22 @@
+@@ -736,6 +767,17 @@
+     g_main_loop_quit(data->mainLoop);
+ }
+ 
++#ifdef __riscos__
++static void showChoicesFromIconBar(GSimpleAction *action, GVariant *parameter, gpointer data)
++{
++    GtkWindow *window = gtk_application_get_active_window(GTK_APPLICATION(data));
++    if (window)
++        g_action_group_activate_action(G_ACTION_GROUP(window), "preferences", NULL);
++    else
++        browser_choices_show(NULL, NULL);
++}
++#endif
++
+ static void startup(GApplication *application)
+ {
+     const char *actionAccels[] = {
+@@ -757,11 +799,28 @@
+         "win.quit", "<Ctrl>Q", NULL,
+         "find.next", "F3", "<Ctrl>G", NULL,
+         "find.previous", "<Shift>F3", "<Ctrl><Shift>G", NULL,
++#ifdef __riscos__
++        /* riscos: the keys other browsers have */
++        "win.go-back", "<Alt>Left", NULL,
++        "win.go-forward", "<Alt>Right", NULL,
++        "win.bookmark-page", "<Ctrl>D", NULL,
++        "win.next-tab", "<Ctrl>Page_Down", NULL,
++        "win.previous-tab", "<Ctrl>Page_Up", NULL,
++#endif
+         NULL
+     };
+ 
+     for (const gchar **it = actionAccels; it[0]; it += g_strv_length((gchar **)it) + 1)
+         gtk_application_set_accels_for_action(GTK_APPLICATION(application), it[0], &it[1]);
++
++#ifdef __riscos__
++    /* riscos: the icon bar menu's Choices... (riscos-gtk shows it when the
++       application has a "preferences" action): the front window's Choices */
++    GSimpleAction *preferences = g_simple_action_new("preferences", NULL);
++    g_signal_connect(preferences, "activate", G_CALLBACK(showChoicesFromIconBar), application);
++    g_action_map_add_action(G_ACTION_MAP(application), G_ACTION(preferences));
++    g_object_unref(preferences);
++#endif
+ }
+ 
+ static void activate(GApplication *application, WebKitSettings *webkitSettings)
+@@ -875,6 +934,10 @@
+     webkit_web_context_register_uri_scheme(webContext, BROWSER_ABOUT_SCHEME, (WebKitURISchemeRequestCallback)aboutURISchemeRequestCallback, NULL, NULL);
+ 
+     WebKitUserContentManager *userContentManager = webkit_user_content_manager_new();
++#ifdef __riscos__
++    /* riscos: saving and filling in passwords */
++    browser_passwords_init(userContentManager);
++#endif
+ #if GTK_CHECK_VERSION(3, 98, 0)
+     webkit_user_content_manager_register_script_message_handler(userContentManager, "aboutData", NULL);
+ #else
+@@ -931,6 +994,22 @@
          browser_window_set_background_color(mainWindow, backgroundColor);
  
      GtkWidget *firstTab = NULL;
@@ -10933,7 +13290,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
      if (uriArguments) {
          int i;
  
-@@ -972,8 +1015,227 @@
+@@ -972,8 +1051,227 @@
      gtk_widget_show(GTK_WIDGET(mainWindow));
  }
  
@@ -11161,7 +13518,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
  #if ENABLE_DEVELOPER_MODE
      g_setenv("WEBKIT_INJECTED_BUNDLE_PATH", WEBKIT_INJECTED_BUNDLE_PATH, FALSE);
  #endif
-@@ -989,7 +1251,7 @@
+@@ -989,7 +1287,7 @@
  #if !GTK_CHECK_VERSION(3, 98, 0)
      g_option_context_add_group(context, gtk_get_option_group(TRUE));
  #endif
@@ -11170,7 +13527,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
      g_option_context_add_group(context, gst_init_get_option_group());
  #endif
  
-@@ -997,6 +1259,26 @@
+@@ -997,6 +1295,28 @@
      webkit_settings_set_enable_developer_extras(webkitSettings, TRUE);
      webkit_settings_set_enable_webgl(webkitSettings, TRUE);
      webkit_settings_set_enable_media_stream(webkitSettings, TRUE);
@@ -11178,6 +13535,8 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
 +    /* riscos: pages drawn by the processor into shared memory, for now
 +       (no EGL compositing until riscos-mesa's surfaceless display is checked) */
 +    webkit_settings_set_hardware_acceleration_policy(webkitSettings, WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER);
++    /* riscos: the person's Choices (text size, pictures, JavaScript, pop-ups) */
++    browser_choices_init(webkitSettings);
 +    /* riscos: RTCPeerConnection and data channels (libdatachannel), in the
 +       WEBRTC=1 build; off in WebKitGTK unless asked for */
 +    webkit_settings_set_enable_webrtc(webkitSettings, TRUE);

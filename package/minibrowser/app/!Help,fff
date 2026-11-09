@@ -26,6 +26,25 @@ In this build:
    Linux running natively, Linux's webcams, and "RISC OS test pattern".
    No microphone yet ("Silence"). A page can share the screen ("RISC OS
    screen"). Strada asks first each time.
+ - Menu anywhere on a page opens Strada's menu (the page's own items,
+   then Bookmarks, History, Passwords, New tab, Find, Print, Choices).
+   Every toolbar button says what it does if you rest the pointer on it.
+ - Choices (the menu, or Choices... on the icon bar menu): home page,
+   search engine, text size, pictures, JavaScript, pop-up windows,
+   passwords, clearing the history.
+ - Passwords: after you log in, Strada offers to save the password and
+   fills it in next time (on https pages; on others from Menu >
+   Passwords). Saved passwords are kept encrypted in <Choices$Write>.
+   MiniBrowser. Choices > Saved passwords lists them, and can set a
+   primary password: Strada then asks for it once each time it starts,
+   and nobody can read them without it. A forgotten primary password
+   can't be recovered: the saved passwords can only be removed.
+ - The padlock left of the address: closed for a secure (https)
+   connection, open for http (don't type passwords there), a warning for
+   a certificate that isn't trusted.
+ - Keys: Ctrl+L address, Ctrl+T new tab, Ctrl+W close tab, Ctrl+Page
+   Down/Up next/previous tab, Alt+Left/Right back/forward, F5 reload,
+   Escape stop, Ctrl+D bookmark, Ctrl+F find, Ctrl+P print.
  - Pages are drawn by the processor (no OpenGL).
  - Each of the three tasks loads the whole program, so it needs a few
    hundred MB of free memory.
@@ -35,8 +54,8 @@ If it goes wrong, these files say what happened (please send them):
  <Wimp$ScrapDir>.WebKitWeb...      the web content process(es)
  <Wimp$ScrapDir>.WebKitNet...      the network process
 
-Bookmarks, history and the last session are kept in
-<Choices$Write>.MiniBrowser.
+Choices, bookmarks, history, saved passwords (encrypted) and the last
+session are kept in <Choices$Write>.MiniBrowser.
 
 Needs: RISC OS 5 on ARMv7 (Pi 2 and later), a 16 or 32 bpp screen mode,
 and from PackMan: SharedUnixLibrary, ARMEABISupport, CryptRandom; AcornSSL

@@ -34,6 +34,18 @@ coding assistant on this port.
   sharing, and cameras (a phone running IP Webcam or DroidCam, over the
   network; Linux's webcams under RISC OS for Linux running natively; a test
   pattern) (below).
+- A front end tidied up in the RISC OS way (still GTK; a native Wimp one
+  waits on riscos-gtk): tooltips with keys on every button, a padlock for
+  the connection, the site's icon on its tab, tabs always shown with a +,
+  Strada's menu on Menu anywhere on a page, a Choices window
+  (`BrowserChoices.c`; `<Choices$Write>.MiniBrowser.Choices`), a page
+  saying why a site couldn't be opened, with Try again.
+- Saved passwords (`BrowserPasswords.c`): a script in its own script world
+  notices logins and fills them in again (by itself on https pages); they
+  are kept encrypted (AES-256-GCM, libgcrypt) in
+  `<Choices$Write>.MiniBrowser.Passwords`, with an optional primary
+  password (PBKDF2-SHA256, 150,000 rounds). `tests/ui/login-server.py` is
+  a pretend site to try it on.
 
 Not yet: a microphone (calls send no sound), a camera on RISC OS itself,
 YouTube and other Media Source Extensions sites (they need a
