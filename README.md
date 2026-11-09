@@ -59,7 +59,7 @@ JavaScriptCore's JIT runs: the baseline JIT and the optimising one (DFG),
 as on 32-bit ARM Linux. That JIT only makes Thumb-2 code, so all of
 WebKit is built as Thumb (`-mthumb`). `build/build-webkit.sh` builds with
 it (`JIT=0` builds the interpreter-only version, CLoop, as before; both
-need riscos-unixlib-web 5.0.3.7-rc2-web5 or later). Every stack is mapped up front
+need riscos-unixlib-web 5.0.3.7-rc2-web6 or later). Every stack is mapped up front
 (`__unixlib_commit_stacks`, `WTF/wtf/Threading.cpp`): on a Pi a Thumb-2
 store to a stack page never used before stops the program.
 
