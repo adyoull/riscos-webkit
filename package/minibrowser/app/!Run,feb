@@ -6,6 +6,8 @@
 Set MiniBrowser$Dir <Obey$Dir>
 | WebKit finds its other processes, fonts and files here
 Set WebKit$Dir <Obey$Dir>
+| The build number, for the icon bar's Info box
+Set Strada$Version @VERSION@
 IconSprites <MiniBrowser$Dir>.!Sprites
 RMEnsure SharedUnixLibrary 1.16 IfThere System:Modules.SharedULib Then RMLoad System:Modules.SharedULib
 RMEnsure SharedUnixLibrary 1.16 Error Strada needs SharedUnixLibrary 1.16 or later. Install it with PackMan.

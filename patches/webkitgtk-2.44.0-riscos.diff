@@ -13206,7 +13206,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/CMakeLists.txt webkitgtk-2
      BrowserSettingsDialog.c
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2024-03-16 06:45:51.328670000 +0000
-+++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2026-11-09 15:27:08.297643466 +0000
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2026-11-09 16:41:08.958007383 +0000
 @@ -28,6 +28,10 @@
  #include "cmakeconfig.h"
  
@@ -13360,7 +13360,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
      if (uriArguments) {
          int i;
  
-@@ -972,8 +1051,227 @@
+@@ -972,8 +1051,228 @@
      gtk_widget_show(GTK_WIDGET(mainWindow));
  }
  
@@ -13545,7 +13545,8 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
 +       riscos-gtk names the Wimp task after the application name. */
 +    g_set_application_name("Strada");
 +    gdk_riscos_iconbar_set_sprite("!strada");
-+    gdk_riscos_iconbar_set_info("Strada", "Web browser (WebKit)", "Andrew Youll", NULL);
++    /* the build number (w.x.y.z) from !Run */
++    gdk_riscos_iconbar_set_info("Strada", "Web browser (WebKit)", "Andrew Youll", g_getenv("Strada$Version"));
 +
 +    for (int i = 1; i < count; i++) {
 +        if (given[i] && *argc == count)
@@ -13588,7 +13589,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
  #if ENABLE_DEVELOPER_MODE
      g_setenv("WEBKIT_INJECTED_BUNDLE_PATH", WEBKIT_INJECTED_BUNDLE_PATH, FALSE);
  #endif
-@@ -989,7 +1287,7 @@
+@@ -989,7 +1288,7 @@
  #if !GTK_CHECK_VERSION(3, 98, 0)
      g_option_context_add_group(context, gtk_get_option_group(TRUE));
  #endif
@@ -13597,7 +13598,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
      g_option_context_add_group(context, gst_init_get_option_group());
  #endif
  
-@@ -997,6 +1295,28 @@
+@@ -997,6 +1296,28 @@
      webkit_settings_set_enable_developer_extras(webkitSettings, TRUE);
      webkit_settings_set_enable_webgl(webkitSettings, TRUE);
      webkit_settings_set_enable_media_stream(webkitSettings, TRUE);

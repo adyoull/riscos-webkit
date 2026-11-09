@@ -2,7 +2,7 @@
 # !Strada: WebKitGTK's MiniBrowser as a RISC OS application (a web browser),
 # for testing the engine on the Pi.
 #
-#   build/package-minibrowser.sh [version]   (default: the git description)
+#   build/package-minibrowser.sh [version]   (default: package/minibrowser/VERSION)
 #
 # Makes build/out/!Strada and build/out/Strada-<version>.zip
 # (RISC OS file types kept). Needs build/build-webkit.sh first.
@@ -16,7 +16,9 @@
 cd "$(dirname "$0")/.."
 . build/env.sh
 HERE=$(pwd)
-VERSION=${1:-$(git --no-optional-locks describe --tags --always 2>/dev/null || echo test)}
+# The build number, w.x.y.z (package/minibrowser/VERSION; the last number
+# goes up by one for each build handed out), shown in !Help and the Info box
+VERSION=${1:-$(cat package/minibrowser/VERSION)}
 # The JIT build (build-webkit.sh), or with JIT=0 the interpreter-only one.
 if [ "${JIT:-1}" = 1 ]; then B=$WORK/webkit-jit-build; else B=$WORK/webkit-build; fi
 # MEDIA=1: the build with <video>/<audio> by reelcore (build-webkit.sh)

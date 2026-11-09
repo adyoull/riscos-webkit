@@ -153,7 +153,7 @@ build/build-icu.sh            # ICU: host tools, then static RISC OS libraries
 build/build-deps.sh           # libxml2, sqlite, libwebp, libsoup 3, HarfBuzz... into the sysroot
 build/build-gio-acornssl.sh   # GIO's TLS on AcornSSL, into the sysroot
 build/build-webkit.sh         # WebKitGTK and MiniBrowser with the JIT (hours; needs a 4 GB swap file)
-build/package-minibrowser.sh  # build/out/!Strada and Strada-<commit>.zip
+build/package-minibrowser.sh  # build/out/!Strada and Strada-<build number>.zip (package/minibrowser/VERSION, e.g. 0.0.0.1)
 ```
 
 Settings in `build/env.sh`: `RCD_DIR` (riscos-crossdev with its
