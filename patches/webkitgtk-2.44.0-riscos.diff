@@ -8891,8 +8891,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp webkit
              return makeUnexpected(Error::Timeout);
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp	2024-03-16 06:45:50.872670700 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp	2026-11-09 14:39:45.878508737 +0000
-@@ -46,6 +46,27 @@
++++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp	2026-11-09 16:27:32.934107996 +0000
+@@ -46,6 +46,31 @@
  #include <gio/gio.h>
  #endif
  
@@ -8914,13 +8914,17 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +#include <sys/mman.h>
 +#include <sys/stat.h>
 +#include <unixlib/local.h>
++#include <wtf/CryptographicallyRandomNumber.h>
++#include <wtf/HashSet.h>
++#include <wtf/Lock.h>
++#include <wtf/NeverDestroyed.h>
 +#include <wtf/RunLoop.h>
 +#endif
 +
  #if OS(DARWIN)
  #define MSG_NOSIGNAL 0
  #endif
-@@ -89,11 +110,243 @@
+@@ -89,11 +114,309 @@
      void setNull() { m_isNull = true; }
      bool isNull() const { return m_isNull; }
  
@@ -9038,6 +9042,56 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +    });
 +}
 +
++// Shared memory that came from another task (opened by name), so a
++// failure to pass it on can say so in the Log
++static Lock riscosImportedLock;
++static HashSet<unsigned>& riscosImportedNumbers() WTF_REQUIRES_LOCK(riscosImportedLock)
++{
++    static NeverDestroyed<HashSet<unsigned>> numbers;
++    return numbers;
++}
++
++// The object's name has gone although this task still has it open: with
++// ARMEABISupport 1.08 that happens when the task that made it closes it
++// while another task (this one) still uses it, as when shared memory is
++// passed on to a third task, or back. Pass a copy under a new name
++// instead (the receiver can't tell): -1 if that can't be done either.
++static int riscosCopyForPassingOn(int fd, unsigned& number)
++{
++    struct stat info;
++    if (fstat(fd, &info) || info.st_size <= 0) {
++        WTFLogAlways("IPC: can't copy shared memory %#x to pass it on: its size isn't known", fd);
++        return -1;
++    }
++    size_t size = info.st_size;
++    void* from = mmap(nullptr, size, PROT_READ, MAP_SHARED, fd, 0);
++    if (from == MAP_FAILED) {
++        WTFLogAlways("IPC: can't copy shared memory %#x to pass it on: %s", fd, safeStrerror(errno).data());
++        return -1;
++    }
++    int copy = -1;
++    char name[40];
++    for (int tries = 0; copy == -1 && tries < 10; tries++) {
++        number = cryptographicallyRandomNumber<unsigned>();
++        snprintf(name, sizeof(name), "/WK2SharedMemory.%u", number);
++        copy = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
++    }
++    void* to = MAP_FAILED;
++    if (copy != -1 && !ftruncate(copy, size))
++        to = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, copy, 0);
++    if (to == MAP_FAILED) {
++        WTFLogAlways("IPC: can't make a copy of shared memory %#x (%zu bytes) to pass on: %s", fd, size, safeStrerror(errno).data());
++        if (copy != -1)
++            close(copy);
++        munmap(from, size);
++        return -1;
++    }
++    memcpy(to, from, size);
++    munmap(to, size);
++    munmap(from, size);
++    return copy;
++}
++
 +// Once per message, before it is first sent: what each attachment travels
 +// as. As SCM_RIGHTS does, the receiver gets references of its own.
 +static void riscosExportAttachments(UnixMessage& message)
@@ -9062,7 +9116,18 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +            // gives: the sender may close its own at once. Let go of it
 +            // once the receiver has opened the object itself.
 +            int inFlight = shm_open(name, O_RDWR, 0600);
-+            if (inFlight == -1)
++            if (inFlight == -1 && errno == ENOENT) {
++                // Its name has gone (see riscosCopyForPassingOn): a copy
++                bool imported;
++                {
++                    Locker locker { riscosImportedLock };
++                    imported = riscosImportedNumbers().contains(number);
++                }
++                inFlight = riscosCopyForPassingOn(fd, number);
++                if (inFlight != -1)
++                    WTFLogAlways("IPC: shared memory %s (%s) had lost its name; a copy, /WK2SharedMemory.%u, sent instead",
++                        name, imported ? "from another task, passed on" : "made here", number);
++            } else if (inFlight == -1)
 +                WTFLogAlways("IPC: can't hold shared memory %s for the receiver: %s", name, safeStrerror(errno).data());
 +            else if (riscosIPCTraceOn())
 +                WTFLogAlways("IPC: shared memory %s (descriptor %#x) sent", name, fd);
@@ -9145,8 +9210,13 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +        int fd = shm_open(name, O_RDWR, 0600);
 +        if (fd == -1)
 +            WTFLogAlways("IPC: shared memory %s from another task: %s", name, safeStrerror(errno).data());
-+        else
++        else {
 +            riscosAcknowledge(static_cast<unsigned>(info.handle())); // the sender can let go
++            Locker locker { riscosImportedLock };
++            if (riscosImportedNumbers().size() > 4096)
++                riscosImportedNumbers().clear();
++            riscosImportedNumbers().add(static_cast<unsigned>(info.handle()));
++        }
 +        return fd;
 +    }
 +    case RISCOSSocket: {
@@ -9164,7 +9234,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  static_assert(sizeof(MessageInfo) + sizeof(AttachmentInfo) * attachmentMaxAmount <= messageMaxSize, "messageMaxSize is too small.");
  
  void Connection::platformInitialize(Identifier identifier)
-@@ -174,11 +427,18 @@
+@@ -174,11 +497,18 @@
      Vector<Attachment> attachments(attachmentCount);
      RefPtr<WebCore::SharedMemory> oolMessageBody;
  
@@ -9183,7 +9253,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  
      if (messageInfo.isBodyOutOfLine()) {
          ASSERT(messageInfo.bodySize());
-@@ -188,7 +448,11 @@
+@@ -188,7 +518,11 @@
              return false;
          }
  
@@ -9195,7 +9265,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
          if (!fd) {
              ASSERT_NOT_REACHED();
              return false;
-@@ -213,6 +477,9 @@
+@@ -213,6 +547,9 @@
      if (!decoder)
          return false;
  
@@ -9205,7 +9275,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      processIncomingMessage(makeUniqueRefFromNonNullUniquePtr(WTFMove(decoder)));
  
      if (m_readBuffer.size() > messageLength) {
-@@ -235,6 +502,23 @@
+@@ -235,6 +572,23 @@
  
  static ssize_t readBytesFromSocket(int socketDescriptor, Vector<uint8_t>& buffer, Vector<int>& fileDescriptors)
  {
@@ -9229,7 +9299,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      struct msghdr message;
      memset(&message, 0, sizeof(message));
  
-@@ -255,7 +539,13 @@
+@@ -255,7 +609,13 @@
      message.msg_iovlen = 1;
  
      while (true) {
@@ -9243,7 +9313,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  
          if (bytesRead < 0) {
              if (errno == EINTR)
-@@ -298,6 +588,7 @@
+@@ -298,6 +658,7 @@
      }
  
      return -1;
@@ -9251,7 +9321,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  }
  
  void Connection::readyReadHandler()
-@@ -423,6 +714,10 @@
+@@ -423,6 +784,10 @@
          outputMessage.appendAttachment(handle->releaseHandle());
      }
  
@@ -9262,7 +9332,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      return sendOutputMessage(outputMessage);
  }
  
-@@ -447,6 +742,17 @@
+@@ -447,6 +812,17 @@
      MallocPtr<char> attachmentFDBuffer;
  
      auto& attachments = outputMessage.attachments();
@@ -9280,7 +9350,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      if (!attachments.isEmpty()) {
          int* fdPtr = 0;
  
-@@ -484,6 +790,7 @@
+@@ -484,6 +860,7 @@
          iov[iovLength].iov_len = sizeof(AttachmentInfo) * attachments.size();
          ++iovLength;
      }
@@ -9288,7 +9358,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  
      if (!messageInfo.isBodyOutOfLine() && outputMessage.bodySize()) {
          iov[iovLength].iov_base = reinterpret_cast<void*>(outputMessage.body());
-@@ -493,7 +800,11 @@
+@@ -493,7 +870,11 @@
  
      message.msg_iovlen = iovLength;
  
@@ -9300,7 +9370,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
          if (errno == EINTR)
              continue;
          if (errno == EAGAIN || errno == EWOULDBLOCK) {
-@@ -548,7 +859,20 @@
+@@ -548,7 +929,20 @@
  SocketPair createPlatformConnection(unsigned options)
  {
      int sockets[2];
