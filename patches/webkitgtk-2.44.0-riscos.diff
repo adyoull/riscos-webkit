@@ -8662,8 +8662,21 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mock/MockRealtimeVideoSo
  
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/unix/SharedMemoryUnix.cpp webkitgtk-2.44.0/Source/WebCore/platform/unix/SharedMemoryUnix.cpp
 --- orig/webkitgtk-2.44.0/Source/WebCore/platform/unix/SharedMemoryUnix.cpp	2024-03-16 06:45:50.572671200 +0000
-+++ webkitgtk-2.44.0/Source/WebCore/platform/unix/SharedMemoryUnix.cpp	2026-11-01 07:49:34.089433300 +0000
-@@ -106,9 +106,17 @@
++++ webkitgtk-2.44.0/Source/WebCore/platform/unix/SharedMemoryUnix.cpp	2026-11-09 18:47:29.533157041 +0000
+@@ -41,6 +41,12 @@
+ #include <wtf/CryptographicallyRandomNumber.h>
+ #include <wtf/SafeStrerror.h>
+ #include <wtf/UniStdExtras.h>
++#if OS(RISCOS)
++#include <wtf/Lock.h>
++#include <wtf/MonotonicTime.h>
++#include <wtf/NeverDestroyed.h>
++#include <wtf/Vector.h>
++#endif
+ #include <wtf/text/CString.h>
+ #include <wtf/text/StringConcatenateNumbers.h>
+ #include <wtf/text/WTFString.h>
+@@ -106,9 +112,17 @@
          } while (fileDescriptor == -1 && errno == EINTR);
      }
  
@@ -8681,7 +8694,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/unix/SharedMemoryUnix.cp
  
      return UnixFileDescriptor { fileDescriptor, UnixFileDescriptor::Adopt };
  }
-@@ -140,8 +148,14 @@
+@@ -140,8 +154,14 @@
  RefPtr<SharedMemory> SharedMemory::map(Handle&& handle, Protection protection)
  {
      void* data = mmap(0, handle.size(), accessModeMMap(protection), MAP_SHARED, handle.m_handle.value(), 0);
@@ -8697,6 +8710,93 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/unix/SharedMemoryUnix.cp
  
      RefPtr<SharedMemory> instance = adoptRef(new SharedMemory());
      instance->m_data = data;
+@@ -170,6 +190,76 @@
+     munmap(m_data, m_size);
+ }
+ 
++#if OS(RISCOS)
++// riscos: a handle's shared memory stays mapped until the handle is sent.
++// With the ARMEABISupport on RISC OS on Linux (seen on a Pi, not in QEMU)
++// a named object loses its name once nothing maps it, even while it's
++// still open; the receiver, given the name, then can't open it. WebKit
++// often unmaps (destroys the SharedMemory) before the message with the
++// handle is sent, so the handle keeps a mapping of its own here;
++// ConnectionUnix takes it over (riscosTakeHandleMapping) and lets go once
++// the receiver has opened the object. Ones never sent go after 5 minutes.
++// The receiver keeps one too, from opening the object by name until WebKit
++// has mapped it (20 s is plenty). At most 256 MB is kept: the oldest go
++// first beyond that (address space is what they cost).
++struct RISCOSHandleMapping {
++    int fd;
++    void* address;
++    size_t size;
++    MonotonicTime until;
++};
++static Lock riscosHandleMappingsLock;
++static Vector<RISCOSHandleMapping>& riscosHandleMappings() WTF_REQUIRES_LOCK(riscosHandleMappingsLock)
++{
++    static NeverDestroyed<Vector<RISCOSHandleMapping>> mappings;
++    return mappings;
++}
++
++void riscosKeepMapped(int fd, size_t size, Seconds howLong)
++{
++    if (!size)
++        return;
++    void* address = mmap(nullptr, size, PROT_READ, MAP_SHARED, fd, 0);
++    if (address == MAP_FAILED)
++        return;
++    auto now = MonotonicTime::now();
++    Locker locker { riscosHandleMappingsLock };
++    auto& mappings = riscosHandleMappings();
++    mappings.removeAllMatching([now](auto& mapping) {
++        if (now < mapping.until)
++            return false;
++        munmap(mapping.address, mapping.size);
++        return true;
++    });
++    size_t total = size;
++    for (auto& mapping : mappings)
++        total += mapping.size;
++    while (total > 256 * MB && !mappings.isEmpty()) {
++        total -= mappings[0].size;
++        munmap(mappings[0].address, mappings[0].size);
++        mappings.remove(0);
++    }
++    mappings.append({ fd, address, size, now + howLong });
++}
++
++// The mapping kept for the handle with descriptor fd (the newest, if the
++// number has been used again): it's the caller's to unmap
++bool riscosTakeHandleMapping(int fd, void*& address, size_t& size)
++{
++    Locker locker { riscosHandleMappingsLock };
++    auto& mappings = riscosHandleMappings();
++    for (size_t i = mappings.size(); i--;) {
++        if (mappings[i].fd == fd) {
++            address = mappings[i].address;
++            size = mappings[i].size;
++            mappings.remove(i);
++            return true;
++        }
++    }
++    return false;
++}
++#endif
++
+ auto SharedMemory::createHandle(Protection) -> std::optional<Handle>
+ {
+     // FIXME: Handle the case where the passed Protection is ReadOnly.
+@@ -180,6 +270,9 @@
+         ASSERT_NOT_REACHED();
+         return std::nullopt;
+     }
++#if OS(RISCOS)
++    riscosKeepMapped(duplicate.value(), m_size, 300_s);
++#endif
+     return { Handle(WTFMove(duplicate), m_size) };
+ }
+ 
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp webkitgtk-2.44.0/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp	2024-03-16 06:45:50.848670700 +0000
 +++ webkitgtk-2.44.0/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp	2026-11-01 10:46:16.702331368 +0000
@@ -8891,7 +8991,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp webkit
              return makeUnexpected(Error::Timeout);
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp	2024-03-16 06:45:50.872670700 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp	2026-11-09 16:27:32.934107996 +0000
++++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp	2026-11-09 18:47:29.534319797 +0000
 @@ -46,6 +46,31 @@
  #include <gio/gio.h>
  #endif
@@ -8924,7 +9024,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  #if OS(DARWIN)
  #define MSG_NOSIGNAL 0
  #endif
-@@ -89,11 +114,309 @@
+@@ -89,11 +114,344 @@
      void setNull() { m_isNull = true; }
      bool isNull() const { return m_isNull; }
  
@@ -8946,8 +9046,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +    uint8_t m_kind;
 +    int m_handle;
 +#endif
- };
- 
++};
++
 +#if OS(RISCOS)
 +enum : uint8_t { RISCOSNoHandle = 0, RISCOSSharedMemory = 1, RISCOSSocket = 2 };
 +
@@ -9029,18 +9129,37 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +
 +// The sender's hold: let go once the receiver has opened the object, or
 +// after 5 minutes (a receiver that never reads: gone, or hung)
-+static void riscosReleaseWhenOpened(int inFlight, unsigned number, MonotonicTime since)
++// The sender's hold on shared memory in flight: a descriptor and, as the
++// name lasts only while something maps the object (see SharedMemoryUnix),
++// a mapping
++struct RISCOSHold {
++    int fd { -1 };
++    void* address { nullptr };
++    size_t size { 0 };
+ };
+ 
++static void riscosReleaseWhenOpened(RISCOSHold hold, unsigned number, MonotonicTime since)
 +{
 +    if (riscosAcknowledged(number) || MonotonicTime::now() - since > 300_s) {
 +        if (!riscosAcknowledged(number))
 +            WTFLogAlways("IPC: shared memory /WK2SharedMemory.%u not opened by the receiver in 5 minutes", number);
-+        close(inFlight);
++        if (hold.address)
++            munmap(hold.address, hold.size);
++        if (hold.fd != -1)
++            close(hold.fd);
 +        return;
 +    }
-+    RunLoop::main().dispatchAfter(250_ms, [inFlight, number, since] {
-+        riscosReleaseWhenOpened(inFlight, number, since);
++    RunLoop::main().dispatchAfter(250_ms, [hold, number, since] {
++        riscosReleaseWhenOpened(hold, number, since);
 +    });
 +}
++
++} // namespace IPC
++namespace WebCore {
++bool riscosTakeHandleMapping(int fd, void*& address, size_t& size);
++void riscosKeepMapped(int fd, size_t size, Seconds howLong);
++}
++namespace IPC {
 +
 +// Shared memory that came from another task (opened by name), so a
 +// failure to pass it on can say so in the Log
@@ -9056,7 +9175,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +// while another task (this one) still uses it, as when shared memory is
 +// passed on to a third task, or back. Pass a copy under a new name
 +// instead (the receiver can't tell): -1 if that can't be done either.
-+static int riscosCopyForPassingOn(int fd, unsigned& number)
++static int riscosCopyForPassingOn(int fd, unsigned& number, RISCOSHold& hold)
 +{
 +    struct stat info;
 +    if (fstat(fd, &info) || info.st_size <= 0) {
@@ -9087,8 +9206,10 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +        return -1;
 +    }
 +    memcpy(to, from, size);
-+    munmap(to, size);
 +    munmap(from, size);
++    // kept mapped until the receiver has opened it, or its name goes
++    hold.address = to;
++    hold.size = size;
 +    return copy;
 +}
 +
@@ -9115,15 +9236,23 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +            // A reference while the message is on its way, as SCM_RIGHTS
 +            // gives: the sender may close its own at once. Let go of it
 +            // once the receiver has opened the object itself.
++            // the mapping the handle has kept since it was made (else its
++            // name may already have gone), then a descriptor
++            RISCOSHold hold;
++            bool mapped = WebCore::riscosTakeHandleMapping(fd, hold.address, hold.size);
 +            int inFlight = shm_open(name, O_RDWR, 0600);
 +            if (inFlight == -1 && errno == ENOENT) {
++                if (mapped) {
++                    munmap(hold.address, hold.size);
++                    hold.address = nullptr;
++                }
 +                // Its name has gone (see riscosCopyForPassingOn): a copy
 +                bool imported;
 +                {
 +                    Locker locker { riscosImportedLock };
 +                    imported = riscosImportedNumbers().contains(number);
 +                }
-+                inFlight = riscosCopyForPassingOn(fd, number);
++                inFlight = riscosCopyForPassingOn(fd, number, hold);
 +                if (inFlight != -1)
 +                    WTFLogAlways("IPC: shared memory %s (%s) had lost its name; a copy, /WK2SharedMemory.%u, sent instead",
 +                        name, imported ? "from another task, passed on" : "made here", number);
@@ -9131,10 +9260,11 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +                WTFLogAlways("IPC: can't hold shared memory %s for the receiver: %s", name, safeStrerror(errno).data());
 +            else if (riscosIPCTraceOn())
 +                WTFLogAlways("IPC: shared memory %s (descriptor %#x) sent", name, fd);
-+            if (inFlight != -1) {
++            hold.fd = inFlight;
++            if (inFlight != -1 || hold.address) {
 +                auto since = MonotonicTime::now();
-+                RunLoop::main().dispatch([inFlight, number, since] {
-+                    riscosReleaseWhenOpened(inFlight, number, since);
++                RunLoop::main().dispatch([hold, number, since] {
++                    riscosReleaseWhenOpened(hold, number, since);
 +                });
 +            }
 +            handles.append({ RISCOSSharedMemory, static_cast<int>(number) });
@@ -9211,6 +9341,11 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +        if (fd == -1)
 +            WTFLogAlways("IPC: shared memory %s from another task: %s", name, safeStrerror(errno).data());
 +        else {
++            // mapped here before the sender lets go: the name (and maybe the
++            // object) lasts only while something maps it (SharedMemoryUnix)
++            struct stat status;
++            if (!fstat(fd, &status) && status.st_size > 0)
++                WebCore::riscosKeepMapped(fd, status.st_size, 20_s);
 +            riscosAcknowledge(static_cast<unsigned>(info.handle())); // the sender can let go
 +            Locker locker { riscosImportedLock };
 +            if (riscosImportedNumbers().size() > 4096)
@@ -9234,7 +9369,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  static_assert(sizeof(MessageInfo) + sizeof(AttachmentInfo) * attachmentMaxAmount <= messageMaxSize, "messageMaxSize is too small.");
  
  void Connection::platformInitialize(Identifier identifier)
-@@ -174,11 +497,18 @@
+@@ -174,11 +532,18 @@
      Vector<Attachment> attachments(attachmentCount);
      RefPtr<WebCore::SharedMemory> oolMessageBody;
  
@@ -9253,7 +9388,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  
      if (messageInfo.isBodyOutOfLine()) {
          ASSERT(messageInfo.bodySize());
-@@ -188,7 +518,11 @@
+@@ -188,7 +553,11 @@
              return false;
          }
  
@@ -9265,7 +9400,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
          if (!fd) {
              ASSERT_NOT_REACHED();
              return false;
-@@ -213,6 +547,9 @@
+@@ -213,6 +582,9 @@
      if (!decoder)
          return false;
  
@@ -9275,7 +9410,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      processIncomingMessage(makeUniqueRefFromNonNullUniquePtr(WTFMove(decoder)));
  
      if (m_readBuffer.size() > messageLength) {
-@@ -235,6 +572,23 @@
+@@ -235,6 +607,23 @@
  
  static ssize_t readBytesFromSocket(int socketDescriptor, Vector<uint8_t>& buffer, Vector<int>& fileDescriptors)
  {
@@ -9299,7 +9434,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      struct msghdr message;
      memset(&message, 0, sizeof(message));
  
-@@ -255,7 +609,13 @@
+@@ -255,7 +644,13 @@
      message.msg_iovlen = 1;
  
      while (true) {
@@ -9313,7 +9448,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  
          if (bytesRead < 0) {
              if (errno == EINTR)
-@@ -298,6 +658,7 @@
+@@ -298,6 +693,7 @@
      }
  
      return -1;
@@ -9321,7 +9456,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  }
  
  void Connection::readyReadHandler()
-@@ -423,6 +784,10 @@
+@@ -423,6 +819,10 @@
          outputMessage.appendAttachment(handle->releaseHandle());
      }
  
@@ -9332,7 +9467,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      return sendOutputMessage(outputMessage);
  }
  
-@@ -447,6 +812,17 @@
+@@ -447,6 +847,17 @@
      MallocPtr<char> attachmentFDBuffer;
  
      auto& attachments = outputMessage.attachments();
@@ -9350,7 +9485,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      if (!attachments.isEmpty()) {
          int* fdPtr = 0;
  
-@@ -484,6 +860,7 @@
+@@ -484,6 +895,7 @@
          iov[iovLength].iov_len = sizeof(AttachmentInfo) * attachments.size();
          ++iovLength;
      }
@@ -9358,7 +9493,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  
      if (!messageInfo.isBodyOutOfLine() && outputMessage.bodySize()) {
          iov[iovLength].iov_base = reinterpret_cast<void*>(outputMessage.body());
-@@ -493,7 +870,11 @@
+@@ -493,7 +905,11 @@
  
      message.msg_iovlen = iovLength;
  
@@ -9370,7 +9505,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
          if (errno == EINTR)
              continue;
          if (errno == EAGAIN || errno == EWOULDBLOCK) {
-@@ -548,7 +929,20 @@
+@@ -548,7 +964,20 @@
  SocketPair createPlatformConnection(unsigned options)
  {
      int sockets[2];
