@@ -8991,8 +8991,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp webkit
              return makeUnexpected(Error::Timeout);
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp	2024-03-16 06:45:50.872670700 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp	2026-11-09 18:47:29.534319797 +0000
-@@ -46,6 +46,31 @@
++++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp	2026-11-10 10:15:27.393046703 +0000
+@@ -46,6 +46,32 @@
  #include <gio/gio.h>
  #endif
  
@@ -9014,6 +9014,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +#include <sys/mman.h>
 +#include <sys/stat.h>
 +#include <unixlib/local.h>
++#include <kernel.h>
 +#include <wtf/CryptographicallyRandomNumber.h>
 +#include <wtf/HashSet.h>
 +#include <wtf/Lock.h>
@@ -9024,19 +9025,23 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  #if OS(DARWIN)
  #define MSG_NOSIGNAL 0
  #endif
-@@ -89,11 +114,344 @@
+@@ -89,11 +115,392 @@
      void setNull() { m_isNull = true; }
      bool isNull() const { return m_isNull; }
  
 +#if OS(RISCOS)
-+    void setHandle(uint8_t kind, int handle)
++    void setHandle(uint8_t kind, int handle, uint32_t address, uint32_t size)
 +    {
 +        m_kind = kind;
 +        m_handle = handle;
++        m_address = address;
++        m_mappedSize = size;
 +        m_isNull = !kind;
 +    }
 +    uint8_t kind() const { return m_kind; }
 +    int handle() const { return m_handle; }
++    uint32_t address() const { return m_address; }
++    uint32_t mappedSize() const { return m_mappedSize; }
 +#endif
 +
  private:
@@ -9045,9 +9050,11 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +#if OS(RISCOS)
 +    uint8_t m_kind;
 +    int m_handle;
++    uint32_t m_address;
++    uint32_t m_mappedSize;
 +#endif
-+};
-+
+ };
+ 
 +#if OS(RISCOS)
 +enum : uint8_t { RISCOSNoHandle = 0, RISCOSSharedMemory = 1, RISCOSSocket = 2 };
 +
@@ -9089,9 +9096,12 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +        // RISC OS's shm_open() fails with EEXIST for O_CREAT when the object
 +        // is there already (POSIX would open it), so: open it, and make it
 +        // only when it isn't there; two tasks making it at once: open again
++        bool made = false;
 +        int fd = shm_open("/WK2SharedMemoryAcks", O_RDWR, 0600);
-+        if (fd == -1 && errno == ENOENT)
++        if (fd == -1 && errno == ENOENT) {
 +            fd = shm_open("/WK2SharedMemoryAcks", O_RDWR | O_CREAT | O_EXCL, 0600);
++            made = fd != -1;
++        }
 +        if (fd == -1 && errno == EEXIST)
 +            fd = shm_open("/WK2SharedMemoryAcks", O_RDWR, 0600);
 +        if (fd == -1) {
@@ -9103,12 +9113,32 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +            // The first task to get here makes it (zeros); the others find it
 +            ftruncate(fd, size);
 +        }
++        // Only the task that first maps the table maps it through
++        // ARMEABISupport; it leaves the address in a system variable for
++        // the others (riscos-unixlib-web W21: with ARMEABISupport 1.08 a
++        // second mapper's munmap, or its exit, takes a reference from the
++        // first mapper's entry). A variable left by an earlier run is
++        // right as long as the object it names is still there.
++        static const char variable[] = "WebKit$SharedMemoryAcks";
++        char text[16] = "";
++        if (!made && !_kernel_getenv(variable, text, sizeof(text))) {
++            if (unsigned long address = strtoul(text, nullptr, 16))
++                __unixlib_shm_set_mapped_at(fd, reinterpret_cast<void*>(address), size);
++        }
 +        void* data = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 +        // The descriptor stays open for the program's life: the table lasts
 +        // while any of WebKit's tasks runs
 +        if (data == MAP_FAILED) {
 +            WTFLogAlways("IPC: can't map the shared memory acknowledgements: %s", safeStrerror(errno).data());
 +            return nullptr;
++        }
++        int told = 0;
++        if (__unixlib_shm_mapped_at(fd, nullptr, &told) && !told) {
++            // ours: every page mapped in, and the address for the others
++            for (size_t offset = 0; offset < size; offset += 4096)
++                static_cast<volatile uint8_t*>(data)[offset] = static_cast<volatile uint8_t*>(data)[offset];
++            snprintf(text, sizeof(text), "%lx", reinterpret_cast<unsigned long>(data));
++            _kernel_setenv(variable, text);
 +        }
 +        return static_cast<volatile uint32_t*>(data);
 +    }();
@@ -9136,8 +9166,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +    int fd { -1 };
 +    void* address { nullptr };
 +    size_t size { 0 };
- };
- 
++};
++
 +static void riscosReleaseWhenOpened(RISCOSHold hold, unsigned number, MonotonicTime since)
 +{
 +    if (riscosAcknowledged(number) || MonotonicTime::now() - since > 300_s) {
@@ -9221,7 +9251,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +    auto& handles = message.riscosHandles();
 +    for (auto& attachment : attachments) {
 +        if (!attachment) {
-+            handles.append({ RISCOSNoHandle, -1 });
++            handles.append({ RISCOSNoHandle, -1, 0, 0 });
 +            continue;
 +        }
 +        int fd = attachment.value();
@@ -9230,7 +9260,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +            unsigned number = 0;
 +            if (!name || sscanf(name, "/WK2SharedMemory.%u", &number) != 1) {
 +                WTFLogAlways("IPC: can't pass shared memory %#x to another task (name %s)", fd, name ? name : "unknown");
-+                handles.append({ RISCOSNoHandle, -1 });
++                handles.append({ RISCOSNoHandle, -1, 0, 0 });
 +                continue;
 +            }
 +            // A reference while the message is on its way, as SCM_RIGHTS
@@ -9267,7 +9297,26 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +                    riscosReleaseWhenOpened(hold, number, since);
 +                });
 +            }
-+            handles.append({ RISCOSSharedMemory, static_cast<int>(number) });
++            // Where it is mapped, for the receiver to use: with
++            // ARMEABISupport 1.08 only the first mapper may map it
++            // (riscos-unixlib-web W21). The first mapper touches every
++            // page first: nobody else can have one mapped in.
++            size_t mappedSize = hold.size;
++            int told = 0;
++            void* mappedAt = hold.address;
++            if (mappedAt)
++                __unixlib_shm_mapped_at(fd, nullptr, &told);
++            else
++                mappedAt = __unixlib_shm_mapped_at(fd, &mappedSize, &told);
++            if (mappedAt && !told) {
++                auto* bytes = static_cast<volatile uint8_t*>(mappedAt);
++                volatile uint8_t sink = 0;
++                for (size_t offset = 0; offset < mappedSize; offset += 4096)
++                    sink = bytes[offset];
++                UNUSED_VARIABLE(sink);
++            }
++            handles.append({ RISCOSSharedMemory, static_cast<int>(number),
++                static_cast<uint32_t>(reinterpret_cast<uintptr_t>(mappedAt)), static_cast<uint32_t>(mappedAt ? mappedSize : 0) });
 +            continue;
 +        }
 +        int socketHandle = __unixlib_socket_release(fd);
@@ -9276,11 +9325,11 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +            // not be closed with the message.
 +            int released = attachment.release();
 +            UNUSED_VARIABLE(released);
-+            handles.append({ RISCOSSocket, socketHandle });
++            handles.append({ RISCOSSocket, socketHandle, 0, 0 });
 +            continue;
 +        }
 +        WTFLogAlways("IPC: can't pass descriptor %d to another task (only sockets and shared memory)", fd);
-+        handles.append({ RISCOSNoHandle, -1 });
++        handles.append({ RISCOSNoHandle, -1, 0, 0 });
 +    }
 +}
 +
@@ -9341,11 +9390,11 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +        if (fd == -1)
 +            WTFLogAlways("IPC: shared memory %s from another task: %s", name, safeStrerror(errno).data());
 +        else {
-+            // mapped here before the sender lets go: the name (and maybe the
-+            // object) lasts only while something maps it (SharedMemoryUnix)
-+            struct stat status;
-+            if (!fstat(fd, &status) && status.st_size > 0)
-+                WebCore::riscosKeepMapped(fd, status.st_size, 20_s);
++            // Mapped by the sender's side already: mmap() of fd gives that
++            // address, and holds the object, without mapping it again
++            // (riscos-unixlib-web W21)
++            if (info.address() && info.mappedSize())
++                __unixlib_shm_set_mapped_at(fd, reinterpret_cast<void*>(static_cast<uintptr_t>(info.address())), info.mappedSize());
 +            riscosAcknowledge(static_cast<unsigned>(info.handle())); // the sender can let go
 +            Locker locker { riscosImportedLock };
 +            if (riscosImportedNumbers().size() > 4096)
@@ -9369,7 +9418,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  static_assert(sizeof(MessageInfo) + sizeof(AttachmentInfo) * attachmentMaxAmount <= messageMaxSize, "messageMaxSize is too small.");
  
  void Connection::platformInitialize(Identifier identifier)
-@@ -174,11 +532,18 @@
+@@ -174,11 +581,18 @@
      Vector<Attachment> attachments(attachmentCount);
      RefPtr<WebCore::SharedMemory> oolMessageBody;
  
@@ -9388,7 +9437,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  
      if (messageInfo.isBodyOutOfLine()) {
          ASSERT(messageInfo.bodySize());
-@@ -188,7 +553,11 @@
+@@ -188,7 +602,11 @@
              return false;
          }
  
@@ -9400,7 +9449,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
          if (!fd) {
              ASSERT_NOT_REACHED();
              return false;
-@@ -213,6 +582,9 @@
+@@ -213,6 +631,9 @@
      if (!decoder)
          return false;
  
@@ -9410,7 +9459,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      processIncomingMessage(makeUniqueRefFromNonNullUniquePtr(WTFMove(decoder)));
  
      if (m_readBuffer.size() > messageLength) {
-@@ -235,6 +607,23 @@
+@@ -235,6 +656,23 @@
  
  static ssize_t readBytesFromSocket(int socketDescriptor, Vector<uint8_t>& buffer, Vector<int>& fileDescriptors)
  {
@@ -9434,7 +9483,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      struct msghdr message;
      memset(&message, 0, sizeof(message));
  
-@@ -255,7 +644,13 @@
+@@ -255,7 +693,13 @@
      message.msg_iovlen = 1;
  
      while (true) {
@@ -9448,7 +9497,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  
          if (bytesRead < 0) {
              if (errno == EINTR)
-@@ -298,6 +693,7 @@
+@@ -298,6 +742,7 @@
      }
  
      return -1;
@@ -9456,7 +9505,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  }
  
  void Connection::readyReadHandler()
-@@ -423,6 +819,10 @@
+@@ -423,6 +868,10 @@
          outputMessage.appendAttachment(handle->releaseHandle());
      }
  
@@ -9467,7 +9516,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      return sendOutputMessage(outputMessage);
  }
  
-@@ -447,6 +847,17 @@
+@@ -447,6 +896,17 @@
      MallocPtr<char> attachmentFDBuffer;
  
      auto& attachments = outputMessage.attachments();
@@ -9476,7 +9525,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +        auto& handles = outputMessage.riscosHandles();
 +        attachmentInfo.resize(handles.size());
 +        for (size_t i = 0; i < handles.size(); ++i)
-+            attachmentInfo[i].setHandle(handles[i].first, handles[i].second);
++            attachmentInfo[i].setHandle(handles[i].kind, handles[i].handle, handles[i].address, handles[i].size);
 +        iov[iovLength].iov_base = attachmentInfo.data();
 +        iov[iovLength].iov_len = sizeof(AttachmentInfo) * handles.size();
 +        ++iovLength;
@@ -9485,7 +9534,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      if (!attachments.isEmpty()) {
          int* fdPtr = 0;
  
-@@ -484,6 +895,7 @@
+@@ -484,6 +944,7 @@
          iov[iovLength].iov_len = sizeof(AttachmentInfo) * attachments.size();
          ++iovLength;
      }
@@ -9493,7 +9542,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  
      if (!messageInfo.isBodyOutOfLine() && outputMessage.bodySize()) {
          iov[iovLength].iov_base = reinterpret_cast<void*>(outputMessage.body());
-@@ -493,7 +905,11 @@
+@@ -493,7 +954,11 @@
  
      message.msg_iovlen = iovLength;
  
@@ -9505,7 +9554,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
          if (errno == EINTR)
              continue;
          if (errno == EAGAIN || errno == EWOULDBLOCK) {
-@@ -548,7 +964,20 @@
+@@ -548,7 +1013,20 @@
  SocketPair createPlatformConnection(unsigned options)
  {
      int sockets[2];
@@ -9528,7 +9577,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
          // Don't expose the child socket to the parent process.
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/UnixMessage.h webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/UnixMessage.h
 --- orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/UnixMessage.h	2024-03-16 06:45:50.872670700 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/UnixMessage.h	2026-10-22 20:06:03.809327109 +0100
++++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/UnixMessage.h	2026-11-10 10:15:19.630919363 +0000
 @@ -89,6 +89,9 @@
      UnixMessage(UnixMessage&& other)
          : m_attachments(WTFMove(other.m_attachments))
@@ -9539,7 +9588,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/UnixMessage.h we
      {
          if (other.m_bodyOwned) {
              std::swap(m_body, other.m_body);
-@@ -119,9 +122,21 @@
+@@ -119,9 +122,29 @@
          m_attachments.append(WTFMove(attachment));
      }
  
@@ -9549,14 +9598,22 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/UnixMessage.h we
 +    // that means the same in every task (ConnectionUnix.cpp): its kind and
 +    // handle, made once when the message is first sent.
 +    Vector<Attachment>& attachmentsForExport() { return m_attachments; }
-+    Vector<std::pair<uint8_t, int>>& riscosHandles() { return m_riscosHandles; }
++    // (address and size: where shared memory is mapped already, for the
++    // receiver to use instead of mapping it again: riscos-unixlib-web W21)
++    struct RISCOSHandle {
++        uint8_t kind { 0 };
++        int handle { -1 };
++        uint32_t address { 0 };
++        uint32_t size { 0 };
++    };
++    Vector<RISCOSHandle>& riscosHandles() { return m_riscosHandles; }
 +#endif
 +
  private:
      Vector<Attachment> m_attachments;
      MessageInfo m_messageInfo;
 +#if OS(RISCOS)
-+    Vector<std::pair<uint8_t, int>> m_riscosHandles;
++    Vector<RISCOSHandle> m_riscosHandles;
 +#endif
      uint8_t* m_body { nullptr };
      bool m_bodyOwned { false };
