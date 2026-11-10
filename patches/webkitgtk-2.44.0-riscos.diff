@@ -8991,8 +8991,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp webkit
              return makeUnexpected(Error::Timeout);
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp	2024-03-16 06:45:50.872670700 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp	2026-11-10 10:15:27.393046703 +0000
-@@ -46,6 +46,32 @@
++++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp	2026-11-10 11:35:09.619261840 +0000
+@@ -46,6 +46,33 @@
  #include <gio/gio.h>
  #endif
  
@@ -9015,6 +9015,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +#include <sys/stat.h>
 +#include <unixlib/local.h>
 +#include <kernel.h>
++#include "RISCOSWimp.h"
 +#include <wtf/CryptographicallyRandomNumber.h>
 +#include <wtf/HashSet.h>
 +#include <wtf/Lock.h>
@@ -9025,7 +9026,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  #if OS(DARWIN)
  #define MSG_NOSIGNAL 0
  #endif
-@@ -89,11 +115,392 @@
+@@ -89,11 +116,392 @@
      void setNull() { m_isNull = true; }
      bool isNull() const { return m_isNull; }
  
@@ -9418,7 +9419,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  static_assert(sizeof(MessageInfo) + sizeof(AttachmentInfo) * attachmentMaxAmount <= messageMaxSize, "messageMaxSize is too small.");
  
  void Connection::platformInitialize(Identifier identifier)
-@@ -174,11 +581,18 @@
+@@ -174,11 +582,18 @@
      Vector<Attachment> attachments(attachmentCount);
      RefPtr<WebCore::SharedMemory> oolMessageBody;
  
@@ -9437,7 +9438,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  
      if (messageInfo.isBodyOutOfLine()) {
          ASSERT(messageInfo.bodySize());
-@@ -188,7 +602,11 @@
+@@ -188,7 +603,11 @@
              return false;
          }
  
@@ -9449,7 +9450,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
          if (!fd) {
              ASSERT_NOT_REACHED();
              return false;
-@@ -213,6 +631,9 @@
+@@ -213,6 +632,9 @@
      if (!decoder)
          return false;
  
@@ -9459,7 +9460,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      processIncomingMessage(makeUniqueRefFromNonNullUniquePtr(WTFMove(decoder)));
  
      if (m_readBuffer.size() > messageLength) {
-@@ -235,6 +656,23 @@
+@@ -235,6 +657,27 @@
  
  static ssize_t readBytesFromSocket(int socketDescriptor, Vector<uint8_t>& buffer, Vector<int>& fileDescriptors)
  {
@@ -9477,13 +9478,17 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +            return -1;
 +        }
 +        buffer.shrink(previousBufferSize + bytesRead);
++#if OS(RISCOS)
++        if (bytesRead > 0)
++            WebKit::riscosNoteActivity(); // more is likely (RISCOSWimp.h)
++#endif
 +        return bytesRead;
 +    }
 +#else
      struct msghdr message;
      memset(&message, 0, sizeof(message));
  
-@@ -255,7 +693,13 @@
+@@ -255,7 +698,13 @@
      message.msg_iovlen = 1;
  
      while (true) {
@@ -9497,7 +9502,15 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  
          if (bytesRead < 0) {
              if (errno == EINTR)
-@@ -298,6 +742,7 @@
+@@ -294,10 +743,15 @@
+         }
+ 
+         buffer.shrink(previousBufferSize + bytesRead);
++#if OS(RISCOS)
++        if (bytesRead > 0)
++            WebKit::riscosNoteActivity(); // more is likely (RISCOSWimp.h)
++#endif
+         return bytesRead;
      }
  
      return -1;
@@ -9505,7 +9518,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  }
  
  void Connection::readyReadHandler()
-@@ -423,6 +868,10 @@
+@@ -423,6 +877,10 @@
          outputMessage.appendAttachment(handle->releaseHandle());
      }
  
@@ -9516,7 +9529,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      return sendOutputMessage(outputMessage);
  }
  
-@@ -447,6 +896,17 @@
+@@ -447,6 +905,17 @@
      MallocPtr<char> attachmentFDBuffer;
  
      auto& attachments = outputMessage.attachments();
@@ -9534,7 +9547,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      if (!attachments.isEmpty()) {
          int* fdPtr = 0;
  
-@@ -484,6 +944,7 @@
+@@ -484,6 +953,7 @@
          iov[iovLength].iov_len = sizeof(AttachmentInfo) * attachments.size();
          ++iovLength;
      }
@@ -9542,7 +9555,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  
      if (!messageInfo.isBodyOutOfLine() && outputMessage.bodySize()) {
          iov[iovLength].iov_base = reinterpret_cast<void*>(outputMessage.body());
-@@ -493,7 +954,11 @@
+@@ -493,7 +963,11 @@
  
      message.msg_iovlen = iovLength;
  
@@ -9554,7 +9567,16 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
          if (errno == EINTR)
              continue;
          if (errno == EAGAIN || errno == EWOULDBLOCK) {
-@@ -548,7 +1013,20 @@
+@@ -542,13 +1016,29 @@
+         return false;
+     }
+ 
++#if OS(RISCOS)
++    WebKit::riscosNoteActivity(); // an answer is likely: don't sleep in the Wimp (RISCOSWimp.h)
++#endif
+     return true;
+ }
+ 
  SocketPair createPlatformConnection(unsigned options)
  {
      int sockets[2];
@@ -9645,8 +9667,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/AuxiliaryProcessMain.h webk
      AuxiliaryProcessMainCommon();
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h
 --- orig/webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h	1970-01-01 01:00:00.000000000 +0100
-+++ webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h	2026-11-01 10:29:19.633718639 +0000
-@@ -0,0 +1,82 @@
++++ webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h	2026-11-10 11:34:57.166637851 +0000
+@@ -0,0 +1,104 @@
 +/*
 + * RISCOSWimp.h - riscos-webkit: letting the other Wimp tasks run.
 + *
@@ -9714,6 +9736,28 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h webkitgtk-2.44
 +        fprintf(stderr, "Busy for %.2f s, then polled the Wimp from %s\n", now - since, where);
 +}
 +
++// Until when (g_get_monotonic_time) this task's main loop should poll the
++// Wimp without sleeping there. riscos-gtk's poll function looks at GLib's
++// descriptors only every 2 cs while it waits, and a task asleep in the
++// Wimp doesn't see a message from another of WebKit's tasks until then:
++// with three tasks, each resource loaded waited through several such
++// sleeps. While a task has just sent or received an IPC message, or one
++// of its descriptors was ready, more is likely on its way: it then polls
++// with no wait (other tasks still get their turn at each poll) and goes
++// back to sleeping 2 cs at a time once nothing has happened for a while.
++inline gint64& riscosActiveUntil()
++{
++    static gint64 until; // one for the whole program (an inline function's static)
++    return until;
++}
++
++inline void riscosNoteActivity(int milliseconds = 100)
++{
++    gint64 until = g_get_monotonic_time() + milliseconds * 1000;
++    if (until > riscosActiveUntil())
++        riscosActiveUntil() = until; // (a word: a thread reading it half-written can't happen)
++}
++
 +inline void riscosLetOtherTasksRun()
 +{
 +    if (!isMainThread() || !gdk_display_get_default())
@@ -9779,7 +9823,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/glib/ProcessExecutablePathG
      if (execDirectory) {
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2024-03-16 06:45:50.948670600 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2026-11-01 10:29:19.636497375 +0000
++++ webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2026-11-10 11:34:57.167606457 +0000
 @@ -36,6 +36,16 @@
  #include "unix/BreakpadExceptionHandler.h"
  #endif
@@ -9813,7 +9857,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
  #if ENABLE(DEVELOPER_MODE)
      if (argc > 3 && argv[3] && !strcmp(argv[3], "--configure-jsc-for-testing"))
          JSC::Config::configureForTesting();
-@@ -60,6 +78,90 @@
+@@ -60,6 +78,95 @@
      return true;
  }
  
@@ -9863,11 +9907,16 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +
 +static gint riscosPollLettingThreadsRun(GPollFD* fds, guint numberOfFds, gint timeout)
 +{
-+    const gint slice = 20; // ms: riscos-gtk's own interval for checking descriptors
++    // ms: riscos-gtk's own interval for checking descriptors; none while
++    // the task is in the middle of something (riscosNoteActivity)
++    static const bool neverBusy = getenv("WEBKIT_NO_BUSY_POLL");
++    const gint slice = (!neverBusy && g_get_monotonic_time() < riscosActiveUntil()) ? 0 : 20;
 +    sched_yield();
 +    riscosBusyCheck("the main loop");
 +    gint result = riscosGtkPollFunction()(fds, numberOfFds, (timeout < 0 || timeout > slice) ? slice : timeout);
 +    riscosBusyStart();
++    if (result > 0)
++        riscosNoteActivity();
 +    return result;
 +}
 +

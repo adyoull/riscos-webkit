@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Strada speed check</title>
+<link rel="stylesheet" href="style.css">
+<style>
+#paint { width: 600px; height: 300px; border: 1px solid #888; }
+td, th { padding: 2px 12px 2px 0; text-align: left; }
+td.n { text-align: right; font-variant-numeric: tabular-nums; }
+</style></head><body>
+<h1>Strada speed check</h1>
+<p>Times a few things the browser does all the time. Run it, then run it again
+after <code>*Set WEBKIT_NO_BUSY_POLL 1</code> (set before starting Strada) to compare
+with the tasks sleeping in the Wimp between messages. Lower is better.</p>
+<p><button id="go">Run</button> <span id="state"></span></p>
+<table id="results"><tr><th>Test</th><th>Each</th><th>What it shows</th></tr></table>
+<canvas id="paint" width="600" height="300"></canvas>
+<script>
+"use strict";
+var table = document.getElementById('results'), state = document.getElementById('state');
+function row(name, ms, what) {
+  var r = table.insertRow();
+  r.insertCell().textContent = name;
+  var n = r.insertCell(); n.className = 'n'; n.textContent = ms.toFixed(ms < 10 ? 2 : 1) + ' ms';
+  r.insertCell().textContent = what;
+}
+function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+function frame() { return new Promise(function (r) { requestAnimationFrame(r); }); }
+// A small picture this page makes itself: fetching it goes to the network
+// task and back, but not to the network.
+var blobURL = URL.createObjectURL(new Blob([new Uint8Array(2000)], { type: 'application/octet-stream' }));
+async function run() {
+  document.getElementById('go').disabled = true;
+  while (table.rows.length > 1) table.deleteRow(1);
+  var t, n;
+
+  state.textContent = 'timers...';
+  n = 200; t = performance.now();
+  for (var i = 0; i < n; i++) await wait(0);
+  row('Timer (setTimeout 0)', (performance.now() - t) / n, 'the web task\'s own main loop; 4 ms is the least a browser allows after the first few');
+
+  state.textContent = 'messages between tasks...';
+  n = 100; t = performance.now();
+  for (var i = 0; i < n; i++) await (await fetch(blobURL)).arrayBuffer();
+  row('Fetch, one at a time', (performance.now() - t) / n, 'a round trip from the web task to the network task and back');
+  t = performance.now();
+  await Promise.all(Array.from({ length: n }, function () { return fetch(blobURL).then(function (r) { return r.arrayBuffer(); }); }));
+  row('Fetch, 100 at once', (performance.now() - t) / n, 'the work alone, without waiting for each answer');
+
+  state.textContent = 'frames...';
+  var c = document.getElementById('paint').getContext('2d');
+  n = 60; t = performance.now();
+  for (var i = 0; i < n; i++) {
+    await frame();
+    var g = c.createLinearGradient(0, 0, 600, 300);
+    g.addColorStop(0, 'hsl(' + i * 6 + ',80%,60%)'); g.addColorStop(1, 'hsl(' + (i * 6 + 120) + ',80%,40%)');
+    c.fillStyle = g; c.fillRect(0, 0, 600, 300);
+    c.globalAlpha = 0.5; c.fillStyle = '#fff';
+    for (var k = 0; k < 40; k++) c.fillRect((i * 7 + k * 53) % 560, (k * 37) % 260, 40, 40);
+    c.globalAlpha = 1;
+  }
+  row('Animation frame', (performance.now() - t) / n, 'draw, send to the browser task, show: 16.7 ms is 60 a second');
+
+  state.textContent = 'drawing...';
+  var img = document.createElement('canvas'); img.width = 1200; img.height = 800;
+  var ic = img.getContext('2d');
+  for (var y = 0; y < 800; y += 20) for (var x = 0; x < 1200; x += 20) { ic.fillStyle = 'rgb(' + (x * 7 % 256) + ',' + (y * 5 % 256) + ',' + ((x + y) % 256) + ')'; ic.fillRect(x, y, 20, 20); }
+  n = 40; t = performance.now();
+  for (var i = 0; i < n; i++) { c.globalAlpha = 0.7; c.drawImage(img, 0, 0, 1200, 800, 0, 0, 600, 300); }
+  c.globalAlpha = 1; c.getImageData(0, 0, 1, 1);
+  row('Scaled picture with alpha', (performance.now() - t) / n, 'cairo and pixman (NEON) in the web task');
+
+  state.textContent = 'JavaScript...';
+  t = performance.now();
+  var s = 0; for (var i = 0; i < 3000000; i++) s = (s + i * i % 7) | 0;
+  var words = []; for (var i = 0; i < 20000; i++) words.push('w' + (i * 7919 % 1000));
+  var joined = words.join(' '); var count = 0; joined.replace(/w(\d+)7\b/g, function () { count++; return ''; });
+  row('JavaScript loop and regular expression', performance.now() - t, 'the JIT (once)');
+
+  state.textContent = 'done';
+  document.getElementById('go').disabled = false;
+}
+document.getElementById('go').onclick = function () { run().catch(function (e) { state.textContent = 'error: ' + e; }); };
+</script>
+<p><a href="index.html">Back to the test page</a></p>
+</body></html>

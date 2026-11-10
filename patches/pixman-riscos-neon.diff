@@ -1,0 +1,35 @@
+--- pixman-0.42.2/pixman/pixman-arm.c
++++ pixman-0.42.2/pixman/pixman-arm.c
+@@ -201,6 +201,32 @@
+     return features;
+ }
+ 
++#elif defined (__riscos__) /* RISC OS */
++
++/* riscos-webkit: the Advanced SIMD (NEON) fields of the MVFR1 register,
++ * from VFPSupport_Features 0 (R1 = MVFR0, R2 = MVFR1), as UnixLib's own
++ * start-up code reads them (sys/_syslib.s). Any ARMv7 has the ARMv6
++ * instructions the "SIMD" code uses. */
++#include <kernel.h>
++#include <swis.h>
++
++static arm_cpu_features_t
++detect_cpu_features (void)
++{
++    arm_cpu_features_t features = ARM_V7 | ARM_V6;
++    unsigned int mvfr0 = 0, mvfr1 = 0;
++
++    if (_swix (VFPSupport_Features, _IN(0) | _OUTR(1,2), 0, &mvfr0, &mvfr1) == NULL)
++    {
++	features |= ARM_VFP;
++	/* load/store and integer instructions */
++	if ((mvfr1 & 0x00000f00) && (mvfr1 & 0x0000f000))
++	    features |= ARM_NEON;
++    }
++
++    return features;
++}
++
+ #else /* Unknown */
+ 
+ static arm_cpu_features_t

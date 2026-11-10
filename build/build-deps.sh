@@ -215,7 +215,70 @@ b_libsoup () {
     -Dpkcs11_tests=disabled
 }
 
-ALL="libxml2 sqlite3 libwebp libgpg_error libgcrypt libtasn1 harfbuzz nghttp2 libpsl libsoup mesa libepoxy"
+b_pixman () {
+  # pixman again, as the SDK's (0.42.2) but with its ARMv6 and NEON
+  # assembler routines: the SDK's has none, and every fill, blend, scale
+  # and copy cairo draws goes through pixman. patches/pixman-riscos-neon.diff
+  # tells it whether the processor has NEON (pixman only knows how to ask
+  # Linux, Android and iOS). Replaces the SDK's libpixman-1.a in the merged
+  # sysroot (its copy is kept as libpixman-1.a.sdk).
+  d=$(unpack pixman)
+  (cd "$d" && patch -p1 -s < "$HERE/patches/pixman-riscos-neon.diff")
+  [ -f "$P/lib/libpixman-1.a.sdk" ] || cp "$P/lib/libpixman-1.a" "$P/lib/libpixman-1.a.sdk"
+  autotools "$d" --disable-gtk --disable-libpng --disable-openmp \
+    --enable-arm-simd --enable-arm-neon --disable-arm-iwmmxt --disable-arm-a64-neon
+  arm-riscos-gnueabihf-nm "$P/lib/libpixman-1.a" | grep -q pixman_composite_over_8888_8888_asm_neon \
+    || { echo "pixman: no NEON routines in the library" >&2; exit 1; }
+}
+
+b_libjpeg_turbo () {
+  # libjpeg-turbo again, as the SDK's (2.1.5) but with its NEON routines
+  # (the SDK's is built without SIMD). Arm 32-bit code asks Linux's
+  # /proc/cpuinfo for NEON; -mfpu=neon in the flags makes it assume NEON
+  # instead (jsimd.c: __ARM_NEON__), which every machine the browser runs
+  # on has. Replaces the SDK's libjpeg.a (kept as libjpeg.a.sdk).
+  d=$(unpack libjpeg-turbo)
+  [ -f "$P/lib/libjpeg.a.sdk" ] || cp "$P/lib/libjpeg.a" "$P/lib/libjpeg.a.sdk"
+  cmake_build "$d" -DENABLE_SHARED=OFF -DENABLE_STATIC=ON -DWITH_TURBOJPEG=OFF \
+    -DWITH_SIMD=ON -DREQUIRE_SIMD=ON -DWITH_JPEG8=OFF -DCMAKE_SYSTEM_PROCESSOR=arm \
+    -DCMAKE_C_FLAGS="$CPPFLAGS_RO -mfpu=neon" -DCMAKE_ASM_FLAGS="-mfpu=neon"
+  arm-riscos-gnueabihf-nm "$P/lib/libjpeg.a" | grep -qi neon \
+    || { echo "libjpeg-turbo: no NEON routines in the library" >&2; exit 1; }
+}
+
+b_libpng () {
+  # libpng again, as the SDK's (1.6.37) but with its NEON row filters and
+  # palette expansion (the SDK's has PNG_ARM_NEON_OPT 0). "on": always
+  # used, with no check of the processor (libpng's own check reads
+  # Linux's /proc/cpuinfo). Replaces the SDK's libpng16.a (kept as .sdk).
+  d=$(unpack libpng1.6)
+  [ -f "$P/lib/libpng16.a.sdk" ] || cp "$P/lib/libpng16.a" "$P/lib/libpng16.a.sdk"
+  RO_CFLAGS="$RO_CFLAGS -mfpu=neon" autotools "$d" --enable-arm-neon=on --enable-hardware-optimizations=yes
+  arm-riscos-gnueabihf-nm "$P/lib/libpng16.a" 2>/dev/null | grep -q png_read_filter_row_paeth4_neon \
+    || { echo "libpng: no NEON routines in the library" >&2; exit 1; }
+}
+
+b_zlib_ng () {
+  # zlib-ng in zlib-compatible mode in place of the SDK's zlib 1.3.1: the
+  # same libz.a, zlib.h and functions, with NEON for inflate's copying,
+  # Adler-32 and the deflate hash (the SDK's zlib is plain C). Every
+  # compressed page and every PNG is unpacked by it. No run-time check of
+  # the processor (zlib-ng's is for Linux): built for NEON outright.
+  # Replaces libz.a (kept as libz.a.sdk) and zlib.h/zconf.h (kept as *.sdk).
+  d=$WORK/deps/zlib-ng
+  rm -rf "$d"; cp -a "$DL/git/zlib-ng" "$d"; rm -rf "$d/.git"
+  for f in lib/libz.a include/zlib.h include/zconf.h; do
+    [ -f "$P/$f.sdk" ] || cp "$P/$f" "$P/$f.sdk"
+  done
+  cmake_build "$d" -DZLIB_COMPAT=ON -DBUILD_SHARED_LIBS=OFF -DZLIB_ENABLE_TESTS=OFF \
+    -DZLIBNG_ENABLE_TESTS=OFF -DWITH_GTEST=OFF -DWITH_RUNTIME_CPU_DETECTION=OFF \
+    -DWITH_NEON=ON -DWITH_ARMV6=ON -DWITH_ACLE=OFF -DCMAKE_SYSTEM_PROCESSOR=armv7 \
+    -DCMAKE_C_FLAGS="$CPPFLAGS_RO -mfpu=neon"
+  arm-riscos-gnueabihf-nm "$P/lib/libz.a" | grep -q "neon" \
+    || { echo "zlib-ng: no NEON routines in the library" >&2; exit 1; }
+}
+
+ALL="libxml2 sqlite3 libwebp libgpg_error libgcrypt libtasn1 harfbuzz nghttp2 libpsl libsoup mesa libepoxy pixman libjpeg_turbo libpng zlib_ng"
 for n in ${*:-$ALL}; do
   echo "== $n"
   "b_$n"

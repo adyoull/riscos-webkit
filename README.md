@@ -134,6 +134,12 @@ down (measured natively on RISC OS on Linux 1.0.0018, start page loaded):
   `--gc-sections`): code 64.4 MB to 57.9 MB.
 - **The C heap is a dynamic area of its own** ("MiniBrowser Heap",
   `__dynamic_da_name`), so the WimpSlot is just the program and 4 MB.
+  UnixLib adds further areas as the heap grows (each at most 128 MB:
+  RISC OS's limit for one area). One block of 128 MB or more needs two
+  areas side by side, and there isn't the address space for that with
+  three tasks' areas under RISC OS on Linux (about 760 MB of dynamic
+  area space in all): Octane's zlib test, which asks for one 128 MB
+  ArrayBuffer, says "Out of memory" there.
 
 Each task's slot went from 139,280K to 73,536K; the heaps are 28 MB for all three.
 - **Only the web task has a JIT, with a 16 MB pool.** JavaScriptCore
@@ -144,6 +150,31 @@ Each task's slot went from 139,280K to 73,536K; the heaps are 28 MB for all thre
   environment, main.c). mmap areas: 105 MB to 25 MB.
 
 In all, about 520 MB to about 300 MB for the three tasks.
+
+## Speed
+
+- **The tasks don't sleep while they're talking.** riscos-gtk's main loop
+  waits in the Wimp 2 cs at a time and looks at GLib's descriptors in
+  between, so a task asleep there didn't see a message from another of
+  WebKit's tasks, or data on a socket, until its 2 cs were up; one
+  resource took several such waits. Now a task that has just sent or
+  received an IPC message, or had a descriptor ready, polls the Wimp
+  without waiting (other tasks still get their turn each time) until
+  100 ms pass with nothing happening (`riscosNoteActivity`,
+  `Shared/RISCOSWimp.h`; `*Set WEBKIT_NO_BUSY_POLL 1` before starting
+  turns it off, to compare).
+- **NEON in the drawing and picture libraries.** The riscos-gtk SDK's
+  pixman, libjpeg-turbo, libpng and zlib have no NEON code.
+  `build/build-deps.sh` builds its own into the merged sysroot (the SDK's
+  are kept as `*.sdk`): pixman with its ARMv6 and NEON assembler
+  (`patches/pixman-riscos-neon.diff` asks VFPSupport_Features whether the
+  processor has NEON), libjpeg-turbo with SIMD, libpng with NEON filters,
+  and zlib-ng in zlib-compatible mode. The last three are built for NEON
+  outright (`-mfpu=neon`), so the browser needs a processor with NEON.
+  `tests/neon/pixcheck.c` (`build/build-neon-test.sh`) checks pixman's
+  NEON results against its C ones on RISC OS.
+- **Test pages.** `!Strada.Test.speed` times timers, round trips between
+  the tasks, frames, drawing and a little JavaScript.
 
 ## Building
 
