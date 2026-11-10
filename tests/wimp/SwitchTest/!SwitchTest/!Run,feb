@@ -1,0 +1,9 @@
+| !SwitchTest: how much does a Wimp task switch cost a big program?
+| Runs five tests of 22 seconds each, three tasks at a time, then opens
+| the Results file. Leave the machine alone while it runs (about 2 minutes).
+Set Round$Dir <Obey$Dir>
+RMEnsure SharedUnixLibrary 1.16 RMLoad System:Modules.SharedULib
+RMEnsure ARMEABISupport 0 RMLoad System:Modules.ARMEABISupport
+IfThere <Round$Dir>.Results Then Remove <Round$Dir>.Results
+WimpSlot -min 640K -max 640K
+BASIC -quit <Round$Dir>.Seq

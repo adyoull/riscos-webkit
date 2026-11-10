@@ -1,0 +1,15 @@
+REM Starts each test (three tasks) and waits for it; then shows the results
+DIM b% 300
+SYS "Wimp_Initialise",200,&4B534154,"SwitchTest" TO ,task%
+FOR i%=1 TO 5
+READ ph$,m$
+SYS "OS_ReadMonotonicTime" TO t%
+OSCLI "Set Round$Start "+STR$(t%+800)
+OSCLI "Set Round$Phase "+ph$
+FOR j%=1 TO 3:SYS "Wimp_StartTask","Run <Round$Dir>.RunX "+m$:NEXT
+REPEAT:SYS "Wimp_PollIdle",0,b%,t%+2200:SYS "OS_ReadMonotonicTime" TO u%:UNTIL u%>=t%+2200
+NEXT
+SYS "Wimp_StartTask","Filer_Run <Round$Dir>.Results"
+SYS "Wimp_CloseDown",task%,&4B534154
+END
+DATA 1,0,2,64,3,128,4,80,5,144

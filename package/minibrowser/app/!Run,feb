@@ -50,5 +50,16 @@ RMEnsure NativeSupport 0 Set MiniBrowser$NS none
 If "<MiniBrowser$NS>" <> "none" Then RMEnsure NativeSupport 0.30 Set MiniBrowser$JIT false
 Unset MiniBrowser$NS
 If "<MiniBrowser$JIT>" = "false" Then Set JSC_useJIT false Else Unset JSC_useJIT
+@MIXED@| The hybrid build: GTK and the libraries under it are !GTKLibs' shared
+@MIXED@| libraries, loaded by !SharedLibs (SOManager and ld-riscos/so/2). Both
+@MIXED@| live in !Boot.Resources (riscos-gtk's GTKLibs zip installs them).
+@MIXED@If "<SharedLibs$Dir>" = "" Then IfThere Boot:Resources.!SharedLibs.!Boot Then Run Boot:Resources.!SharedLibs.!Boot
+@MIXED@If "<GTKLibs$Dir>" = "" Then IfThere Boot:Resources.!GTKLibs.!Boot Then Run Boot:Resources.!GTKLibs.!Boot
+@MIXED@If "<GTKLibs$Dir>" = "" Then Error Strada needs !GTKLibs (3.24.52-19 or later) in !Boot.Resources: it comes with riscos-gtk's programs.
+@MIXED@Unset MiniBrowser$SO2
+@MIXED@IfThere SharedLibs:lib.ld-riscos-eabihf/so Then Set MiniBrowser$SO2 1
+@MIXED@If "<MiniBrowser$SO2>" = "" Then Error The !SharedLibs booted has no ld-riscos/so/2: Strada needs a newer one in !Boot.Resources (!GTKLibs adds it).
+@MIXED@Unset MiniBrowser$SO2
+@MIXED@Set MiniBrowser$LD$Env "LD_LIBRARY_PATH=/GTKLibs:"
 WimpSlot -min @SLOT@K -max @SLOT@K
 Run <MiniBrowser$Dir>.MiniBrowser %*0

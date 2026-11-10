@@ -38,8 +38,23 @@ A=$OUT/!Strada
 rm -rf "$A"
 mkdir -p "$A/fonts" "$A/share/themes/RISCOS" "$A/share/glib-2.0/schemas" "$A/Test" "$A/Licences"
 
-# The program: stripped, Absolute (AIF)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+if [ "${MIXED:-0}" = 1 ]; then
+  # MIXED=1: the hybrid build (build/link-mixed.sh). The program stays an
+  # ELF file, which !SharedLibs runs (SOManager and ld-riscos/so/2), with
+  # GTK and the libraries under it from !GTKLibs.
+  TC111=${TC111:-/build/tc111/riscos-crossdev-toolchain-1.11-x86_64-linux}
+  [ -f "$B/mixed/MiniBrowser" ] || { echo "run build/link-mixed.sh first" >&2; exit 1; }
+  [ "$B/mixed/MiniBrowser" -nt "$B/bin/MiniBrowser" ] || { echo "$B/mixed/MiniBrowser is older than the build: run build/link-mixed.sh" >&2; exit 1; }
+  "$TC111/bin/arm-riscos-gnueabihf-strip" -o "$A/MiniBrowser,e1f" "$B/mixed/MiniBrowser"
+  if strings "$A/MiniBrowser,e1f" | grep -q -e "$HERE" -e /build/riscos-; then
+    echo "build paths in the program" >&2; exit 1
+  fi
+  # Its size in memory: the end of its last loadable part, less &8000
+  size=$("$TC111/bin/arm-riscos-gnueabihf-readelf" -lW "$A/MiniBrowser,e1f" | python3 -c "import sys; print(max(int(f[2],16)+int(f[5],16) for f in (l.split() for l in sys.stdin) if f and f[0]=='LOAD')-0x8000)")
+  MIXEDRUN=
+else
+# The program: stripped, Absolute (AIF)
 "$TC/bin/arm-riscos-gnueabihf-strip" -o "$T/MiniBrowser" "$B/bin/MiniBrowser"
 if strings "$T/MiniBrowser" | grep -q -e "$HERE" -e /build/riscos-; then
   echo "build paths in the program" >&2; exit 1
@@ -56,14 +71,18 @@ L=package/minibrowser/loader
 # The program's size: its read-only and read-write parts and its
 # zero-initialised data, from the AIF header (+&14, +&18, +&20)
 size=$(python3 -c "import struct,sys; w=struct.unpack('<9I',open(sys.argv[1],'rb').read(36)); print(w[5]+w[6]+w[8])" "$A/Image,ffd")
+MIXEDRUN='|'
+fi
 # The program and 4 MB (the main stack, 1 MB of it mapped up front, and
 # UnixLib's own): the C heap is a dynamic area of its own (MiniBrowser
 # Heap, __dynamic_da_name in main.c), so the slot doesn't hold it
 slot=$(( (size + 4 * 1024 * 1024 + 1023) / 1024 ))
 
-# The application's own files (@SLOT@, @VERSION@, @WEBKIT_VERSION@ filled in)
+# The application's own files (@SLOT@, @VERSION@, @WEBKIT_VERSION@ filled
+# in; lines starting @MIXED@ are for the hybrid build only)
 for f in package/minibrowser/app/*; do
   sed -e "s/@SLOT@/$slot/g" -e "s/@VERSION@/$VERSION/g" -e "s/@WEBKIT_VERSION@/$WEBKIT_VERSION/g" \
+      -e "$([ -n "$MIXEDRUN" ] && echo '/^@MIXED@/d' || echo 's/^@MIXED@//')" \
       "$f" > "$A/$(basename "$f")"
 done
 # Strada's icons (!strada, sm!strada: the Filer shows an application's icon

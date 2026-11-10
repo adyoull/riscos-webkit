@@ -164,6 +164,42 @@ In all, about 520 MB to about 300 MB for the three tasks.
   less than 1 cs (a 4 ms timer slept 1 to 2 cs each time) (`riscosNoteActivity`,
   `Shared/RISCOSWimp.h`; `*Set WEBKIT_NO_BUSY_POLL 1` before starting
   turns it off, to compare).
+- **A busy task doesn't poll the Wimp at every chance.** A Wimp poll is
+  two changes of task, and each costs a big program: its slot is mapped
+  out and in again, and on RISC OS on Linux (`Kernel/c/LinuxC`,
+  AMBControl reason 3: a fresh mmap of the whole slot) it then takes a
+  page fault on every page it touches. `tests/wimp` (`!SwitchTest`,
+  `build/build-wimp-test.sh`) measures it: in the emulator three tasks
+  that each read 1000 pages of their slot per turn get a turn every
+  150 ms, against 5 ms when the pages are in a dynamic area. Two places
+  polled far too often:
+  - GLib calls the poll function on every pass of the main loop, with no
+    wait when it already has work. Now, with work to do or a wait under
+    1 cs, the task looks at its descriptors and lets its threads run, and
+    polls the Wimp only when it has kept the processor for as long as its
+    last poll took (1 cs at least, 5 cs at most).
+  - The thread that lets other tasks run during long JavaScript fires its
+    trap every 50 ms whether or not JavaScript is running, so the first
+    script after it (every timer's, in practice) polled the Wimp at once.
+    Now only after 50 ms of this task running (up to 200 ms where a poll
+    costs that much).
+  Emulator, `!Strada.Test.speed`, before and after (both hybrid):
+  `setTimeout(0)` 237 to 27 ms, 100 fetches at once 289 to 34 ms each,
+  the JavaScript loop 20.2 to 3.2 s, an animation frame 937 to 585 ms.
+  `*Set WEBKIT_POLL_STATS 1` before starting logs each task's main loop
+  times (its own work, its threads, the Wimp) every 100 polls.
+- **The hybrid build** (`build/link-mixed.sh`, then `MIXED=1` for
+  `build/package-minibrowser.sh`; riscos-crossdev 1.11's mixed linking,
+  with riscos-unixlib-web 5.0.3.7-web7): GTK and the 25 libraries under
+  it come from riscos-gtk's `!GTKLibs` instead of being linked in, which
+  takes 15 MB of code out of each task's slot and into SOManager's
+  dynamic area, where a task switch doesn't touch it. UnixLib, WebKit and
+  the rest are still linked in. Idle wake-ups cost 30% less in the
+  emulator (48 ms against 70 ms). The program is an ELF file run by
+  `!SharedLibs`; `!Run` boots `!SharedLibs` and `!GTKLibs` from
+  `!Boot.Resources` and says what's missing. pixman, libjpeg-turbo, libpng
+  and zlib are then `!GTKLibs'` (NEON chosen at run time), not the ones
+  below. libepoxy stays linked in as well (`!GTKLibs'` has no EGL).
 - **NEON in the drawing and picture libraries.** The riscos-gtk SDK's
   pixman, libjpeg-turbo, libpng and zlib have no NEON code.
   `build/build-deps.sh` builds its own into the merged sysroot (the SDK's

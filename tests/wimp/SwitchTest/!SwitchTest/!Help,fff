@@ -1,0 +1,18 @@
+!SwitchTest
+
+Double-click it and leave the machine alone for two minutes. It then
+opens Results (a text file inside the application).
+
+Each test runs three small tasks at once for 10 seconds and counts how
+often each gets a turn from the Wimp:
+
+1  polling the Wimp and nothing else
+2  the same, reading 1000 pages spread over 64 MB of its own slot in
+   every turn, as a big program does just by running
+3  the same, but the pages are in a dynamic area
+4  as 2, sleeping 2 cs in the Wimp each turn (20 ms each is perfect)
+5  as 3, sleeping 2 cs in the Wimp each turn
+
+If 2 and 4 are much slower than 3 and 5, changing task is expensive for
+a big program on this system, and a browser built with its code in
+shared libraries (a dynamic area) will gain from it.

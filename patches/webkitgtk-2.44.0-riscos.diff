@@ -9667,8 +9667,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/AuxiliaryProcessMain.h webk
      AuxiliaryProcessMainCommon();
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h
 --- orig/webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h	1970-01-01 01:00:00.000000000 +0100
-+++ webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h	2026-11-10 11:34:57.166637851 +0000
-@@ -0,0 +1,104 @@
++++ webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h	2026-11-10 22:05:04.531752351 +0000
+@@ -0,0 +1,139 @@
 +/*
 + * RISCOSWimp.h - riscos-webkit: letting the other Wimp tasks run.
 + *
@@ -9758,6 +9758,39 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h webkitgtk-2.44
 +        riscosActiveUntil() = until; // (a word: a thread reading it half-written can't happen)
 +}
 +
++// A Wimp poll is two changes of task, and a big program pays for each: its
++// slot is mapped out and in again, and on RISC OS on Linux it then takes a
++// page fault on every page it touches. So a busy task doesn't poll at
++// every chance: it keeps the processor for as long as its last poll took,
++// within limits, before the next. These record each poll (main thread).
++inline gint64& riscosLastWimpPoll()
++{
++    static gint64 when; // g_get_monotonic_time() as the last poll returned
++    return when;
++}
++
++inline gint64& riscosLastWimpPollCost()
++{
++    static gint64 cost; // how long it took, microseconds
++    return cost;
++}
++
++inline void riscosNoteWimpPoll(gint64 started)
++{
++    gint64 now = g_get_monotonic_time();
++    riscosLastWimpPoll() = now;
++    riscosLastWimpPollCost() = now - started;
++}
++
++// Has this task run for as long as its last Wimp poll took (at least
++// LEAST, at most MOST microseconds) since that poll?
++inline bool riscosWimpPollDue(gint64 least, gint64 most, gint64 now = g_get_monotonic_time())
++{
++    gint64 hold = riscosLastWimpPollCost();
++    hold = hold < least ? least : (hold > most ? most : hold);
++    return now - riscosLastWimpPoll() >= hold;
++}
++
 +inline void riscosLetOtherTasksRun()
 +{
 +    if (!isMainThread() || !gdk_display_get_default())
@@ -9766,7 +9799,9 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h webkitgtk-2.44
 +    if (!poll)
 +        return;
 +    riscosBusyCheck("a wait");
++    gint64 started = g_get_monotonic_time();
 +    poll(nullptr, 0, 0);
++    riscosNoteWimpPoll(started);
 +    riscosBusyStart();
 +}
 +
@@ -9823,8 +9858,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/glib/ProcessExecutablePathG
      if (execDirectory) {
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2024-03-16 06:45:50.948670600 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2026-11-10 12:33:12.150585251 +0000
-@@ -36,6 +36,16 @@
++++ webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2026-11-10 22:05:09.498564969 +0000
+@@ -36,6 +36,17 @@
  #include "unix/BreakpadExceptionHandler.h"
  #endif
  
@@ -9833,6 +9868,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +#include "WebProcessMain.h"
 +#include <gtk/gtk.h>
 +#include "RISCOSWimp.h"
++#include <poll.h>
 +#include <sched.h>
 +#include <stdio.h>
 +#include <unixlib/local.h>
@@ -9841,7 +9877,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
  namespace WebKit {
  
  AuxiliaryProcessMainCommon::AuxiliaryProcessMainCommon()
-@@ -52,7 +62,15 @@
+@@ -52,7 +63,15 @@
          return false;
  
      m_parameters.processIdentifier = ObjectIdentifier<WebCore::ProcessIdentifierType>(atoll(argv[1]));
@@ -9857,7 +9893,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
  #if ENABLE(DEVELOPER_MODE)
      if (argc > 3 && argv[3] && !strcmp(argv[3], "--configure-jsc-for-testing"))
          JSC::Config::configureForTesting();
-@@ -60,6 +78,97 @@
+@@ -60,6 +79,151 @@
      return true;
  }
  
@@ -9913,10 +9949,64 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +    // Nor for a wait shorter than the Wimp can sleep (1 cs): a 4 ms timer
 +    // (setTimeout, and what pages build on it) slept 1 to 2 cs each time.
 +    const gint slice = (!neverBusy && (g_get_monotonic_time() < riscosActiveUntil() || (timeout > 0 && timeout < 10))) ? 0 : 20;
++    // WEBKIT_POLL_STATS: where the main loop's time goes, every 100 polls
++    // (ms each: GLib's own work between polls, the other threads' turn,
++    // the Wimp).
++    static const bool stats = getenv("WEBKIT_POLL_STATS");
++    static gint64 lastReturn, sumWork, sumYield, sumPoll, sumTimeout;
++    static unsigned polls, sleeps, kept;
++    // While this task is busy (GLib comes here on every pass of the main
++    // loop, with no wait when it already has work) it doesn't poll the
++    // Wimp each time (riscosWimpPollDue, RISCOSWimp.h: 1 to 5 cs between
++    // polls); it only looks at its descriptors and lets its threads run.
++    gint64 t0 = g_get_monotonic_time();
++    if (!neverBusy && timeout >= 0 && timeout < 10) {
++        if (!riscosWimpPollDue(10000, 50000, t0)) {
++            gint64 hold = riscosLastWimpPollCost() < 10000 ? 10000 : (riscosLastWimpPollCost() > 50000 ? 50000 : riscosLastWimpPollCost());
++            gint64 lastWimp = riscosLastWimpPoll();
++            gint64 until = t0 + timeout * 1000;
++            if (until > lastWimp + hold)
++                until = lastWimp + hold;
++            gint ready;
++            do {
++                sched_yield();
++                ready = numberOfFds ? poll(reinterpret_cast<struct pollfd*>(fds), numberOfFds, 0) : 0;
++            } while (!ready && g_get_monotonic_time() < until);
++            if (stats) {
++                gint64 t2 = g_get_monotonic_time();
++                if (lastReturn)
++                    sumWork += t0 - lastReturn;
++                sumYield += t2 - t0;
++                lastReturn = t2;
++                kept++;
++            }
++            if (ready > 0)
++                riscosNoteActivity();
++            return ready;
++        }
++    }
 +    sched_yield();
 +    riscosBusyCheck("the main loop");
++    gint64 t1 = g_get_monotonic_time();
 +    gint result = riscosGtkPollFunction()(fds, numberOfFds, (timeout < 0 || timeout > slice) ? slice : timeout);
 +    riscosBusyStart();
++    riscosNoteWimpPoll(t1);
++    if (stats) {
++        gint64 t2 = riscosLastWimpPoll();
++        if (lastReturn)
++            sumWork += t0 - lastReturn;
++        sumYield += t1 - t0;
++        sumPoll += t2 - t1;
++        sumTimeout += timeout < 0 ? 1000 : timeout;
++        sleeps += slice ? 1 : 0;
++        lastReturn = t2;
++        if (++polls == 100) {
++            fprintf(stderr, "Poll stats (%s): work %.2f ms, threads %.2f ms, Wimp %.2f ms each; asked to wait %.1f ms; %u of 100 could sleep; %u passes without the Wimp\n",
++                g_get_application_name(), sumWork / 1e5, sumYield / 1e5, sumPoll / 1e5, sumTimeout / 100.0, sleeps, kept);
++            polls = sleeps = kept = 0;
++            sumWork = sumYield = sumPoll = sumTimeout = 0;
++        }
++    }
 +    if (result > 0)
 +        riscosNoteActivity();
 +    return result;
@@ -10128,8 +10218,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/Storage/RemoteWorkerLib
  class RemoteWorkerLibWebRTCProvider final : public LibWebRTCProviderBase {
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp	2024-03-16 06:45:51.188670200 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp	2026-11-01 18:09:35.710438667 +0000
-@@ -40,9 +40,73 @@
++++ webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp	2026-11-10 22:05:04.533158012 +0000
+@@ -40,9 +40,80 @@
  #include <pal/crypto/gcrypt/Initialization.h>
  #endif
  
@@ -10177,6 +10267,13 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +static void riscosJavaScriptTrap(JSC::VM& vm)
 +{
 +    riscosLogJavaScriptStack(vm);
++    // The trap is fired every 50 ms whether or not JavaScript has been
++    // running, so the first script to run after it (a timer's, say) came
++    // here at once, straight after the main loop's own Wimp poll: only
++    // when this task has kept the processor for 50 ms, or for as long as
++    // its last poll took if that's longer (up to 200 ms).
++    if (!riscosWimpPollDue(riscosJavaScriptSliceMicroseconds, 200000))
++        return;
 +    riscosLetOtherTasksRun();
 +}
 +
@@ -10203,7 +10300,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  class WebProcessMainGtk final: public AuxiliaryProcessMainBase<WebProcess> {
  public:
      bool platformInitialize() override
-@@ -87,6 +151,11 @@
+@@ -87,6 +158,11 @@
      // This call needs to happen before any threads begin execution
      unsetenv("GTK_THEME");
  
