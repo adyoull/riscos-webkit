@@ -9823,7 +9823,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/glib/ProcessExecutablePathG
      if (execDirectory) {
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2024-03-16 06:45:50.948670600 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2026-11-10 11:34:57.167606457 +0000
++++ webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2026-11-10 12:33:12.150585251 +0000
 @@ -36,6 +36,16 @@
  #include "unix/BreakpadExceptionHandler.h"
  #endif
@@ -9857,7 +9857,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
  #if ENABLE(DEVELOPER_MODE)
      if (argc > 3 && argv[3] && !strcmp(argv[3], "--configure-jsc-for-testing"))
          JSC::Config::configureForTesting();
-@@ -60,6 +78,95 @@
+@@ -60,6 +78,97 @@
      return true;
  }
  
@@ -9910,7 +9910,9 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +    // ms: riscos-gtk's own interval for checking descriptors; none while
 +    // the task is in the middle of something (riscosNoteActivity)
 +    static const bool neverBusy = getenv("WEBKIT_NO_BUSY_POLL");
-+    const gint slice = (!neverBusy && g_get_monotonic_time() < riscosActiveUntil()) ? 0 : 20;
++    // Nor for a wait shorter than the Wimp can sleep (1 cs): a 4 ms timer
++    // (setTimeout, and what pages build on it) slept 1 to 2 cs each time.
++    const gint slice = (!neverBusy && (g_get_monotonic_time() < riscosActiveUntil() || (timeout > 0 && timeout < 10))) ? 0 : 20;
 +    sched_yield();
 +    riscosBusyCheck("the main loop");
 +    gint result = riscosGtkPollFunction()(fds, numberOfFds, (timeout < 0 || timeout > slice) ? slice : timeout);

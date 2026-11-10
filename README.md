@@ -160,7 +160,8 @@ In all, about 520 MB to about 300 MB for the three tasks.
   resource took several such waits. Now a task that has just sent or
   received an IPC message, or had a descriptor ready, polls the Wimp
   without waiting (other tasks still get their turn each time) until
-  100 ms pass with nothing happening (`riscosNoteActivity`,
+  100 ms pass with nothing happening, and whenever GLib asks to wait
+  less than 1 cs (a 4 ms timer slept 1 to 2 cs each time) (`riscosNoteActivity`,
   `Shared/RISCOSWimp.h`; `*Set WEBKIT_NO_BUSY_POLL 1` before starting
   turns it off, to compare).
 - **NEON in the drawing and picture libraries.** The riscos-gtk SDK's
