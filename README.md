@@ -188,6 +188,46 @@ In all, about 520 MB to about 300 MB for the three tasks.
   the JavaScript loop 20.2 to 3.2 s, an animation frame 937 to 585 ms.
   `*Set WEBKIT_POLL_STATS 1` before starting logs each task's main loop
   times (its own work, its threads, the Wimp) every 100 polls.
+- **The split image** (`build/link-split.sh`, then `SPLIT=1` for
+  `build/package-minibrowser.sh`): one copy of the program's code, in a
+  dynamic area that all three tasks use; only each task's data in its
+  slot (13.7 MB instead of 112 MB). A task switch then leaves the code
+  alone. This is what a shared library would give, but GCCSDK's `-fPIC`
+  can't be assembled as Thumb-2 (no relocation for `ldr rX, [rY,
+  #__GOTT_INDEX__]`), and WebKit's JIT needs the whole build Thumb-2. It
+  costs nothing at run time (the code is the ordinary non-PIC code) and
+  nothing is compiled again.
+  - `build/link-split.sh` links the ordinary build's objects three times,
+    with the code at &40000000, &50000000 and &62340000 and the data
+    always at &18000 (the linker's own script with two lines changed).
+  - `tools/mksplit.py` compares the links: whatever differs is an address
+    of code (472,000 words, 232,000 MOVT instructions, 139 distances in
+    the exception tables; and 74,000 words in the data). That finds the
+    linker's own veneers and GOT entries too. It then checks that it can
+    turn the first link into each of the others exactly, and writes
+    `Code` and `Data` (formats in the script).
+  - The loader (`package/minibrowser/split`: `head.s`, `loader.c`,
+    freestanding; it is the `MiniBrowser` file, 3 KB, run at &8000)
+    loads `Data` into the slot; finds the area "Strada code <build>" or
+    creates it, reads `Code` into it and adjusts it for where the area
+    is (a multiple of 64K from where it was linked, so only MOVTs
+    change, never MOVWs); adjusts the data; and enters the program.
+    Its first &40 bytes look like an AIF header describing only itself
+    (RISC OS on Linux's NativeSupport patches what the header at &8000
+    says is the program), with the GOT pointer GCCSDK `-fPIC` objects
+    want at &8038.
+  - riscos-unixlib-web W22 and W23: UnixLib's checks that an address is
+    program code allow code above the application space; and a split
+    image exits through the loader's routine at &8004, which counts the
+    tasks using the area and removes it with the last one. A task that
+    dies without exiting stays counted: the area then stays, and the
+    next start uses it (an area of another build with no users is
+    removed at the next start).
+  - Emulator, `!Strada.Test.speed`, hybrid 0.0.0.7 against split: an idle
+    task's 2 cs sleep in the Wimp comes back after 21 ms (48), timer 12 ms
+    (27), fetch one at a time 67 ms (439), 100 at once 13 ms (34),
+    animation frame 195 ms (585), JavaScript loop 2.0 s (3.2).
+  - The area is 97 MB: RISC OS 5 limits a new dynamic area to 128 MB.
 - **The hybrid build** (`build/link-mixed.sh`, then `MIXED=1` for
   `build/package-minibrowser.sh`; riscos-crossdev 1.11's mixed linking,
   with riscos-unixlib-web 5.0.3.7-web7): GTK and the 25 libraries under

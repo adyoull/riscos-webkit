@@ -39,7 +39,28 @@ rm -rf "$A"
 mkdir -p "$A/fonts" "$A/share/themes/RISCOS" "$A/share/glib-2.0/schemas" "$A/Test" "$A/Licences"
 
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-if [ "${MIXED:-0}" = 1 ]; then
+if [ "${SPLIT:-0}" = 1 ]; then
+  # SPLIT=1: the split image (build/link-split.sh). Code is the program's
+  # code, which the loader (package/minibrowser/split: MiniBrowser) puts
+  # in a dynamic area once for all three tasks; Data is what each task
+  # has in its slot.
+  [ -f "$B/split/Code" ] || { echo "run build/link-split.sh first" >&2; exit 1; }
+  [ "$B/split/Code" -nt "$B/bin/MiniBrowser" ] || { echo "$B/split/Code is older than the build: run build/link-split.sh" >&2; exit 1; }
+  if strings "$B/split/Code" | grep -q -e "$HERE" -e /build/riscos-; then
+    echo "build paths in the program" >&2; exit 1
+  fi
+  cp "$B/split/Code" "$A/Code,ffd"
+  cp "$B/split/Data" "$A/Data,ffd"
+  L=package/minibrowser/split
+  "$TC/bin/arm-riscos-gnueabihf-gcc" -O2 -marm -mfloat-abi=soft -mfpu=vfp -ffreestanding -fno-builtin -nostdlib -fno-pic -Wall -Wextra -Werror -c "$L/loader.c" -o "$T/loader.o"
+  "$TC/bin/arm-riscos-gnueabihf-as" -o "$T/head.o" "$L/head.s"
+  "$TC/bin/arm-riscos-gnueabihf-ld" -T "$L/loader.ld" -o "$T/loader.elf" "$T/head.o" "$T/loader.o"
+  "$TC/bin/arm-riscos-gnueabihf-objcopy" -O binary -j .text "$T/loader.elf" "$A/MiniBrowser,ff8"
+  # In the slot: the loader's 64K, the data (Data's header: where it
+  # loads, +16, and its size in memory, +24)
+  size=$(python3 -c "import struct,sys; w=struct.unpack('<10I',open(sys.argv[1],'rb').read(40)); print(w[4]+w[6]-0x8000)" "$A/Data,ffd")
+  MIXEDRUN='|'
+elif [ "${MIXED:-0}" = 1 ]; then
   # MIXED=1: the hybrid build (build/link-mixed.sh). The program stays an
   # ELF file, which !SharedLibs runs (SOManager and ld-riscos/so/2), with
   # GTK and the libraries under it from !GTKLibs.
