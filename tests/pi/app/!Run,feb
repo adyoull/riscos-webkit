@@ -1,0 +1,11 @@
+| NetTest: where a secure connection's time goes (see ReadMe). Run it
+| with Strada closed. It takes about a minute and writes what it finds to
+| the screen and to <Wimp$ScrapDir>.NetTest
+RMEnsure SharedUnixLibrary 1.16 IfThere System:Modules.SharedULib Then RMLoad System:Modules.SharedULib
+RMEnsure SharedUnixLibrary 1.16 Error NetTest needs SharedUnixLibrary 1.16 or later
+RMEnsure ARMEABISupport 0 IfThere System:Modules.ARMEABISupport Then RMLoad System:Modules.ARMEABISupport
+RMEnsure ARMEABISupport 0 Error NetTest needs the ARMEABISupport module
+RMEnsure CryptRandom 0 IfThere System:Modules.CryptRand Then RMLoad System:Modules.CryptRand
+RMEnsure AcornSSL 0 IfThere System:Modules.Network.URL.AcornSSL Then RMLoad System:Modules.Network.URL.AcornSSL
+WimpSlot -min 24M -max 24M
+Run <Obey$Dir>.NetTest %*0
