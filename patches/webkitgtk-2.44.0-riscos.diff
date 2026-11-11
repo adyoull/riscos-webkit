@@ -10575,8 +10575,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/CoordinatedGraphics/Draw
  void DrawingAreaProxyCoordinatedGraphics::enterAcceleratedCompositingMode(uint64_t, const LayerTreeContext& layerTreeContext)
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp	2024-03-16 06:45:51.040670400 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp	2026-11-01 08:03:50.359773418 +0000
-@@ -47,6 +47,17 @@
++++ webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp	2026-11-11 09:07:13.019038510 +0000
+@@ -47,10 +47,60 @@
  #include "ProcessProviderLibWPE.h"
  #endif
  
@@ -10588,13 +10588,56 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLau
 +// child adopts it (AuxiliaryProcessMain.cpp).
 +#include "AuxiliaryProcessMain.h"
 +#include <gdk/gdkriscos.h>
++#include <swis.h>
 +#include <unixlib/local.h>
 +#endif
 +
  #if !USE(SYSTEM_MALLOC) && OS(LINUX)
  #include <bmalloc/valgrind.h>
  #endif
-@@ -122,7 +133,19 @@
+ 
++#if OS(RISCOS)
++// riscos: after starting another task, make ARMEABISupport's abort
++// handlers this task's again.
++//
++// ARMEABISupport maps a stack's or an mmap's pages when they are first
++// touched, from its data abort handler, and keeps one global pointer to
++// "the current program's handlers". The pointer is set when a program
++// registers a handler (so, by every program as it starts) and by a Wimp
++// filter each time Wimp_Poll returns to a task. Wimp_StartTask comes back
++// to its caller with neither: the new task has started and registered,
++// and the pointer is left at ITS handlers. Until this task next polls the
++// Wimp, a first touch of one of its own stack pages isn't recognised and
++// RISC OS reports "abort on data transfer" (seen on a Pi with 0.0.0.10:
++// the browser task started a web task and then made a thread before
++// polling; RISC OS on Linux doesn't fault on those pages, so the emulator
++// never showed it). Registering a handler sets the pointer to the caller's
++// list, so: register one that passes every abort on, and take it off
++// again. (ARMEABISupport 1.05 to 1.08: abort.c, abort_register_internal.)
++__asm__(
++    "\t.text\n"
++    "\t.arm\n"
++    "\t.align 2\n"
++    "\t.type riscosAbortPassOn, %function\n"
++    "riscosAbortPassOn:\n"
++    "\tmov r0, #0\n" // ABORT_HANDLER_PASS_ON
++    "\tmov pc, lr\n"
++    "\t.size riscosAbortPassOn, . - riscosAbortPassOn\n"
++    "\t.thumb\n");
++extern "C" void riscosAbortPassOn(void);
++
++static void riscosReclaimAbortHandlers()
++{
++    static int marker; // the handler's R12: only its address matters, to find it again
++    if (!_swix(ARMEABISupport_AbortOp, _INR(0, 2), 0 /* register */, riscosAbortPassOn, &marker))
++        _swix(ARMEABISupport_AbortOp, _INR(0, 2), 1 /* deregister */, riscosAbortPassOn, &marker);
++}
++#endif
++
+ namespace WebKit {
+ 
+ #if OS(LINUX)
+@@ -122,7 +172,19 @@
      IPC::SocketPair socketPair = IPC::createPlatformConnection(connectionOptions());
  
      GUniquePtr<gchar> processIdentifier(g_strdup_printf("%" PRIu64, m_launchOptions.processIdentifier.toUInt64()));
@@ -10614,7 +10657,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLau
  
  #if USE(LIBWPE) && !ENABLE(BUBBLEWRAP_SANDBOX)
      if (ProcessProviderLibWPE::singleton().isEnabled()) {
-@@ -208,6 +231,20 @@
+@@ -208,6 +270,22 @@
      // must not use a child setup fuction.
      //
      // Please keep this comment in sync with the duplicate comment in XDGDBusProxy::launch.
@@ -10622,7 +10665,9 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLau
 +    {
 +        GPid pid = 0;
 +        GUniqueOutPtr<GError> error;
-+        if (!g_spawn_async(nullptr, argv, nullptr, G_SPAWN_DO_NOT_REAP_CHILD, nullptr, nullptr, &pid, &error.outPtr()))
++        bool started = g_spawn_async(nullptr, argv, nullptr, G_SPAWN_DO_NOT_REAP_CHILD, nullptr, nullptr, &pid, &error.outPtr());
++        riscosReclaimAbortHandlers();
++        if (!started)
 +            g_error("Unable to start the task %s: %s", realExecutablePath.data(), error->message);
 +        m_processID = pid;
 +        RunLoop::main().dispatch([protectedThis = Ref { *this }, this, serverSocket = socketPair.server] {
@@ -10635,7 +10680,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLau
      GRefPtr<GSubprocessLauncher> launcher = adoptGRef(g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_INHERIT_FDS));
      g_subprocess_launcher_take_fd(launcher.get(), socketPair.client, socketPair.client);
  
-@@ -255,7 +292,9 @@
+@@ -255,7 +333,9 @@
      if (!m_processID)
          return;
  

@@ -270,6 +270,17 @@ In all, about 520 MB to about 300 MB for the three tasks.
     each task's data after the switch), the browser task's own work
     (4 ms for the update, 10 to 13 ms for GDK's frame), and the socket
     reads and writes. GTK and GDK's share is small.
+- **After starting a task, ARMEABISupport's abort handlers are made this
+  task's again** (0.0.0.11; `riscosReclaimAbortHandlers`,
+  ProcessLauncherGLib.cpp). ARMEABISupport maps stack and mmap pages on
+  first touch and keeps one global pointer to the current program's
+  handlers, set when a program registers and by a Wimp filter on each
+  return from Wimp_Poll; Wimp_StartTask returns with it at the new
+  task's. On native RISC OS 0.0.0.10 stopped with "abort on data
+  transfer" when the browser task made a thread straight after starting
+  a web task: the faster main loop no longer polls the Wimp in between.
+  RISC OS on Linux doesn't fault on those pages, so the emulator can't
+  show it or the cure.
 - **The hybrid build** (`build/link-mixed.sh`, then `MIXED=1` for
   `build/package-minibrowser.sh`; riscos-crossdev 1.11's mixed linking,
   with riscos-unixlib-web 5.0.3.7-web7): GTK and the 25 libraries under
