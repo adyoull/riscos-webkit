@@ -48,6 +48,14 @@ If "<MiniBrowser$NoJIT>" = "1" Then Set MiniBrowser$JIT false
 Unset MiniBrowser$NS
 RMEnsure NativeSupport 0 Set MiniBrowser$NS none
 If "<MiniBrowser$NS>" <> "none" Then RMEnsure NativeSupport 0.30 Set MiniBrowser$JIT false
+| Native RISC OS (no NativeSupport): the JIT is off for now. With it on
+| the web task stops as it starts, inside ARMEABISupport 1.08 (0.0.0.10 to
+| 0.0.0.13 on a Pi 4; cause not found yet). *Set MiniBrowser$ForceJIT 1
+| turns it on there for testing.
+Set MiniBrowser$Force no
+If "<MiniBrowser$ForceJIT>" = "1" Then Set MiniBrowser$Force yes
+If "<MiniBrowser$NS>" = "none" Then If "<MiniBrowser$Force>" = "no" Then Set MiniBrowser$JIT false
+Unset MiniBrowser$Force
 Unset MiniBrowser$NS
 If "<MiniBrowser$JIT>" = "false" Then Set JSC_useJIT false Else Unset JSC_useJIT
 @MIXED@| The hybrid build: GTK and the libraries under it are !GTKLibs' shared

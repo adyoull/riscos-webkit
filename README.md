@@ -70,6 +70,11 @@ instructions, so UnixLib must not depend on that: riscos-unixlib's O1
 the port's HAL device. Before that (W15, now dropped), the desktop
 stopped as the browser started.
 
+**On native RISC OS the JIT is off for now** (0.0.0.14). With it on, the
+web task stops as it starts on a Pi 4: a fault in SVC mode at an address
+in ARMEABISupport 1.08's mmap area, cause not found. `*Set
+MiniBrowser$ForceJIT 1` before starting turns it on there for testing.
+
 **The JIT is on, except under an older NativeSupport.** RISC OS on
 Linux's NativeSupport 0.20 to 0.28 patch code a program synchronises as
 if it were ARM code; the JIT's code is Thumb-2, so a patched word breaks
