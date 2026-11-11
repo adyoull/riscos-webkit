@@ -65,7 +65,7 @@ static double now_ms(void)
 /* How fast the processor is running: the Portable module's figures, and
    a fixed piece of arithmetic timed (the same work each time, so two
    runs can be compared whatever the module says). */
-static void speed(const char *when)
+__attribute__((noinline)) static void speed(const char *when)
 {
     _kernel_swi_regs r;
     volatile unsigned x = 1;
@@ -132,7 +132,7 @@ static int request(char *buffer, size_t size, const char *host)
 }
 
 /* One page through the AcornSSL module, called as gio-acornssl calls it */
-static void by_acornssl(const char *host, struct in_addr *address)
+__attribute__((noinline)) static void by_acornssl(const char *host, struct in_addr *address)
 {
     char message[ACORNSSL_MESSAGE_SIZE] = "", text[512], *buffer = malloc(65536);
     Calls open = {0}, shake = {0}, send = {0}, receive = {0}, empty = {0}, end = {0};
@@ -206,7 +206,7 @@ static int tls_receive_timed(void *ctx, unsigned char *b, size_t n)
 /* One page through tls-mbed.c, the browser's own use of Mbed TLS: a
    non-blocking socket, the handshake inside the first calls, reading by
    peeking first as GIO does. name: what the certificate must be for. */
-static void by_browser_tls(const char *host, const char *name, struct in_addr *address)
+__attribute__((noinline)) static void by_browser_tls(const char *host, const char *name, struct in_addr *address)
 {
     char message[TLS_MBED_MESSAGE_SIZE] = "", text[512], *buffer = malloc(65536);
     Calls shake = {0}, receive = {0}, empty = {0};
@@ -266,10 +266,10 @@ static mbedtls_x509_crt s_authorities;
 static int s_haveAuthorities;
 
 /* One page through Mbed TLS inside the program */
-static void by_mbedtls(const char *host, struct in_addr *address, mbedtls_ctr_drbg_context *random)
+__attribute__((noinline)) static void by_mbedtls(const char *host, struct in_addr *address, mbedtls_ctr_drbg_context *random)
 {
-    mbedtls_ssl_context ssl;
-    mbedtls_ssl_config conf;
+    static mbedtls_ssl_context ssl;
+    static mbedtls_ssl_config conf;
     char text[512];
     unsigned char *buffer = malloc(65536);
     double connectTook = 0, started, shake, firstByte = 0, waitShake;
@@ -312,7 +312,7 @@ out:
     close(s); free(buffer);
 }
 
-static void authorities(void)
+__attribute__((noinline)) static void authorities(void)
 {
     static const char *const places[] = {
         "InetDBase:CertData",
@@ -339,12 +339,12 @@ static void authorities(void)
 }
 
 /* MB/s of one cipher over 16 KB records, for about a quarter of a second */
-static void ciphers(void)
+__attribute__((noinline)) static void ciphers(void)
 {
     static unsigned char in[16384], outb[16384 + 16], tag[16];
     unsigned char key[32] = {1, 2, 3}, iv[12] = {4, 5, 6};
-    mbedtls_gcm_context gcm;
-    mbedtls_chachapoly_context cc;
+    static mbedtls_gcm_context gcm; /* static: its tables are 4 KB */
+    static mbedtls_chachapoly_context cc;
     double t; int n;
 
     mbedtls_gcm_init(&gcm); mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, key, 128);
@@ -366,7 +366,7 @@ static void ciphers(void)
     say(", SHA-256 %.1f MB/s (Mbed TLS %s, plain C)\n", n * 16384 / 1048576.0 / ((now_ms() - t) / 1000), MBEDTLS_VERSION_STRING);
 }
 
-static void files(const char *folder)
+__attribute__((noinline)) static void files(const char *folder)
 {
     static char block[8192];
     char name[512];
@@ -414,7 +414,7 @@ static void files(const char *folder)
 }
 
 /* A position past the end of a file: nothing may change until a write */
-static void past_end(const char *folder)
+__attribute__((noinline)) static void past_end(const char *folder)
 {
     char path[512], b[16];
     struct stat st;
@@ -444,7 +444,7 @@ static int row(void *count, int n, char **values, char **names)
     return 0;
 }
 
-static void head_of(const char *path)
+__attribute__((noinline)) static void head_of(const char *path)
 {
     unsigned char b[32];
     struct stat st;
@@ -457,7 +457,7 @@ static void head_of(const char *path)
     say("\n");
 }
 
-static void database(const char *folder, const char *journal)
+__attribute__((noinline)) static void database(const char *folder, const char *journal)
 {
     char path[512], *error = NULL;
     sqlite3 *db;
@@ -504,15 +504,15 @@ int main(int argc, char **argv)
     /* (getenv gives the same buffer each time for a RISC OS variable) */
     const char *folder = getenv("NetTest$Dir") ? strdup(getenv("NetTest$Dir")) : "/<Wimp$ScrapDir>/NetTestDir";
     int only = getenv("NetTest$FilesOnly") != NULL;
-    mbedtls_entropy_context entropy;
-    mbedtls_ctr_drbg_context random;
+    static mbedtls_entropy_context entropy;
+    static mbedtls_ctr_drbg_context random;
     struct hostent *h = NULL;
     struct in_addr address;
     double t;
 
     out = fopen("/<Wimp$ScrapDir>/NetTest", "w");
     (void)only;
-    say("NetTest 4 (Strada), %s\n", host);
+    say("NetTest 5 (Strada), %s\n", host);
 
     speed("at the start");
     if (only) say("Files only\n");
