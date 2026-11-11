@@ -70,15 +70,15 @@ instructions, so UnixLib must not depend on that: riscos-unixlib's O1
 the port's HAL device. Before that (W15, now dropped), the desktop
 stopped as the browser started.
 
-**On native RISC OS the JIT is off unless forced** (`*Set
-MiniBrowser$ForceJIT 1` before starting), until a build with the fix
-below has run there. 0.0.0.10 to 0.0.0.14 stopped as the web task
-started with the JIT on: JavaScriptCore maps its JIT memory's guard pages
-PROT_NONE, UnixLib's `mmap` zeroed them all the same, and ARMEABISupport
-1.08 on hardware really makes them unwritable ("abort on data transfer"
-in `memset` from `mmap`). riscos-unixlib-web W26 (0.0.0.15) maps such
-memory writable, zeroes it and then protects it. RISC OS on Linux didn't
-fault.
+**On native RISC OS the JIT is on from 0.0.0.17** (the owner's
+decision, 11 Nov 2026; 0.0.0.14 to 0.0.0.16 had it off there unless
+`MiniBrowser$ForceJIT` was 1). 0.0.0.10 to 0.0.0.14 stopped as the web
+task started with the JIT on: JavaScriptCore maps its JIT memory's guard
+pages PROT_NONE, UnixLib's `mmap` zeroed them all the same, and
+ARMEABISupport 1.08 on hardware really makes them unwritable ("abort on
+data transfer" in `memset` from `mmap`). riscos-unixlib 5.0.3.8 maps such
+memory writable, zeroes it and then protects it. `*Set MiniBrowser$NoJIT
+1` still turns the JIT off.
 
 **The JIT is on, except under an older NativeSupport.** RISC OS on
 Linux's NativeSupport 0.20 to 0.28 patch code a program synchronises as
@@ -394,6 +394,43 @@ with has no way for a program to receive a Wimp message of its own
 (asked for: `handoffs/2026-11-11-gtk-wimp-message-hook.md`). Addresses
 Strada can't show (mailto: and so on) are not passed out to URI_Dispatch
 yet.
+
+### Giving the desktop its turn (the yield thread), and finding where time goes
+
+On the owner's Pi 4 (native RISC OS, JIT off) loading bbc.co.uk, the
+network task worked for about 450 ms between Wimp polls, the web task 60
+to 210 ms, and the browser task's polls took 190 to 570 ms to come back:
+two or three turns a second for the desktop. From 0.0.0.17:
+
+- **A yield thread in the web content and network tasks**
+  (`riscosWimpYieldThread`, AuxiliaryProcessMain.cpp; the owner's idea:
+  "can't you use pthreads and pthreadticker?"). PThreadTicker gives it a
+  turn every centisecond whatever the main thread is doing; when the task
+  has kept the processor for four times what a poll costs (10 to 100 ms)
+  it calls Wimp_Poll itself with every maskable event masked, so the Wimp
+  keeps those for the main thread and returns a null event after the
+  other tasks' turn. Those tasks have no windows, so nothing unmaskable
+  can arrive (one is logged and dropped if it does). Not in the browser
+  task (windows; it may be inside a redraw). It can't interrupt a SWI.
+  `WEBKIT_NO_YIELD_THREAD=1` off; `WEBKIT_YIELD_MS=n` a fixed time.
+- **Holds go by what a poll costs, not by how long the last one took**
+  (`riscosWimpPollFloor`, `riscosWimpHold`, RISCOSWimp.h): the last
+  poll's time includes every other task's work, so three busy tasks each
+  held on for the maximum. A poll with nothing to do costs about 0.25 ms
+  on the Pi and 7 to 30 ms under RISC OS on Linux.
+- **Poll stats** now end with the yield thread's turns and the poll cost.
+- **A profile** (riscos-unixlib-web W27): `*Set UnixLib$Profile
+  <Wimp$ScrapDir>.MiniBrowser.Prof` before starting; each task writes
+  `Prof<pid>` when it exits normally. `tools/prof.py
+  build/out/Strada-<n>.syms Prof<pid>` names the functions (the `.syms`
+  file is `nm -n` of that build's split link, kept by hand beside the
+  zip; `-static.syms` for the static one).
+- A cookies or HSTS file that is no longer an SQLite database is removed
+  at start (`riscosRemoveDamagedDatabase`): libsoup otherwise fails every
+  query for the rest of the run.
+
+Kit (5.31-24, bbc.co.uk through the relay): no stray events, no faults;
+the network task gave 134 extra turns in its busiest hundred polls.
 
 ## Building
 
