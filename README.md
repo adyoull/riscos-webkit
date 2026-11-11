@@ -70,10 +70,15 @@ instructions, so UnixLib must not depend on that: riscos-unixlib's O1
 the port's HAL device. Before that (W15, now dropped), the desktop
 stopped as the browser started.
 
-**On native RISC OS the JIT is off for now** (0.0.0.14). With it on, the
-web task stops as it starts on a Pi 4: a fault in SVC mode at an address
-in ARMEABISupport 1.08's mmap area, cause not found. `*Set
-MiniBrowser$ForceJIT 1` before starting turns it on there for testing.
+**On native RISC OS the JIT is off unless forced** (`*Set
+MiniBrowser$ForceJIT 1` before starting), until a build with the fix
+below has run there. 0.0.0.10 to 0.0.0.14 stopped as the web task
+started with the JIT on: JavaScriptCore maps its JIT memory's guard pages
+PROT_NONE, UnixLib's `mmap` zeroed them all the same, and ARMEABISupport
+1.08 on hardware really makes them unwritable ("abort on data transfer"
+in `memset` from `mmap`). riscos-unixlib-web W26 (0.0.0.15) maps such
+memory writable, zeroes it and then protects it. RISC OS on Linux didn't
+fault.
 
 **The JIT is on, except under an older NativeSupport.** RISC OS on
 Linux's NativeSupport 0.20 to 0.28 patch code a program synchronises as
