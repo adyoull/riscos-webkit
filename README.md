@@ -228,18 +228,48 @@ In all, about 520 MB to about 300 MB for the three tasks.
     (27), fetch one at a time 67 ms (439), 100 at once 13 ms (34),
     animation frame 195 ms (585), JavaScript loop 2.0 s (3.2).
   - The area is 97 MB: RISC OS 5 limits a new dynamic area to 128 MB.
-- **Where a screen update's time goes** (`*Set WEBKIT_POLL_STATS 1`
-  also logs "Frame stats" every 50 updates; `!Strada.Test.frames` makes
-  the updates). Emulator, split image, an update of most of the window
-  (460,000 pixels): the web task paints for 35 to 190 ms (plain colour
-  to gradient) and then waits 150 ms for the browser task to say it has
-  the picture (65 ms for a 100 by 100 update); a frame takes the sum of
-  the two. The browser task's own work is small: 3 ms copying the update
-  into the backing store, 1.2 ms drawing the view from it, 7 ms for GDK
-  to put the window on the screen. So GTK's share is about 11 ms of a 200
-  to 330 ms frame; the hand-over between the tasks is the thing to fix
-  (the receiver sleeps up to 2 cs before it looks, and each update's
-  shared memory is made and thrown away).
+- **Screen updates and messages between the tasks** (0.0.0.10; the
+  figures are the emulator's, split image, `!Strada.Test.frames` and
+  `.speed`). `*Set WEBKIT_POLL_STATS 1` logs, in each task: "Frame stats"
+  (each stage of an update, every 50), "Message stats" (which messages
+  the main thread's time went on), "Shared memory stats", and after the
+  133rd and 333rd update a "Trace" of the last 160 points passed (Wimp
+  poll in and out, socket read and write, handlers) with the clock, the
+  same in every task, so the traces can be laid side by side. What they
+  found, and what was done:
+  - **A message read by a thread waited for a Wimp poll.** riscos-gtk's
+    poll function always polls the Wimp once, and with a message waiting
+    that poll took 10 to 15 ms (the other tasks' 2 cs sleeps run out and
+    each takes a turn). Now, if a descriptor is ready and the Wimp was
+    polled within the last 1 to 5 cs, the main loop handles it first
+    (AuxiliaryProcessMain.cpp). The biggest gain: an update's hand-over
+    (sent to acknowledged) went from 70 to 45 ms, a fetch's round trip
+    from 67 to 52 ms.
+  - **Each update's shared memory was made and thrown away.** 1.8 MB:
+    14 ms to map, 12 ms for the first touch of its pages, 36 to 75 ms to
+    free (`tests/wimp/shmtime.c`), and the browser task, last to hold it,
+    paid for the freeing in every Update handler (43 ms; now 4). The web
+    task keeps the last update's memory and uses it again when it fits
+    (DrawingAreaCoordinatedGraphics.cpp; `WEBKIT_NO_UPDATE_REUSE=1` for
+    the old way).
+  - **The receiving task is woken** with a Wimp message
+    (Message_StradaWake, &5E6C0: provisional, not allocated; only ever
+    sent to Strada's own tasks) instead of sleeping out its 2 cs
+    (ConnectionUnix.cpp; `WEBKIT_NO_WAKE=1`). Worth about 10% on frames.
+    Polling the Wimp straight after sending as well made fetches much
+    slower (52 to 90 ms) and was taken out.
+  - **No display link** for ordinary drawing: WebCore's own timer
+    schedules frames in the web task, instead of a round trip to the
+    browser task before each (`WEBKIT_DISPLAY_LINK=1` brings it back).
+    A small gain.
+  - Frames, before all this and after: a small box 85 to 61 ms, a plain
+    colour over the window 197 to 63 ms, text 213 to 97 ms, a gradient
+    334 to 213 ms (that one is the painting: 140 to 175 ms of it).
+  - What a frame is now: painting, plus about 45 ms of hand-over: two
+    changes of task at 7 to 13 ms each (RISC OS on Linux faulting in
+    each task's data after the switch), the browser task's own work
+    (4 ms for the update, 10 to 13 ms for GDK's frame), and the socket
+    reads and writes. GTK and GDK's share is small.
 - **The hybrid build** (`build/link-mixed.sh`, then `MIXED=1` for
   `build/package-minibrowser.sh`; riscos-crossdev 1.11's mixed linking,
   with riscos-unixlib-web 5.0.3.7-web7): GTK and the 25 libraries under

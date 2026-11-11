@@ -22,8 +22,22 @@ O=$B/split
 mkdir -p "$O"
 # The data's address in the slot: &8000 to here is the loader's
 DATA=0x18000
-python3 - "$B/build.ninja" "$O/MiniBrowser.rsp" <<'PY'
-import sys, re
+# GTK_LIB: take GTK and the libraries under it from another riscos-gtk
+# devkit's static libraries (its sysroot/riscos-gtk/lib) than the one the
+# build was compiled against. RC18's work with objects compiled against
+# RC11's headers, and have the NEON copy to the screen and the NEON
+# pixman, libjpeg and libpng chosen at run time. The libraries taken are
+# the ones that devkit also has as shared libraries (its "so" directory),
+# less libepoxy (ours has EGL).
+GTK_LIB=${GTK_LIB:-}
+PACK=
+if [ -n "$GTK_LIB" ]; then
+  [ -f "$GTK_LIB/libgtk-3.a" ] && [ -d "$GTK_LIB/../so" ] || { echo "GTK_LIB: no riscos-gtk libraries in $GTK_LIB" >&2; exit 1; }
+  PACK=$(cd "$GTK_LIB/../so" && ls lib*.so | sed 's/^lib//; s/\.so$//' | grep -v '^epoxy$' | tr '\n' ' ')
+fi
+python3 - "$B/build.ninja" "$O/MiniBrowser.rsp" "$P" "$GTK_LIB" $PACK <<'PY'
+import sys, re, os
+P, gtk_lib, pack = sys.argv[3], sys.argv[4], set(sys.argv[5:])
 lines = open(sys.argv[1]).read().split('\n')
 objs = libs = None
 for i, l in enumerate(lines):
@@ -36,7 +50,21 @@ for i, l in enumerate(lines):
         break
 if not objs or not libs:
     sys.exit('link line of bin/MiniBrowser not found')
-open(sys.argv[2], 'w').write(' '.join(objs + libs) + '\n')
+out = []
+for a in libs:
+    if gtk_lib and a.startswith(P + '/lib/lib') and a.endswith('.a'):
+        n = a[len(P + '/lib/lib'):-2]
+        if n == 'png':
+            n = 'png16'
+        if n in pack:
+            b = gtk_lib + '/lib' + n + '.a'
+            if not os.path.exists(b):
+                sys.exit('GTK_LIB has no lib' + n + '.a')
+            a = b
+    elif gtk_lib and a.startswith('-l') and a[2:] in pack:
+        a = gtk_lib + '/lib' + a[2:] + '.a'
+    out.append(a)
+open(sys.argv[2], 'w').write(' '.join(objs + out) + '\n')
 PY
 # The linker's own script, with the code's base settable and the data at
 # a fixed address

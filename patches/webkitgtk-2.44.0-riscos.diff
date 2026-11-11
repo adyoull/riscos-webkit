@@ -8662,7 +8662,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mock/MockRealtimeVideoSo
  
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/unix/SharedMemoryUnix.cpp webkitgtk-2.44.0/Source/WebCore/platform/unix/SharedMemoryUnix.cpp
 --- orig/webkitgtk-2.44.0/Source/WebCore/platform/unix/SharedMemoryUnix.cpp	2024-03-16 06:45:50.572671200 +0000
-+++ webkitgtk-2.44.0/Source/WebCore/platform/unix/SharedMemoryUnix.cpp	2026-11-09 18:47:29.533157041 +0000
++++ webkitgtk-2.44.0/Source/WebCore/platform/unix/SharedMemoryUnix.cpp	2026-11-11 06:06:29.267809998 +0000
 @@ -41,6 +41,12 @@
  #include <wtf/CryptographicallyRandomNumber.h>
  #include <wtf/SafeStrerror.h>
@@ -8676,7 +8676,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/unix/SharedMemoryUnix.cp
  #include <wtf/text/CString.h>
  #include <wtf/text/StringConcatenateNumbers.h>
  #include <wtf/text/WTFString.h>
-@@ -106,9 +112,17 @@
+@@ -106,15 +112,57 @@
          } while (fileDescriptor == -1 && errno == EINTR);
      }
  
@@ -8694,9 +8694,57 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/unix/SharedMemoryUnix.cp
  
      return UnixFileDescriptor { fileDescriptor, UnixFileDescriptor::Adopt };
  }
-@@ -140,8 +154,14 @@
+ 
++#if OS(RISCOS)
++// riscos, WEBKIT_POLL_STATS: what shared memory costs this task. A line
++// every 50 allocations or 50 mappings of another task's.
++enum { RISCOSShmAllocate, RISCOSShmMap, RISCOSShmRelease, RISCOSShmKinds };
++static void riscosShmStat(int kind, MonotonicTime start, size_t size)
++{
++    static uint64_t sum[RISCOSShmKinds], bytes[RISCOSShmKinds];
++    static unsigned count[RISCOSShmKinds];
++    static const char* const names[RISCOSShmKinds] = { "allocate", "map", "release" };
++    sum[kind] += static_cast<uint64_t>((MonotonicTime::now() - start).microseconds());
++    bytes[kind] += size;
++    if (++count[kind] < 50 || kind == RISCOSShmRelease)
++        return;
++    fprintf(stderr, "Shared memory stats (%s):", g_get_application_name());
++    for (int i = 0; i < RISCOSShmKinds; i++) {
++        if (count[i])
++            fprintf(stderr, " %s %.2f ms each (%u, %u KB each);", names[i], sum[i] / 1000.0 / count[i], count[i], static_cast<unsigned>(bytes[i] / count[i] / 1024));
++        sum[i] = bytes[i] = count[i] = 0;
++    }
++    fprintf(stderr, "\n");
++}
++static bool riscosShmStatsOn()
++{
++    static const bool on = getenv("WEBKIT_POLL_STATS");
++    return on;
++}
++#define RISCOS_SHM_START MonotonicTime riscosStart = riscosShmStatsOn() ? MonotonicTime::now() : MonotonicTime()
++#define RISCOS_SHM_STAT(kind, size) do { if (riscosShmStatsOn()) riscosShmStat(kind, riscosStart, size); } while (0)
++#else
++#define RISCOS_SHM_START
++#define RISCOS_SHM_STAT(kind, size)
++#endif
++
+ RefPtr<SharedMemory> SharedMemory::allocate(size_t size)
+ {
++    RISCOS_SHM_START;
+     auto fileDescriptor = createSharedMemory();
+     if (!fileDescriptor) {
+         WTFLogAlways("Failed to create shared memory: %s", safeStrerror(errno).data());
+@@ -134,18 +182,27 @@
+     instance->m_data = data;
+     instance->m_fileDescriptor = WTFMove(fileDescriptor);
+     instance->m_size = size;
++    RISCOS_SHM_STAT(RISCOSShmAllocate, size);
+     return instance;
+ }
+ 
  RefPtr<SharedMemory> SharedMemory::map(Handle&& handle, Protection protection)
  {
++    RISCOS_SHM_START;
      void* data = mmap(0, handle.size(), accessModeMMap(protection), MAP_SHARED, handle.m_handle.value(), 0);
 -    if (data == MAP_FAILED)
 +    if (data == MAP_FAILED) {
@@ -8710,8 +8758,18 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/unix/SharedMemoryUnix.cp
  
      RefPtr<SharedMemory> instance = adoptRef(new SharedMemory());
      instance->m_data = data;
-@@ -170,6 +190,76 @@
+     instance->m_size = handle.size();
++    RISCOS_SHM_STAT(RISCOSShmMap, instance->m_size);
+     return instance;
+ }
+ 
+@@ -167,9 +224,81 @@
+         return;
+     }
+ 
++    RISCOS_SHM_START;
      munmap(m_data, m_size);
++    RISCOS_SHM_STAT(RISCOSShmRelease, m_size);
  }
  
 +#if OS(RISCOS)
@@ -8787,7 +8845,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/unix/SharedMemoryUnix.cp
  auto SharedMemory::createHandle(Protection) -> std::optional<Handle>
  {
      // FIXME: Handle the case where the passed Protection is ReadOnly.
-@@ -180,6 +270,9 @@
+@@ -180,6 +309,9 @@
          ASSERT_NOT_REACHED();
          return std::nullopt;
      }
@@ -8886,8 +8944,20 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/NetworkProcess/soup/NetworkProcess
  
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp	2024-03-16 06:45:50.868670700 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp	2026-11-01 10:29:30.119185780 +0000
-@@ -44,6 +44,10 @@
++++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp	2026-11-11 06:22:04.210000618 +0000
+@@ -26,6 +26,11 @@
+ #include "config.h"
+ #include "Connection.h"
+ 
++#if OS(RISCOS)
++#include <glib.h>
++#include <wtf/MonotonicTime.h>
++#endif
++
+ #include "Encoder.h"
+ #include "GeneratedSerializers.h"
+ #include "Logging.h"
+@@ -44,6 +49,10 @@
  #include <wtf/text/WTFString.h>
  #include <wtf/threads/BinarySemaphore.h>
  
@@ -8898,7 +8968,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp webkit
  #if PLATFORM(COCOA)
  #include "MachMessage.h"
  #endif
-@@ -86,6 +90,24 @@
+@@ -86,6 +95,24 @@
      std::unique_ptr<Decoder> decoder;
  };
  
@@ -8923,7 +8993,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp webkit
  class Connection::SyncMessageState {
  public:
      static std::unique_ptr<SyncMessageState, SyncMessageStateRelease> get(SerialFunctionDispatcher&);
-@@ -98,7 +120,18 @@
+@@ -98,7 +125,18 @@
  
      bool wait(Timeout timeout)
      {
@@ -8942,7 +9012,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp webkit
      }
  
      // Returns true if this message will be handled on a client thread that is currently
-@@ -481,7 +514,14 @@
+@@ -481,7 +519,14 @@
              return Error::InvalidConnection;
          if (m_outgoingMessages.isEmpty())
              return Error::NoError;
@@ -8957,7 +9027,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp webkit
      } while (!timeout.didTimeOut());
      return Error::Timeout;
  }
-@@ -695,7 +735,14 @@
+@@ -695,7 +740,14 @@
      }
  
      // Now wait for it to be set.
@@ -8972,7 +9042,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp webkit
          // Handle any messages that are blocked on a response from us.
          bool wasMessageToWaitForAlreadyDispatched = false;
          m_syncState->dispatchMessages([&](auto nameOfMessageToDispatch, uint64_t destinationOfMessageToDispatch) {
-@@ -726,7 +773,16 @@
+@@ -726,7 +778,16 @@
              return makeUnexpected(Error::InvalidConnection);
          }
  
@@ -8989,10 +9059,68 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp webkit
          if (didTimeout) {
              m_waitingForMessage = nullptr;
              return makeUnexpected(Error::Timeout);
+@@ -1208,10 +1269,57 @@
+     }
+ }
+ 
++#if OS(RISCOS)
++// riscos, WEBKIT_POLL_STATS: which messages the main thread's time goes
++// on. After each second spent handling messages, the six that took most
++// of it: total ms, how many, ms each.
++static void riscosDispatchStat(MessageName name, Seconds taken)
++{
++    static constexpr unsigned names = 4096;
++    static uint32_t sum[names], count[names];
++    static uint64_t total;
++    unsigned n = static_cast<unsigned>(name);
++    if (n >= names)
++        return;
++    uint32_t microseconds = static_cast<uint32_t>(taken.microseconds());
++    sum[n] += microseconds;
++    count[n]++;
++    total += microseconds;
++    if (total < 1000000)
++        return;
++    fprintf(stderr, "Message stats (%s), 1 s of handling:", g_get_application_name());
++    for (int top = 0; top < 6; top++) {
++        unsigned best = 0;
++        for (unsigned i = 1; i < names; i++) {
++            if (sum[i] > sum[best])
++                best = i;
++        }
++        if (!sum[best])
++            break;
++        fprintf(stderr, " %s %u ms (%u, %.2f each);", description(static_cast<MessageName>(best)), sum[best] / 1000, count[best], sum[best] / 1000.0 / count[best]);
++        sum[best] = 0;
++    }
++    fprintf(stderr, "\n");
++    memset(sum, 0, sizeof sum);
++    memset(count, 0, sizeof count);
++    total = 0;
++}
++#endif
++
+ void Connection::dispatchMessage(Decoder& decoder)
+ {
+     assertIsCurrent(dispatcher());
+     RELEASE_ASSERT(m_client);
++#if OS(RISCOS)
++    static const bool riscosStats = getenv("WEBKIT_POLL_STATS");
++    struct RISCOSTimer {
++        RISCOSTimer(bool on, MessageName name) : m_on(on), m_name(name), m_start(on ? MonotonicTime::now() : MonotonicTime()) { }
++        ~RISCOSTimer() { if (m_on) riscosDispatchStat(m_name, MonotonicTime::now() - m_start); }
++        bool m_on; MessageName m_name; MonotonicTime m_start;
++    } riscosTimer(riscosStats && isMainRunLoop(), decoder.messageName());
++    if (riscosStats && isMainRunLoop())
++        WebKit::riscosMessageStart() = g_get_monotonic_time();
++#endif
+     if (decoder.messageReceiverName() == ReceiverName::AsyncReply) {
+         auto handler = takeAsyncReplyHandler(AtomicObjectIdentifier<AsyncReplyIDType>(decoder.destinationID()));
+         if (!handler) {
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp	2024-03-16 06:45:50.872670700 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp	2026-11-10 11:35:09.619261840 +0000
-@@ -46,6 +46,33 @@
++++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp	2026-11-11 07:56:47.633487472 +0000
+@@ -46,6 +46,34 @@
  #include <gio/gio.h>
  #endif
  
@@ -9015,6 +9143,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +#include <sys/stat.h>
 +#include <unixlib/local.h>
 +#include <kernel.h>
++#include <swis.h>
 +#include "RISCOSWimp.h"
 +#include <wtf/CryptographicallyRandomNumber.h>
 +#include <wtf/HashSet.h>
@@ -9026,7 +9155,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  #if OS(DARWIN)
  #define MSG_NOSIGNAL 0
  #endif
-@@ -89,11 +116,392 @@
+@@ -89,11 +117,392 @@
      void setNull() { m_isNull = true; }
      bool isNull() const { return m_isNull; }
  
@@ -9054,8 +9183,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +    uint32_t m_address;
 +    uint32_t m_mappedSize;
 +#endif
- };
- 
++};
++
 +#if OS(RISCOS)
 +enum : uint8_t { RISCOSNoHandle = 0, RISCOSSharedMemory = 1, RISCOSSocket = 2 };
 +
@@ -9167,8 +9296,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +    int fd { -1 };
 +    void* address { nullptr };
 +    size_t size { 0 };
-+};
-+
+ };
+ 
 +static void riscosReleaseWhenOpened(RISCOSHold hold, unsigned number, MonotonicTime since)
 +{
 +    if (riscosAcknowledged(number) || MonotonicTime::now() - since > 300_s) {
@@ -9419,7 +9548,82 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  static_assert(sizeof(MessageInfo) + sizeof(AttachmentInfo) * attachmentMaxAmount <= messageMaxSize, "messageMaxSize is too small.");
  
  void Connection::platformInitialize(Identifier identifier)
-@@ -174,11 +582,18 @@
+@@ -106,8 +515,63 @@
+     m_fileDescriptors.reserveInitialCapacity(attachmentMaxAmount);
+ }
+ 
++#if OS(RISCOS)
++// riscos: waking the other task. A task with nothing to do sleeps in
++// Wimp_PollIdle 2 cs at a time (riscos-gtk's main loop), so a message
++// sent to it waited up to 2 cs before it was seen, and the answer the
++// same again. A Wimp message ends that sleep at once: after writing to
++// the socket, the sender sends the receiving task Message_StradaWake,
++// which means nothing itself (riscos-gtk ignores messages it doesn't
++// know, but its poll returns, and GLib then looks at the descriptors).
++//   - Each IPC message carries its sender's task handle (MessageInfo),
++//     which is how a task learns who is at the other end of a socket.
++//   - Once for each time this task polls the Wimp is enough: the other
++//     task can't run until this one polls, and then it gets the message.
++// (Polling the Wimp straight after sending, so that the other task starts
++// sooner, was tried too: frames gained nothing and a fetch's round trip
++// went from 52 to 90 ms, from the extra changes of task.)
++// The number is provisional: it has not been allocated by RISC OS Open.
++// It is only ever sent to Strada's own tasks, never broadcast.
++static constexpr int messageStradaWake = 0x5E6C0;
++static constexpr unsigned riscosWakeSlots = 256;
++static uint32_t s_riscosPeerTask[riscosWakeSlots]; // by socket descriptor
++static unsigned s_riscosWokenAt[riscosWakeSlots]; // riscosWimpPollCount() + 1 when last woken
++
++static uint32_t riscosOwnTask()
++{
++    static uint32_t task;
++    if (!task) {
++        int handle = 0;
++        if (!_swix(Wimp_ReadSysInfo, _IN(0) | _OUT(0), 5, &handle) && handle) {
++            static const int messages[] = { messageStradaWake, 0 };
++            _swix(Wimp_AddMessages, _IN(0), messages);
++            task = handle;
++        }
++    }
++    return task;
++}
++
++static void riscosWakePeer(int socketDescriptor)
++{
++    static const bool off = getenv("WEBKIT_NO_WAKE");
++    if (off || socketDescriptor < 0 || static_cast<unsigned>(socketDescriptor) >= riscosWakeSlots)
++        return;
++    uint32_t peer = s_riscosPeerTask[socketDescriptor];
++    unsigned now = WebKit::riscosWimpPollCount() + 1;
++    if (!peer || s_riscosWokenAt[socketDescriptor] == now || !riscosOwnTask())
++        return;
++    s_riscosWokenAt[socketDescriptor] = now;
++    int block[5] = { 20, 0, 0, 0, messageStradaWake };
++    _swix(Wimp_SendMessage, _INR(0, 2), 17, block, peer);
++}
++#endif
++
+ void Connection::platformInvalidate()
+ {
++#if OS(RISCOS)
++    if (m_socketDescriptor >= 0 && static_cast<unsigned>(m_socketDescriptor) < riscosWakeSlots)
++        s_riscosPeerTask[m_socketDescriptor] = 0;
++#endif
+ #if USE(GLIB)
+     // In the GLib platform the socket descriptor is owned by GSocket.
+     m_socket = nullptr;
+@@ -144,6 +608,10 @@
+     MessageInfo messageInfo;
+     memcpy(static_cast<void*>(&messageInfo), messageData, sizeof(messageInfo));
+     messageData += sizeof(messageInfo);
++#if OS(RISCOS)
++    if (messageInfo.senderTask() && m_socketDescriptor >= 0 && static_cast<unsigned>(m_socketDescriptor) < riscosWakeSlots)
++        s_riscosPeerTask[m_socketDescriptor] = messageInfo.senderTask();
++#endif
+ 
+     if (messageInfo.attachmentCount() > attachmentMaxAmount || (!messageInfo.isBodyOutOfLine() && messageInfo.bodySize() > messageMaxSize)) {
+         ASSERT_NOT_REACHED();
+@@ -174,11 +642,18 @@
      Vector<Attachment> attachments(attachmentCount);
      RefPtr<WebCore::SharedMemory> oolMessageBody;
  
@@ -9438,7 +9642,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  
      if (messageInfo.isBodyOutOfLine()) {
          ASSERT(messageInfo.bodySize());
-@@ -188,7 +603,11 @@
+@@ -188,7 +663,11 @@
              return false;
          }
  
@@ -9450,7 +9654,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
          if (!fd) {
              ASSERT_NOT_REACHED();
              return false;
-@@ -213,6 +632,9 @@
+@@ -213,6 +692,9 @@
      if (!decoder)
          return false;
  
@@ -9460,7 +9664,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      processIncomingMessage(makeUniqueRefFromNonNullUniquePtr(WTFMove(decoder)));
  
      if (m_readBuffer.size() > messageLength) {
-@@ -235,6 +657,27 @@
+@@ -235,6 +717,27 @@
  
  static ssize_t readBytesFromSocket(int socketDescriptor, Vector<uint8_t>& buffer, Vector<int>& fileDescriptors)
  {
@@ -9480,7 +9684,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +        buffer.shrink(previousBufferSize + bytesRead);
 +#if OS(RISCOS)
 +        if (bytesRead > 0)
-+            WebKit::riscosNoteActivity(); // more is likely (RISCOSWimp.h)
++            WebKit::riscosTrace("socket-read"); WebKit::riscosNoteActivity(); // more is likely (RISCOSWimp.h)
 +#endif
 +        return bytesRead;
 +    }
@@ -9488,7 +9692,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      struct msghdr message;
      memset(&message, 0, sizeof(message));
  
-@@ -255,7 +698,13 @@
+@@ -255,7 +758,13 @@
      message.msg_iovlen = 1;
  
      while (true) {
@@ -9502,7 +9706,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  
          if (bytesRead < 0) {
              if (errno == EINTR)
-@@ -294,10 +743,15 @@
+@@ -294,10 +803,15 @@
          }
  
          buffer.shrink(previousBufferSize + bytesRead);
@@ -9518,7 +9722,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  }
  
  void Connection::readyReadHandler()
-@@ -423,6 +877,10 @@
+@@ -423,6 +937,10 @@
          outputMessage.appendAttachment(handle->releaseHandle());
      }
  
@@ -9529,7 +9733,17 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      return sendOutputMessage(outputMessage);
  }
  
-@@ -447,6 +905,17 @@
+@@ -431,6 +949,9 @@
+     ASSERT(!m_pendingOutputMessage);
+ 
+     auto& messageInfo = outputMessage.messageInfo();
++#if OS(RISCOS)
++    messageInfo.setSenderTask(riscosOwnTask());
++#endif
+     struct msghdr message;
+     memset(&message, 0, sizeof(message));
+ 
+@@ -447,6 +968,17 @@
      MallocPtr<char> attachmentFDBuffer;
  
      auto& attachments = outputMessage.attachments();
@@ -9547,7 +9761,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      if (!attachments.isEmpty()) {
          int* fdPtr = 0;
  
-@@ -484,6 +953,7 @@
+@@ -484,6 +1016,7 @@
          iov[iovLength].iov_len = sizeof(AttachmentInfo) * attachments.size();
          ++iovLength;
      }
@@ -9555,7 +9769,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  
      if (!messageInfo.isBodyOutOfLine() && outputMessage.bodySize()) {
          iov[iovLength].iov_base = reinterpret_cast<void*>(outputMessage.body());
-@@ -493,7 +963,11 @@
+@@ -493,7 +1026,11 @@
  
      message.msg_iovlen = iovLength;
  
@@ -9567,12 +9781,14 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
          if (errno == EINTR)
              continue;
          if (errno == EAGAIN || errno == EWOULDBLOCK) {
-@@ -542,13 +1016,29 @@
+@@ -542,13 +1079,31 @@
          return false;
      }
  
 +#if OS(RISCOS)
 +    WebKit::riscosNoteActivity(); // an answer is likely: don't sleep in the Wimp (RISCOSWimp.h)
++    WebKit::riscosTrace("socket-write");
++    riscosWakePeer(m_socketDescriptor);
 +#endif
      return true;
  }
@@ -9599,8 +9815,30 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
          // Don't expose the child socket to the parent process.
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/UnixMessage.h webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/UnixMessage.h
 --- orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/UnixMessage.h	2024-03-16 06:45:50.872670700 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/UnixMessage.h	2026-11-10 10:15:19.630919363 +0000
-@@ -89,6 +89,9 @@
++++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/UnixMessage.h	2026-11-11 05:55:01.889529757 +0000
+@@ -68,12 +68,21 @@
+     bool isBodyOutOfLine() const { return m_isBodyOutOfLine; }
+     size_t bodySize() const { return m_bodySize; }
+     size_t attachmentCount() const { return m_attachmentCount; }
++#if OS(RISCOS)
++    // The sender's Wimp task handle (0: not a task yet), so that the
++    // receiver can wake it when it answers (ConnectionUnix.cpp)
++    void setSenderTask(uint32_t task) { m_senderTask = task; }
++    uint32_t senderTask() const { return m_senderTask; }
++#endif
+ 
+ private:
+     // The MessageInfo will be copied using memcpy, so all members must be trivially copyable.
+     size_t m_bodySize;
+     size_t m_attachmentCount;
+     bool m_isBodyOutOfLine;
++#if OS(RISCOS)
++    uint32_t m_senderTask;
++#endif
+ };
+ 
+ class UnixMessage {
+@@ -89,6 +98,9 @@
      UnixMessage(UnixMessage&& other)
          : m_attachments(WTFMove(other.m_attachments))
          , m_messageInfo(WTFMove(other.m_messageInfo))
@@ -9610,7 +9848,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/UnixMessage.h we
      {
          if (other.m_bodyOwned) {
              std::swap(m_body, other.m_body);
-@@ -119,9 +122,29 @@
+@@ -119,9 +131,29 @@
          m_attachments.append(WTFMove(attachment));
      }
  
@@ -9667,8 +9905,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/AuxiliaryProcessMain.h webk
      AuxiliaryProcessMainCommon();
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h
 --- orig/webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h	1970-01-01 01:00:00.000000000 +0100
-+++ webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h	2026-11-11 05:30:44.665903429 +0000
-@@ -0,0 +1,202 @@
++++ webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h	2026-11-11 07:56:47.667221744 +0000
+@@ -0,0 +1,272 @@
 +/*
 + * RISCOSWimp.h - riscos-webkit: letting the other Wimp tasks run.
 + *
@@ -9709,17 +9947,59 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h webkitgtk-2.44
 +// but the null event masked, as this used to be, lost key presses typed
 +// while the browser waited for the web task.) Only the main thread polls
 +// the Wimp, and only once riscos-gtk has made this program a Wimp task.
++// WEBKIT_POLL_STATS, tracing: the last 160 points this task passed, with
++// the clock at each (the same clock in every task, so the tasks' traces
++// can be laid side by side). Written to the log after this task's 133rd
++// and 333rd screen update (riscosFrameStat).
++struct RISCOSTracePoint { const char* what; gint64 when; };
++inline RISCOSTracePoint* riscosTracePoints()
++{
++    static RISCOSTracePoint points[160];
++    return points;
++}
++
++inline unsigned& riscosTraceNext()
++{
++    static unsigned next;
++    return next;
++}
++
++inline void riscosTrace(const char* what)
++{
++    static const bool on = getenv("WEBKIT_POLL_STATS");
++    if (!on)
++        return;
++    unsigned i = riscosTraceNext()++ % 160; // (threads take turns: no lock)
++    riscosTracePoints()[i] = { what, g_get_monotonic_time() };
++}
++
++inline void riscosTraceDump()
++{
++    unsigned next = riscosTraceNext();
++    fprintf(stderr, "Trace (%s), ms:", g_get_application_name());
++    for (unsigned n = next > 160 ? next - 160 : 0; n < next; n++) {
++        auto& point = riscosTracePoints()[n % 160];
++        fprintf(stderr, " %.1f %s;", (point.when % 100000000) / 1000.0, point.what);
++    }
++    fprintf(stderr, "\n");
++}
++
 +// WEBKIT_POLL_STATS also times each screen update's stages, in the task
 +// that does them, and logs the averages every 50 updates:
 +//   web task      Paint: drawing the changed part of the page into the
 +//                 shared picture; HandOver: from sending it to the
 +//                 browser task until that task says it has it
-+//   browser task  Incorporate: copying it into the page's backing store;
++//   browser task  Decode: from the Update message reaching the main
++//                 thread to its handler starting; Answer: sending
++//                 DisplayDidRefresh back;
++//                 Incorporate: copying it into the page's backing store;
 +//                 UpdateToDraw: from its arrival to GTK asking for the
 +//                 view to be drawn; Draw: drawing the view from the
-+//                 backing store; AfterDraw: from there until the main
-+//                 loop next waits (GDK copying the window to the screen)
-+enum RISCOSFrameStat { RISCOSFramePaint, RISCOSFrameHandOver, RISCOSFrameIncorporate, RISCOSFrameUpdateToDraw, RISCOSFrameDraw, RISCOSFrameAfterDraw, RISCOSFrameStats };
++//                 backing store; AfterDraw: from there to the end of
++//                 GDK's frame (the rest of the window drawn, and the
++//                 window copied to the screen); Whole: GDK's frame from
++//                 before anything is painted to that end
++enum RISCOSFrameStat { RISCOSFramePaint, RISCOSFrameHandOver, RISCOSFrameDecode, RISCOSFrameIncorporate, RISCOSFrameAnswer, RISCOSFrameUpdateToDraw, RISCOSFrameDraw, RISCOSFrameAfterDraw, RISCOSFrameWhole, RISCOSFrameStats };
 +
 +inline bool riscosFrameStatsOn()
 +{
@@ -9732,12 +10012,17 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h webkitgtk-2.44
 +    static gint64 sum[RISCOSFrameStats];
 +    static unsigned count[RISCOSFrameStats];
 +    static guint64 area;
-+    static const char* const names[RISCOSFrameStats] = { "paint", "hand-over", "incorporate", "update to draw", "draw", "after draw" };
++    static const char* const names[RISCOSFrameStats] = { "paint", "hand-over", "decode", "incorporate", "answer", "update to draw", "draw", "after draw", "GDK's whole frame" };
 +    if (!riscosFrameStatsOn())
 +        return;
 +    sum[which] += microseconds;
 +    count[which]++;
 +    area += pixels;
++    if (which == RISCOSFramePaint || which == RISCOSFrameIncorporate) {
++        static unsigned updates;
++        if (++updates == 133 || updates == 333)
++            riscosTraceDump();
++    }
 +    // a report after the last stage of the task's 50th update
 +    if (!((which == RISCOSFrameHandOver && count[RISCOSFramePaint] >= 50) || (which == RISCOSFrameAfterDraw && count[RISCOSFrameDraw] >= 50)))
 +        return;
@@ -9764,7 +10049,21 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h webkitgtk-2.44
 +    return when;
 +}
 +
-+// When the view was last drawn, until the main loop next waits (0: not
++// When the main thread began on the message it is handling (Connection.cpp).
++inline gint64& riscosMessageStart()
++{
++    static gint64 when;
++    return when;
++}
++
++// When GDK's current frame began (its frame clock's before-paint).
++inline gint64& riscosFrameStart()
++{
++    static gint64 when;
++    return when;
++}
++
++// When the view was last drawn, until the end of GDK's frame (0: not
 +// since then).
 +inline gint64& riscosLastDrawEnd()
 +{
@@ -9838,11 +10137,20 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h webkitgtk-2.44
 +    return cost;
 +}
 +
++// How many times this task has polled the Wimp: other tasks can only
++// have run if this has changed.
++inline unsigned& riscosWimpPollCount()
++{
++    static unsigned count;
++    return count;
++}
++
 +inline void riscosNoteWimpPoll(gint64 started)
 +{
 +    gint64 now = g_get_monotonic_time();
 +    riscosLastWimpPoll() = now;
 +    riscosLastWimpPollCost() = now - started;
++    riscosWimpPollCount()++;
 +}
 +
 +// Has this task run for as long as its last Wimp poll took (at least
@@ -9921,7 +10229,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/glib/ProcessExecutablePathG
      if (execDirectory) {
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2024-03-16 06:45:50.948670600 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2026-11-11 05:30:36.911549935 +0000
++++ webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2026-11-11 07:56:47.668689165 +0000
 @@ -36,6 +36,17 @@
  #include "unix/BreakpadExceptionHandler.h"
  #endif
@@ -9956,7 +10264,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
  #if ENABLE(DEVELOPER_MODE)
      if (argc > 3 && argv[3] && !strcmp(argv[3], "--configure-jsc-for-testing"))
          JSC::Config::configureForTesting();
-@@ -60,6 +79,156 @@
+@@ -60,6 +79,177 @@
      return true;
  }
  
@@ -10023,10 +10331,28 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +    // Wimp each time (riscosWimpPollDue, RISCOSWimp.h: 1 to 5 cs between
 +    // polls); it only looks at its descriptors and lets its threads run.
 +    gint64 t0 = g_get_monotonic_time();
-+    if (riscosLastDrawEnd()) {
-+        // the view was drawn in this pass: GDK has now put it on the screen
-+        riscosFrameStat(RISCOSFrameAfterDraw, t0 - riscosLastDrawEnd());
-+        riscosLastDrawEnd() = 0;
++    // Whatever GLib asked for: if a descriptor is ready now (a message one
++    // of the threads has just read from another task, usually) and the
++    // Wimp was polled a moment ago, deal with it first. riscos-gtk's poll
++    // function always polls the Wimp once, and a trace showed that poll
++    // taking 10 to 15 ms with a message waiting to be handled (the other
++    // tasks' 2 cs sleeps run out and each takes a turn).
++    if (!neverBusy && numberOfFds && !riscosWimpPollDue(10000, 50000, t0)) {
++        sched_yield();
++        gint ready = poll(reinterpret_cast<struct pollfd*>(fds), numberOfFds, 0);
++        if (ready > 0) {
++            if (stats) {
++                gint64 t2 = g_get_monotonic_time();
++                if (lastReturn)
++                    sumWork += t0 - lastReturn;
++                sumYield += t2 - t0;
++                lastReturn = t2;
++                kept++;
++            }
++            riscosNoteActivity();
++            riscosTrace("ready,no-Wimp");
++            return ready;
++        }
 +    }
 +    if (!neverBusy && timeout >= 0 && timeout < 10) {
 +        if (!riscosWimpPollDue(10000, 50000, t0)) {
@@ -10050,15 +10376,18 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +            }
 +            if (ready > 0)
 +                riscosNoteActivity();
++            riscosTrace(ready ? "kept,ready" : "kept");
 +            return ready;
 +        }
 +    }
 +    sched_yield();
 +    riscosBusyCheck("the main loop");
++    riscosTrace(slice ? "Wimp(sleep)" : "Wimp(");
 +    gint64 t1 = g_get_monotonic_time();
 +    gint result = riscosGtkPollFunction()(fds, numberOfFds, (timeout < 0 || timeout > slice) ? slice : timeout);
 +    riscosBusyStart();
 +    riscosNoteWimpPoll(t1);
++    riscosTrace(")Wimp");
 +    if (stats) {
 +        gint64 t2 = riscosLastWimpPoll();
 +        if (lastReturn)
@@ -10135,7 +10464,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/API/glib/WebKitWebContex
  #else
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/API/gtk/WebKitWebViewBase.cpp webkitgtk-2.44.0/Source/WebKit/UIProcess/API/gtk/WebKitWebViewBase.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/API/gtk/WebKitWebViewBase.cpp	2024-03-16 06:45:51.012670500 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/UIProcess/API/gtk/WebKitWebViewBase.cpp	2026-11-11 05:30:36.909902968 +0000
++++ webkitgtk-2.44.0/Source/WebKit/UIProcess/API/gtk/WebKitWebViewBase.cpp	2026-11-11 07:14:26.886333476 +0000
 @@ -29,6 +29,10 @@
  #include "config.h"
  #include "WebKitWebViewBase.h"
@@ -10147,12 +10476,34 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/API/gtk/WebKitWebViewBas
  #include "APIPageConfiguration.h"
  #include "AcceleratedBackingStore.h"
  #include "DragSource.h"
-@@ -928,6 +932,13 @@
+@@ -928,6 +932,35 @@
      if (!gdk_cairo_get_clip_rectangle(cr, &clipRect))
          return FALSE;
  
 +#if OS(RISCOS)
 +    gint64 riscosDrawStart = riscosFrameStatsOn() ? g_get_monotonic_time() : 0;
++    if (riscosDrawStart) {
++        // GDK's frame, from before anything is painted to after the window
++        // is on the screen: once, for the view's frame clock
++        static GdkFrameClock* watched;
++        GdkFrameClock* clock = gtk_widget_get_frame_clock(widget);
++        if (clock && clock != watched) {
++            watched = clock;
++            g_signal_connect(clock, "before-paint", G_CALLBACK(+[](GdkFrameClock*, gpointer) {
++                riscosFrameStart() = g_get_monotonic_time();
++                riscosTrace("frame(");
++            }), nullptr);
++            g_signal_connect(clock, "after-paint", G_CALLBACK(+[](GdkFrameClock*, gpointer) {
++                if (!riscosLastDrawEnd())
++                    return; // a frame that didn't draw the view
++                gint64 now = g_get_monotonic_time();
++                riscosTrace(")frame");
++                riscosFrameStat(RISCOSFrameWhole, now - riscosFrameStart());
++                riscosFrameStat(RISCOSFrameAfterDraw, now - riscosLastDrawEnd());
++                riscosLastDrawEnd() = 0;
++            }), nullptr);
++        }
++    }
 +    if (riscosDrawStart && riscosLastUpdateArrived()) {
 +        riscosFrameStat(RISCOSFrameUpdateToDraw, riscosDrawStart - riscosLastUpdateArrived());
 +        riscosLastUpdateArrived() = 0;
@@ -10161,7 +10512,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/API/gtk/WebKitWebViewBas
      if (!webViewBase->priv->isBlank) {
          bool showingNavigationSnapshot = webViewBase->priv->pageProxy->isShowingNavigationGestureSnapshot();
          if (showingNavigationSnapshot)
-@@ -952,6 +963,12 @@
+@@ -952,6 +985,12 @@
  
      webkitWebViewBaseNextPresentationUpdateFrame(webViewBase);
  
@@ -10176,7 +10527,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/API/gtk/WebKitWebViewBas
  #endif
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/CoordinatedGraphics/DrawingAreaProxyCoordinatedGraphics.cpp webkitgtk-2.44.0/Source/WebKit/UIProcess/CoordinatedGraphics/DrawingAreaProxyCoordinatedGraphics.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/CoordinatedGraphics/DrawingAreaProxyCoordinatedGraphics.cpp	2024-03-16 06:45:51.028670500 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/UIProcess/CoordinatedGraphics/DrawingAreaProxyCoordinatedGraphics.cpp	2026-11-11 05:30:36.909191103 +0000
++++ webkitgtk-2.44.0/Source/WebKit/UIProcess/CoordinatedGraphics/DrawingAreaProxyCoordinatedGraphics.cpp	2026-11-11 07:14:26.882505286 +0000
 @@ -28,6 +28,10 @@
  #include "config.h"
  #include "DrawingAreaProxyCoordinatedGraphics.h"
@@ -10188,12 +10539,15 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/CoordinatedGraphics/Draw
  #include "DrawingAreaMessages.h"
  #include "DrawingAreaProxyMessages.h"
  #include "LayerTreeContext.h"
-@@ -199,9 +203,19 @@
+@@ -199,12 +203,33 @@
  
      // FIXME: Handle the case where the view is hidden.
  
 +#if OS(RISCOS)
 +    gint64 riscosStart = riscosFrameStatsOn() ? g_get_monotonic_time() : 0;
++    riscosTrace("UPDATE-HANDLER");
++    if (riscosStart && riscosMessageStart())
++        riscosFrameStat(RISCOSFrameDecode, riscosStart - riscosMessageStart());
 +    unsigned riscosPixels = updateInfo.updateRectBounds.width() * updateInfo.updateRectBounds.height();
 +#endif
  #if !PLATFORM(WPE)
@@ -10206,8 +10560,19 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/CoordinatedGraphics/Draw
 +    }
 +#endif
  
++#if OS(RISCOS)
++    gint64 riscosAnswerStart = riscosFrameStatsOn() ? g_get_monotonic_time() : 0;
++#endif
      if (!m_isWaitingForDidUpdateGeometry)
          send(Messages::DrawingArea::DisplayDidRefresh());
++#if OS(RISCOS)
++    riscosTrace("ANSWERED");
++    if (riscosAnswerStart)
++        riscosFrameStat(RISCOSFrameAnswer, g_get_monotonic_time() - riscosAnswerStart);
++#endif
+ }
+ 
+ void DrawingAreaProxyCoordinatedGraphics::enterAcceleratedCompositingMode(uint64_t, const LayerTreeContext& layerTreeContext)
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp	2024-03-16 06:45:51.040670400 +0000
 +++ webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp	2026-11-01 08:03:50.359773418 +0000
@@ -10361,7 +10726,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/Storage/RemoteWorkerLib
  class RemoteWorkerLibWebRTCProvider final : public LibWebRTCProviderBase {
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphics.cpp webkitgtk-2.44.0/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphics.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphics.cpp	2024-03-16 06:45:51.168670200 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphics.cpp	2026-11-11 05:30:36.908627489 +0000
++++ webkitgtk-2.44.0/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphics.cpp	2026-11-11 07:14:26.880238527 +0000
 @@ -28,6 +28,10 @@
  #include "config.h"
  #include "DrawingAreaCoordinatedGraphics.h"
@@ -10373,7 +10738,26 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
  #include "DrawingAreaProxyMessages.h"
  #include "LayerTreeHost.h"
  #include "MessageSenderInlines.h"
-@@ -400,6 +404,10 @@
+@@ -339,6 +343,18 @@
+ 
+ RefPtr<DisplayRefreshMonitor> DrawingAreaCoordinatedGraphics::createDisplayRefreshMonitor(PlatformDisplayID displayID)
+ {
++#if OS(RISCOS)
++    // riscos: no display link in the browser task for ordinary (cairo)
++    // drawing. With it, every animation frame started with a round trip
++    // between the tasks before any drawing (StartDisplayLink there, a
++    // DisplayDidRefresh tick back, StopDisplayLink) and each round trip
++    // costs tens of milliseconds here. Without one, WebCore's own 60 Hz
++    // timer in this task schedules the frames (RenderingUpdateScheduler).
++    // WEBKIT_DISPLAY_LINK=1 brings it back, to compare.
++    static const bool displayLink = getenv("WEBKIT_DISPLAY_LINK");
++    if (!displayLink && !m_layerTreeHost)
++        return nullptr;
++#endif
+ #if HAVE(DISPLAY_LINK)
+     return WebDisplayRefreshMonitor::create(displayID);
+ #else
+@@ -400,6 +416,10 @@
      completionHandler();
  }
  
@@ -10384,11 +10768,13 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
  void DrawingAreaCoordinatedGraphics::displayDidRefresh()
  {
      // We might get didUpdate messages from the UI process even after we've
-@@ -407,6 +415,13 @@
+@@ -407,6 +427,15 @@
      if (m_layerTreeHost)
          return;
  
 +#if OS(RISCOS)
++    m_riscosUpdateMemoryInUse = false; // the browser task has let go of the last update
++    riscosTrace("REFRESH-HANDLER");
 +    if (s_riscosUpdateSent) {
 +        riscosFrameStat(RISCOSFrameHandOver, g_get_monotonic_time() - s_riscosUpdateSent);
 +        s_riscosUpdateSent = 0;
@@ -10398,21 +10784,23 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
      m_isWaitingForDidUpdate = false;
  
      if (!m_scheduledWhileWaitingForDidUpdate)
-@@ -651,6 +666,9 @@
+@@ -651,6 +680,10 @@
          return;
  
      UpdateInfo updateInfo;
 +#if OS(RISCOS)
 +    gint64 riscosPaintStart = riscosFrameStatsOn() ? g_get_monotonic_time() : 0;
++    riscosTrace("PAINT");
 +#endif
      display(updateInfo);
  
      if (updateInfo.updateRectBounds.isEmpty())
-@@ -661,6 +679,12 @@
+@@ -661,6 +694,13 @@
          // Don't send an Update message in this case.
          return;
      }
 +#if OS(RISCOS)
++    riscosTrace("UPDATE-SENT");
 +    if (riscosFrameStatsOn()) {
 +        s_riscosUpdateSent = g_get_monotonic_time();
 +        riscosFrameStat(RISCOSFramePaint, s_riscosUpdateSent - riscosPaintStart, updateInfo.updateRectBounds.width() * updateInfo.updateRectBounds.height());
@@ -10421,9 +10809,85 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
  
      if (m_compositingAccordingToProxyMessages) {
          send(Messages::DrawingAreaProxy::ExitAcceleratedCompositingMode(0, WTFMove(updateInfo)));
+@@ -719,9 +759,47 @@
+     IntSize bitmapSize = bounds.size();
+     float deviceScaleFactor = webPage->corePage()->deviceScaleFactor();
+     bitmapSize.scale(deviceScaleFactor);
++#if OS(RISCOS)
++    // riscos: every update used to get new shared memory, thrown away once
++    // the browser task had copied it out. Making it and, above all,
++    // freeing it are slow (1.8 MB, in the emulator: 14 ms to map, 12 ms
++    // for the first touch of its pages, 36 to 75 ms to free), a third of
++    // a full-window frame. So the last update's memory is kept and used
++    // again when it is big enough (and not more than four times too big).
++    // The browser task has finished with it by the time its
++    // DisplayDidRefresh is handled here: it copies the update into its
++    // backing store and lets go before it next polls the Wimp, and this
++    // task can't run until it does.
++    RefPtr<ShareableBitmap> bitmap;
++    {
++        static const bool noReuse = getenv("WEBKIT_NO_UPDATE_REUSE");
++        ShareableBitmapConfiguration configuration { bitmapSize };
++        auto bytes = configuration.sizeInBytes();
++        if (bytes.hasOverflowed())
++            return;
++        size_t needed = bytes.value();
++        RefPtr<SharedMemory> memory;
++        if (!noReuse && m_riscosUpdateMemory && !m_riscosUpdateMemoryInUse
++            && m_riscosUpdateMemory->size() >= needed && m_riscosUpdateMemory->size() / 4 <= needed) {
++            memory = m_riscosUpdateMemory;
++            memset(memory->data(), 0, needed); // as new memory is
++        } else {
++            m_riscosUpdateMemory = nullptr;
++            memory = SharedMemory::allocate(needed);
++            m_riscosUpdateMemory = memory;
++        }
++        if (!memory)
++            return;
++        bitmap = ShareableBitmap::create(configuration, memory.releaseNonNull());
++        if (!bitmap)
++            return;
++        m_riscosUpdateMemoryInUse = true;
++    }
++#else
+     auto bitmap = ShareableBitmap::create({ bitmapSize });
+     if (!bitmap)
+         return;
++#endif
+ 
+     if (auto handle = bitmap->createHandle())
+         updateInfo.bitmapHandle = WTFMove(*handle);
+diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphics.h webkitgtk-2.44.0/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphics.h
+--- orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphics.h	2024-03-16 06:45:51.168670200 +0000
++++ webkitgtk-2.44.0/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphics.h	2026-11-11 06:44:22.200171989 +0000
+@@ -29,6 +29,9 @@
+ 
+ #include "DrawingArea.h"
+ #include <WebCore/Region.h>
++#if OS(RISCOS)
++#include <WebCore/SharedMemory.h>
++#endif
+ #include <wtf/RunLoop.h>
+ 
+ namespace WebCore {
+@@ -138,6 +141,14 @@
+     // Whether we're waiting for a DidUpdate message. Used for throttling paints so that the
+     // web process won't paint more frequent than the UI process can handle.
+     bool m_isWaitingForDidUpdate { false };
++
++#if OS(RISCOS)
++    // riscos: the shared memory of the last update sent, to be used again
++    // for the next (display(UpdateInfo&)), and whether the browser task
++    // may still be reading it (until its DisplayDidRefresh comes back)
++    RefPtr<WebCore::SharedMemory> m_riscosUpdateMemory;
++    bool m_riscosUpdateMemoryInUse { false };
++#endif
+     bool m_scheduledWhileWaitingForDidUpdate { false };
+ 
+     bool m_alwaysUseCompositing { false };
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp	2024-03-16 06:45:51.188670200 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp	2026-11-10 22:05:04.533158012 +0000
++++ webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp	2026-11-11 07:56:47.667855630 +0000
 @@ -40,9 +40,80 @@
  #include <pal/crypto/gcrypt/Initialization.h>
  #endif
