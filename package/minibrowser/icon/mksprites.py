@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """riscos-webkit: Strada's sprite files from strada-1024.png (draw.py).
 
-  mksprites.py OUT_DIR    writes !Sprites,ff9 and !Sprites11,ff9
+  mksprites.py OUT_DIR    writes !Sprites,ff9, !Sprites11,ff9 and Splash,ff9
+                          (Splash: "splash", 128 pixels square at 90 dpi,
+                          for the loading window)
 
 Each holds !strada (the application's icon) and sm!strada (its small icon),
 as 32 bits a pixel (&00BBGGRR words) with a 1-bit mask, as riscos-gtk's
@@ -48,3 +50,5 @@ with open(os.path.join(out, '!Sprites,ff9'), 'wb') as f:
     f.write(area([sprite('!strada', 34, 0x301680B5), sprite('sm!strada', 17, 0x301680B5)]))
 with open(os.path.join(out, '!Sprites11,ff9'), 'wb') as f:
     f.write(area([sprite('!strada', 68, 0x302D0169), sprite('sm!strada', 34, 0x302D0169)]))
+with open(os.path.join(out, 'Splash,ff9'), 'wb') as f:
+    f.write(area([sprite('splash', 128, 0x301680B5)]))

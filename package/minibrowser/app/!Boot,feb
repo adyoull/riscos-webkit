@@ -1,3 +1,11 @@
 | !Boot for !Strada
 Set MiniBrowser$Dir <Obey$Dir>
 IconSprites <Obey$Dir>.!Sprites
+| Web links from other programs: Strada takes them when no other browser
+| has put its name here first. The Acorn URI handler starts the program
+| named and then sends the address as a message; the ANT way gives the
+| address on the command line.
+If "<Alias$Open_URI_http>" = "" Then Set Alias$Open_URI_http Run <Obey$Dir>.!Run
+If "<Alias$Open_URI_https>" = "" Then Set Alias$Open_URI_https Run <Obey$Dir>.!Run
+If "<Alias$URLOpen_http>" = "" Then Set Alias$URLOpen_http Run <Obey$Dir>.!Run %%*0
+If "<Alias$URLOpen_https>" = "" Then Set Alias$URLOpen_https Run <Obey$Dir>.!Run %%*0

@@ -359,6 +359,42 @@ Linux doesn't show the fault: VFP instructions don't trap there.
 riscos-unixlib's test VFPPoll (`UnixLibTests-VFPPoll.zip`) checks this on
 real hardware.
 
+## Starting, and links from other programs
+
+`!Run` ends by running `Starter`, a small BASIC Wimp task ("Strada
+links" in the Task Manager), not the browser:
+
+- **At once:** an icon bar icon and a loading window (the icon, the name,
+  the build number, "Loading..."; `Splash` is its sprite). Then it starts
+  the browser (`Start`: the WimpSlot and `Run MiniBrowser`) with
+  Wimp_StartTask, which returns when the browser first polls the Wimp:
+  by then the browser's own icon is on the icon bar and Starter's goes.
+  The loading window stays until the browser's first window is up
+  (`Strada$Ready`, set from `Tools/MiniBrowser/gtk/main.c`), 60 seconds
+  at most.
+- **While the browser runs:** it answers the Acorn URI handler's
+  Message_URI_MProcess (&4E382, with Message_URI_MProcessAck &4E384) and
+  the ANT Message_OpenURL (&4AF80, acknowledged) for http: and https:
+  addresses, and gives each to the browser by running `Start <address>`:
+  riscos-gtk's one-copy rule hands it to the running copy. It goes when
+  the browser's task does (Message_TaskCloseDown).
+- **A copy already running:** Starter runs `Start` straight away, no
+  window, and the address goes to the running copy.
+- **If anything in Starter fails** it runs `Start` directly, so the
+  browser still starts.
+
+`!Boot` names Strada in `Alias$Open_URI_http`/`https` and
+`Alias$URLOpen_http`/`https` only when no other browser has (NetSurf and
+Iris set them too): the URI handler runs that program when no running
+task claims an address, then sends the address again as a message; the
+ANT way puts the address on the command line.
+
+The messages go through Starter because the riscos-gtk this is linked
+with has no way for a program to receive a Wimp message of its own
+(asked for: `handoffs/2026-11-11-gtk-wimp-message-hook.md`). Addresses
+Strada can't show (mailto: and so on) are not passed out to URI_Dispatch
+yet.
+
 ## Building
 
 ```sh

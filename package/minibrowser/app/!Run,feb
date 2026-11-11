@@ -69,5 +69,13 @@ If "<MiniBrowser$JIT>" = "false" Then Set JSC_useJIT false Else Unset JSC_useJIT
 @MIXED@If "<MiniBrowser$SO2>" = "" Then Error The !SharedLibs booted has no ld-riscos/so/2: Strada needs a newer one in !Boot.Resources (!GTKLibs adds it).
 @MIXED@Unset MiniBrowser$SO2
 @MIXED@Set MiniBrowser$LD$Env "LD_LIBRARY_PATH=/GTKLibs:"
-WimpSlot -min @SLOT@K -max @SLOT@K
-Run <MiniBrowser$Dir>.MiniBrowser %*0
+| Web links from other programs: the Acorn URI handler (Starter answers its
+| messages for Strada)
+RMEnsure AcornURI 0 IfThere System:Modules.Network.URI Then RMLoad System:Modules.Network.URI
+| The loading window and the icon bar icon first (Starter, a small BASIC
+| program), which then starts the browser (Start) as a task of its own and
+| stays to pass web links from other programs to it. If a copy is running
+| already Starter runs Start at once, and that hands the address over.
+Unset Strada$Ready
+WimpSlot -min 160K -max 160K
+BASIC -quit <MiniBrowser$Dir>.Starter %*0

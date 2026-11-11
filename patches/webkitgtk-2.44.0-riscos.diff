@@ -14309,7 +14309,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/CMakeLists.txt webkitgtk-2
      BrowserSettingsDialog.c
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2024-03-16 06:45:51.328670000 +0000
-+++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2026-11-09 16:41:08.958007383 +0000
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2026-11-11 17:33:45.424628584 +0000
 @@ -28,6 +28,10 @@
  #include "cmakeconfig.h"
  
@@ -14400,7 +14400,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
  static void startup(GApplication *application)
  {
      const char *actionAccels[] = {
-@@ -757,11 +799,28 @@
+@@ -757,12 +799,39 @@
          "win.quit", "<Ctrl>Q", NULL,
          "find.next", "F3", "<Ctrl>G", NULL,
          "find.previous", "<Shift>F3", "<Ctrl><Shift>G", NULL,
@@ -14426,10 +14426,21 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
 +    g_action_map_add_action(G_ACTION_MAP(application), G_ACTION(preferences));
 +    g_object_unref(preferences);
 +#endif
++}
++
++#ifdef __riscos__
++#include <kernel.h>
++static gboolean riscos_tell_starter(gpointer data)
++{
++    (void) data;
++    _kernel_setenv("Strada$Ready", "1");
++    return G_SOURCE_REMOVE;
  }
++#endif
  
  static void activate(GApplication *application, WebKitSettings *webkitSettings)
-@@ -875,6 +934,10 @@
+ {
+@@ -875,6 +944,10 @@
      webkit_web_context_register_uri_scheme(webContext, BROWSER_ABOUT_SCHEME, (WebKitURISchemeRequestCallback)aboutURISchemeRequestCallback, NULL, NULL);
  
      WebKitUserContentManager *userContentManager = webkit_user_content_manager_new();
@@ -14440,7 +14451,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
  #if GTK_CHECK_VERSION(3, 98, 0)
      webkit_user_content_manager_register_script_message_handler(userContentManager, "aboutData", NULL);
  #else
-@@ -931,6 +994,22 @@
+@@ -931,6 +1004,22 @@
          browser_window_set_background_color(mainWindow, backgroundColor);
  
      GtkWidget *firstTab = NULL;
@@ -14463,10 +14474,18 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
      if (uriArguments) {
          int i;
  
-@@ -972,8 +1051,228 @@
-     gtk_widget_show(GTK_WIDGET(mainWindow));
- }
+@@ -970,10 +1059,236 @@
  
+     gtk_widget_grab_focus(firstTab);
+     gtk_widget_show(GTK_WIDGET(mainWindow));
++#ifdef __riscos__
++    /* riscos: the first window is up: the starter (app/Starter, the
++       loading window) takes its window away when it sees this. From an
++       idle call, so the window has been drawn first. */
++    g_idle_add_full(G_PRIORITY_LOW, riscos_tell_starter, NULL, NULL);
++#endif
++}
++
 +#ifdef __riscos__
 +/* riscos: settings, fonts, the Log and file names as riscos-gtk programs
 +   have them (<MiniBrowser$Dir> is set by !Run) */
@@ -14550,8 +14569,8 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
 +        fprintf(f, "%s %u\n", what, n);
 +        fclose(f);
 +    }
-+}
-+
+ }
+ 
 +__attribute__((constructor(101))) static void riscos_icu_data(void)
 +{
 +    const char *file = "<MiniBrowser$Dir>.ICUData";
@@ -14692,7 +14711,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
  #if ENABLE_DEVELOPER_MODE
      g_setenv("WEBKIT_INJECTED_BUNDLE_PATH", WEBKIT_INJECTED_BUNDLE_PATH, FALSE);
  #endif
-@@ -989,7 +1288,7 @@
+@@ -989,7 +1304,7 @@
  #if !GTK_CHECK_VERSION(3, 98, 0)
      g_option_context_add_group(context, gtk_get_option_group(TRUE));
  #endif
@@ -14701,7 +14720,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
      g_option_context_add_group(context, gst_init_get_option_group());
  #endif
  
-@@ -997,6 +1296,28 @@
+@@ -997,6 +1312,28 @@
      webkit_settings_set_enable_developer_extras(webkitSettings, TRUE);
      webkit_settings_set_enable_webgl(webkitSettings, TRUE);
      webkit_settings_set_enable_media_stream(webkitSettings, TRUE);

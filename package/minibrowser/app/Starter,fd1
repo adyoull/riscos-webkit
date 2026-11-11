@@ -1,0 +1,214 @@
+10 REM Strada's starter: a loading window and an icon bar icon at once, then
+20 REM the browser itself; afterwards it passes web links from other programs
+30 REM (the Acorn URI handler and the ANT "open URL" message) to the browser.
+40 REM Copyright (c) 2026 Andrew Youll. BSD-2-Clause.
+50 ON ERROR PROCfail
+60 DIM b% 1024, c% 2048, t% 256, w% 512
+70 task%=0:child%=0:win%=0:icon%=-1
+80 SYS "OS_GetEnv" TO env%
+90 PROCcommand(env%)
+100 IF FNrunning THEN SYS "OS_CLI",c%:END
+110 PROCinit
+120 PROCsplash
+130 n%=0
+140 REPEAT
+150 SYS "Wimp_Poll",0,b% TO r%
+160 PROCevent(r%)
+170 IF r%=0 THEN n%+=1
+180 UNTIL n%>=3
+190 SYS "Hourglass_On"
+200 SYS "Wimp_StartTask",c% TO child%
+210 SYS "Hourglass_Off"
+220 IF icon%>=0 THEN b%!0=-2:b%!4=icon%:SYS "Wimp_DeleteIcon",,b%:icon%=-1
+230 IF child%=0 THEN PROCend
+240 REM The loading window stays until the browser's window is up (or 60 s)
+250 SYS "OS_ReadMonotonicTime" TO t0%
+260 REPEAT
+270 SYS "OS_ReadMonotonicTime" TO now%
+280 SYS "Wimp_PollIdle",0,b%,now%+10 TO r%
+290 PROCevent(r%)
+300 UNTIL FNready OR now%-t0%>6000
+310 IF win%<>0 THEN b%!0=win%:SYS "Wimp_DeleteWindow",,b%:win%=0
+320 REM Now only messages
+330 REPEAT
+340 SYS "Wimp_Poll",1,b% TO r%
+350 PROCevent(r%)
+360 UNTIL FALSE
+370 END
+380 :
+390 DEF PROCcommand(e%)
+400 REM c% = "Run <dir>.Start <arguments>"; the arguments are what follows
+410 REM this file's name on BASIC's command line (they can be long: not a string)
+420 LOCAL p%,q%,d$
+430 d$=FNvar("MiniBrowser$Dir")
+440 $c%="Run "+d$+".Start "
+450 q%=c%+LEN($c%)
+460 p%=e%
+470 WHILE ?p%>32:p%+=1:ENDWHILE
+480 WHILE ?p%=32:p%+=1:ENDWHILE
+490 IF ?p%=ASC"-" THEN WHILE ?p%>32:p%+=1:ENDWHILE:WHILE ?p%=32:p%+=1:ENDWHILE
+500 WHILE ?p%>32:p%+=1:ENDWHILE
+510 WHILE ?p%=32:p%+=1:ENDWHILE
+520 WHILE ?p%>=32 AND q%<c%+1000:?q%=?p%:p%+=1:q%+=1:ENDWHILE
+530 ?q%=0
+540 base%=c%+LEN("Run "+d$+".Start ")
+550 ENDPROC
+560 :
+570 DEF FNvar(v$)
+580 LOCAL l%
+590 SYS "XOS_ReadVarVal",v$,t%,255,0,3 TO ,,l%;f%
+600 IF f% AND 1 THEN =""
+610 t%?l%=13
+620 =$t%
+630 :
+640 DEF FNready
+650 LOCAL l%
+660 SYS "XOS_ReadVarVal","Strada$Ready",t%,255,0,3 TO ,,l%;f%
+670 IF f% AND 1 THEN =FALSE
+680 =l%>0
+690 :
+700 DEF FNstr(p%)
+710 LOCAL a$,i%
+720 IF p%=0 THEN =""
+730 WHILE p%?i%>=32 AND i%<250:a$+=CHR$(p%?i%):i%+=1:ENDWHILE
+740 =a$
+750 :
+760 DEF FNrunning
+770 LOCAL n%,e%,f%
+780 n%=0:f%=FALSE
+790 REPEAT
+800 SYS "XTaskManager_EnumerateTasks",n%,t%,16 TO n%,e%;v%
+810 IF v% AND 1 THEN n%=-1 ELSE IF e%>t% THEN IF FNstr(t%!4)="Strada" THEN f%=TRUE
+820 UNTIL n%<0 OR f%
+830 =f%
+840 :
+850 DEF PROCinit
+860 b%!0=&4E382:b%!4=&4AF80:b%!8=&400C3:b%!12=0
+870 SYS "Wimp_Initialise",310,&4B534154,"Strada links",b% TO ,task%
+880 ENDPROC
+890 :
+900 DEF PROCsplash
+910 LOCAL sx%,sy%,ex%,ey%,ww%,wh%,x%,y%,f%,l%,i%
+920 REM The icon bar icon (the browser's own takes its place)
+930 b%!0=-1:b%!4=0:b%!8=0:b%!12=68:b%!16=68:b%!20=&3002
+940 $(b%+24)="!strada"
+950 SYS "Wimp_CreateIcon",,b% TO icon%
+960 REM The picture, in a sprite area of this program's own
+970 area%=0
+980 SYS "XOS_File",17,FNvar("MiniBrowser$Dir")+".Splash" TO f%,,,,l%
+990 IF f%=1 THEN DIM area% l%+16:area%!0=l%+16:area%!4=0:area%!8=16:area%!12=16:SYS "OS_SpriteOp",&10A,area%,FNvar("MiniBrowser$Dir")+".Splash"
+1000 ww%=760:wh%=320
+1010 SYS "OS_ReadModeVariable",-1,11 TO ,,sx%
+1020 SYS "OS_ReadModeVariable",-1,12 TO ,,sy%
+1030 SYS "OS_ReadModeVariable",-1,4 TO ,,ex%
+1040 SYS "OS_ReadModeVariable",-1,5 TO ,,ey%
+1050 x%=(((sx%+1)<<ex%)-ww%) DIV 2:y%=(((sy%+1)<<ey%)-wh%) DIV 2
+1060 w%!0=x%:w%!4=y%:w%!8=x%+ww%:w%!12=y%+wh%
+1070 w%!16=0:w%!20=0:w%!24=-1
+1080 w%!28=&80000010
+1090 w%?32=7:w%?33=2:w%?34=7:w%?35=0:w%?36=3:w%?37=1:w%?38=12:w%?39=0
+1100 w%!40=0:w%!44=-wh%:w%!48=ww%:w%!52=0
+1110 w%!56=0:w%!60=0
+1120 IF area%<>0 THEN w%!64=area% ELSE w%!64=1
+1130 w%!68=0
+1140 w%!72=0:w%!76=0:w%!80=0
+1150 w%!84=5
+1160 i%=w%+88
+1170 REM the picture
+1180 i%!0=32:i%!4=-288:i%!8=288:i%!12=-32:i%!16=&0700001A
+1190 IF area%<>0 THEN $(i%+20)="splash" ELSE $(i%+20)="!strada"
+1200 i%+=32
+1210 PROCtext(i%,320,-116,"Strada"):i%+=32
+1220 PROCtext(i%,320,-164,"Web browser for RISC OS"):i%+=32
+1230 PROCtext(i%,320,-212,"Version "+FNvar("Strada$Version")):i%+=32
+1240 PROCtext(i%,320,-284,"Loading...")
+1250 SYS "Wimp_CreateWindow",,w% TO win%
+1260 b%!0=win%
+1270 b%!4=x%:b%!8=y%:b%!12=x%+ww%:b%!16=y%+wh%:b%!20=0:b%!24=0:b%!28=-1
+1280 SYS "Wimp_OpenWindow",,b%
+1290 ENDPROC
+1300 :
+1310 DEF PROCtext(i%,x%,y%,a$)
+1320 LOCAL s%
+1330 DIM s% LEN(a$)+1
+1340 $s%=a$
+1350 i%!0=x%:i%!4=y%:i%!8=744:i%!12=y%+44
+1360 i%!16=&07000111
+1370 i%!20=s%:i%!24=-1:i%!28=LEN(a$)+1
+1380 ENDPROC
+1390 :
+1400 DEF PROCevent(r%)
+1410 LOCAL m%
+1420 CASE r% OF
+1430 WHEN 1:SYS "Wimp_RedrawWindow",,b% TO m%:WHILE m%:SYS "Wimp_GetRectangle",,b% TO m%:ENDWHILE
+1440 WHEN 2:SYS "Wimp_OpenWindow",,b%
+1450 WHEN 17,18:PROCmessage
+1460 ENDCASE
+1470 ENDPROC
+1480 :
+1490 DEF PROCmessage
+1500 CASE b%!16 OF
+1510 WHEN 0:PROCend
+1520 WHEN &400C3:IF child%<>0 AND b%!4=child% THEN PROCend
+1530 WHEN &4E382:PROCuri
+1540 WHEN &4AF80:PROCant
+1550 ENDCASE
+1560 ENDPROC
+1570 :
+1580 DEF PROCuri
+1590 REM Message_URI_MProcess: +20 flags (bit 0: only asking), +24 -> the URI
+1600 LOCAL p%,f%
+1610 p%=b%!24:f%=b%!20
+1620 IF NOT FNweb(p%) THEN ENDPROC
+1630 IF (f% AND 1)=0 THEN IF NOT FNcopy(p%) THEN ENDPROC
+1640 b%!12=b%!8:b%!16=&4E384
+1650 SYS "Wimp_SendMessage",17,b%,b%!4
+1660 IF (f% AND 1)=0 THEN PROCopen
+1670 ENDPROC
+1680 :
+1690 DEF PROCant
+1700 REM Message_OpenURL: the URL at +20, or (+20 zero) through +24: an offset
+1710 REM into the message if less than 236, else an address
+1720 LOCAL p%
+1730 IF b%?20<>0 THEN p%=b%+20 ELSE p%=b%!24:IF p%<>0 AND p%<236 THEN p%=b%+p%
+1740 IF p%=0 THEN ENDPROC
+1750 IF NOT FNweb(p%) THEN ENDPROC
+1760 IF NOT FNcopy(p%) THEN ENDPROC
+1770 b%!12=b%!8
+1780 SYS "Wimp_SendMessage",19,b%,b%!4
+1790 PROCopen
+1800 ENDPROC
+1810 :
+1820 DEF FNweb(p%)
+1830 LOCAL a$,i%,k%
+1840 FOR i%=0 TO 5
+1850 k%=p%?i%:IF k%>=65 AND k%<=90 THEN k%+=32
+1860 a$+=CHR$(k%)
+1870 NEXT
+1880 =LEFT$(a$,5)="http:" OR a$="https:"
+1890 :
+1900 DEF FNcopy(p%)
+1910 REM The address after "Run <dir>.Start " in c%; FALSE if it's too long
+1920 LOCAL q%,n%
+1930 q%=base%
+1940 WHILE ?p%>32 AND n%<900:?q%=?p%:p%+=1:q%+=1:n%+=1:ENDWHILE
+1950 ?q%=0
+1960 =?p%<=32
+1970 :
+1980 DEF PROCopen
+1990 LOCAL h%
+2000 SYS "XWimp_StartTask",c% TO h%
+2010 ENDPROC
+2020 :
+2030 DEF PROCend
+2040 IF task%<>0 THEN SYS "XWimp_CloseDown",task%,&4B534154
+2050 END
+2060 ENDPROC
+2070 :
+2080 DEF PROCfail
+2090 SYS "XHourglass_Off"
+2100 IF task%<>0 THEN SYS "XWimp_CloseDown",task%,&4B534154:task%=0
+2110 REM Without the loading window the browser still starts
+2120 IF child%=0 THEN SYS "XOS_CLI",c%
+2130 END
+2140 ENDPROC
