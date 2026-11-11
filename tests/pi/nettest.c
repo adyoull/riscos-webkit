@@ -314,6 +314,30 @@ static void files(const char *folder)
         make.total / 100, make.longest, reread.total / 100, reread.longest, remove_.total / 100, remove_.longest);
 }
 
+/* A position past the end of a file: nothing may change until a write */
+static void past_end(const char *folder)
+{
+    char path[512], b[16];
+    struct stat st;
+    int fd, r;
+    long at, size;
+
+    snprintf(path, sizeof path, "%s/pastend", folder);
+    unlink(path);
+    fd = open(path, O_RDWR | O_CREAT, 0666);
+    if (fd < 0) { say("  %s: %s\n", path, strerror(errno)); return; }
+    at = (long)lseek(fd, 24, SEEK_SET);
+    r = read(fd, b, sizeof b);
+    size = fstat(fd, &st) ? -1L : (long)st.st_size;
+    say("  seek to 24 in a new file: at %ld, read gives %d, the file is %ld bytes: %s\n", at, r, size, at == 24 && r == 0 && size == 0 ? "right" : "WRONG (should be 24, 0, 0)");
+    at = (long)lseek(fd, 0, SEEK_CUR);
+    r = write(fd, "x", 1);
+    size = fstat(fd, &st) ? -1L : (long)st.st_size;
+    say("  then a byte written: was at %ld, wrote %d, the file is %ld bytes: %s\n", at, r, size, at == 24 && r == 1 && size == 25 ? "right" : "WRONG (should be 24, 1, 25)");
+    close(fd);
+    unlink(path);
+}
+
 static int row(void *count, int n, char **values, char **names)
 {
     (void)n; (void)names; (void)values;
@@ -376,7 +400,11 @@ static void database(const char *folder, const char *journal)
 int main(int argc, char **argv)
 {
     const char *host = argc > 1 ? argv[1] : "www.bbc.co.uk";
-    const char *folder = "/<Wimp$ScrapDir>/NetTestDir";
+    /* NetTest$Dir (a Unix-style path, e.g. /RAM::RamDisc0.$/NT): somewhere
+       other than the scrap directory for the files and databases */
+    /* (getenv gives the same buffer each time for a RISC OS variable) */
+    const char *folder = getenv("NetTest$Dir") ? strdup(getenv("NetTest$Dir")) : "/<Wimp$ScrapDir>/NetTestDir";
+    int only = getenv("NetTest$FilesOnly") != NULL;
     mbedtls_entropy_context entropy;
     mbedtls_ctr_drbg_context random;
     struct hostent *h = NULL;
@@ -384,9 +412,11 @@ int main(int argc, char **argv)
     double t;
 
     out = fopen("/<Wimp$ScrapDir>/NetTest", "w");
-    say("NetTest 1 (Strada), %s\n", host);
+    (void)only;
+    say("NetTest 2 (Strada), %s\n", host);
 
-    if (argc > 3) { s_proxy = argv[2]; s_proxyPort = atoi(argv[3]); say("Through the proxy %s:%d\n", s_proxy, s_proxyPort); memset(&address, 0, sizeof address); }
+    if (only) say("Files only\n");
+    else if (argc > 3) { s_proxy = argv[2]; s_proxyPort = atoi(argv[3]); say("Through the proxy %s:%d\n", s_proxy, s_proxyPort); memset(&address, 0, sizeof address); }
     else {
     say("Name lookups:\n");
     for (int i = 0; i < 3; i++) {
@@ -398,6 +428,7 @@ int main(int argc, char **argv)
     say("  %s\n", inet_ntoa(address));
 
     }
+    if (!only) {
     say("The AcornSSL module, three fetches of https://%s/ :\n", host);
     for (int i = 0; i < 3; i++) by_acornssl(host, &address);
 
@@ -413,10 +444,12 @@ int main(int argc, char **argv)
     }
     say("Ciphers inside the program:\n");
     ciphers();
+    }
 
     say("Files in the scrap directory:\n");
     mkdir(folder, 0777);
     files(folder);
+    past_end(folder);
     say("SQLite %s in the scrap directory:\n", sqlite3_libversion());
     database(folder, "delete");
     database(folder, "truncate");
