@@ -1,0 +1,32 @@
+/*
+ * tls-mbed.h - TLS by Mbed TLS inside the program (tls-mbed.c), with the
+ * same calls and meanings as acornssl.h's, on a UnixLib socket descriptor.
+ *
+ * Copyright (c) 2026 Andrew Youll. LGPL-2.1-or-later, as WebKitGTK.
+ */
+#ifndef TLS_MBED_H
+#define TLS_MBED_H
+
+#include <stddef.h>
+
+typedef enum {
+    TLS_MBED_OK,
+    TLS_MBED_WOULD_BLOCK,
+    TLS_MBED_HANDSHAKING,
+    TLS_MBED_CLOSED,
+    TLS_MBED_FAILED,
+    TLS_MBED_BAD_CERTIFICATE  /* the message says what was wrong with it */
+} TlsMbedStatus;
+
+#define TLS_MBED_MESSAGE_SIZE 320
+
+/* fd: a connected, non-blocking socket. hostname: sent as SNI, and the
+   certificate must be for it. */
+TlsMbedStatus tls_mbed_open(int fd, const char* hostname, int* session, char* message);
+TlsMbedStatus tls_mbed_receive(int session, void* buffer, size_t size, int peek, size_t* done, char* message);
+TlsMbedStatus tls_mbed_send(int session, const void* buffer, size_t size, size_t* done, char* message);
+void tls_mbed_close(int session);
+/* The cipher suite's name once the handshake is over, or NULL */
+const char* tls_mbed_cipher(int session);
+
+#endif

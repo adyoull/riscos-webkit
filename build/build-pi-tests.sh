@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 . build/env.sh
 O=$WORK/pi-tests; mkdir -p "$O"
 arm-riscos-gnueabihf-gcc $RO_CFLAGS -mthumb -Wall -isystem $UL_INC -I$P/include -Igio-acornssl \
-  tests/pi/nettest.c gio-acornssl/acornssl-swi.c -o "$O/NetTest" -static \
+  tests/pi/nettest.c gio-acornssl/acornssl-swi.c gio-acornssl/tls-mbed.c -o "$O/NetTest" -static \
   -L$UL_LIB -L$P/lib -lmbedtls -lmbedx509 -lmbedcrypto -lsqlite3 -lm -lpthread
 # The application: the program stripped, as an Absolute (AIF)
 ELF2AIF=$UNIXLIB_WEB/tools/elf2aif/elf2aif

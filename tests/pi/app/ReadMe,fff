@@ -1,4 +1,4 @@
-NetTest 2 (for Strada)
+NetTest 3 (for Strada)
 
 Times, outside the browser, the things Strada's network task does: a
 name lookup, a connection, a page fetched through the AcornSSL module
@@ -10,7 +10,7 @@ Close Strada, double-click !NetTest and wait about a minute. What it
 finds is on the screen and in <Wimp$ScrapDir>.NetTest (open !Scrap with
 Shift held, or type  *Filer_OpenDir <Wimp$ScrapDir>  ).
 
-It fetches https://www.bbc.co.uk/ six times and writes only inside
+It fetches https://www.bbc.co.uk/ ten times and writes only inside
 <Wimp$ScrapDir> (the file NetTest and the folder NetTestDir).
 
 The source is tests/pi/nettest.c in riscos-webkit.

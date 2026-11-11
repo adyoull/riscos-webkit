@@ -84,7 +84,7 @@ fi
 # every library's full --static list goes at the end of every link line.
 PCS="gtk+-3.0 libsoup-3.0 libxml-2.0 sqlite3 libwebp libwebpdemux harfbuzz-icu icu-uc icu-i18n egl glesv2 epoxy libgcrypt libtasn1 libpsl libnghttp2 fontconfig freetype2 libpng libjpeg zlib"
 # gio-acornssl (build/build-gio-acornssl.sh) first: it needs GIO.
-STATIC_LIBS="$RTC_LIBS $MEDIA_LIBS -lgio-acornssl $($PKG_CONFIG --libs $PCS | sed "s/ -pthread//g") -lgpg-error -lstdc++ -lm"
+STATIC_LIBS="$RTC_LIBS $MEDIA_LIBS -lgio-acornssl -lmbedtls -lmbedx509 -lmbedcrypto $($PKG_CONFIG --libs $PCS | sed "s/ -pthread//g") -lgpg-error -lstdc++ -lm"
 MAP="-fmacro-prefix-map=$SRC=webkit-$WEBKIT_VERSION -fmacro-prefix-map=$B=build -ffile-prefix-map=$SRC=webkit-$WEBKIT_VERSION -ffile-prefix-map=$B=build"
 INC="-isystem $UL_INC ${INC_REEL:-}"
 # Each function and object in a section of its own, and the link keeps only

@@ -42,6 +42,7 @@
 #include <psa/crypto.h>
 
 #include "acornssl.h"
+#include "tls-mbed.h"
 
 static FILE *out;
 
@@ -177,6 +178,65 @@ static int tls_receive_timed(void *ctx, unsigned char *b, size_t n)
     double t = now_ms(); int r = tls_receive(ctx, b, n); s_waiting += now_ms() - t; return r;
 }
 
+/* One page through tls-mbed.c, the browser's own use of Mbed TLS: a
+   non-blocking socket, the handshake inside the first calls, reading by
+   peeking first as GIO does. name: what the certificate must be for. */
+static void by_browser_tls(const char *host, const char *name, struct in_addr *address)
+{
+    char message[TLS_MBED_MESSAGE_SIZE] = "", text[512], *buffer = malloc(65536);
+    Calls shake = {0}, receive = {0}, empty = {0};
+    double connectTook = 0, t, started, firstByte = 0;
+    size_t done, sent = 0, got = 0;
+    int session, length, s;
+    TlsMbedStatus st;
+
+    s = connect_to(host, 443, address, &connectTook);
+    if (s < 0) return;
+    fcntl(s, F_SETFL, fcntl(s, F_GETFL) | O_NONBLOCK);
+    started = now_ms();
+    st = tls_mbed_open(s, name, &session, message);
+    if (st != TLS_MBED_OK) { say("  open: %s\n", message); close(s); return; }
+    length = request(text, sizeof text, host);
+    while (sent < (size_t)length) {
+        t = now_ms();
+        st = tls_mbed_send(session, text + sent, length - sent, &done, message);
+        if (st == TLS_MBED_OK) { sent += done; continue; }
+        note(&shake, t);
+        if (st == TLS_MBED_HANDSHAKING || st == TLS_MBED_WOULD_BLOCK) {
+            if (now_ms() - started > 30000) { say("  no handshake in 30 s\n"); goto out; }
+            usleep(1000); continue;
+        }
+        say("  %s: %s\n", st == TLS_MBED_BAD_CERTIFICATE ? "certificate refused (status BAD_CERTIFICATE)" : "send failed", message);
+        goto out;
+    }
+    for (;;) {
+        unsigned char byte;
+        t = now_ms();
+        st = tls_mbed_receive(session, &byte, 1, 1, &done, message); /* the peek */
+        if (st == TLS_MBED_OK)
+            st = tls_mbed_receive(session, buffer, 65536, 0, &done, message);
+        if (st == TLS_MBED_OK) {
+            note(&receive, t);
+            if (!done) break;
+            if (!got) firstByte = now_ms() - started;
+            got += done; continue;
+        }
+        note(&empty, t);
+        if (st == TLS_MBED_WOULD_BLOCK) {
+            if (now_ms() - started > 30000) { say("  gave up after 30 s\n"); break; }
+            usleep(1000); continue;
+        }
+        if (st != TLS_MBED_CLOSED) say("  receive: %s\n", message);
+        break;
+    }
+    say("  connect %.1f ms; whole fetch %.1f ms, first byte after %.1f ms, %u bytes; %s\n", connectTook, now_ms() - started, firstByte, (unsigned)got, tls_mbed_cipher(session) ? tls_mbed_cipher(session) : "?");
+    say("  handshake calls %d, %.1f ms in all, longest %.1f ms; receive with data %d, %.1f ms in all, longest %.1f ms; receive with nothing %d, %.1f ms in all, longest %.2f ms\n",
+        shake.n, shake.total, shake.longest, receive.n, receive.total, receive.longest, empty.n, empty.total, empty.longest);
+out:
+    tls_mbed_close(session);
+    close(s); free(buffer);
+}
+
 static mbedtls_x509_crt s_authorities;
 static int s_haveAuthorities;
 
@@ -285,18 +345,19 @@ static void files(const char *folder)
 {
     static char block[8192];
     char name[512];
-    Calls make = {0}, reread = {0}, remove_ = {0};
+    Calls make = {0}, put = {0}, shut = {0}, reread = {0}, remove_ = {0};
     double t;
 
     memset(block, 'x', sizeof block);
     for (int i = 0; i < 100; i++) {
-        FILE *f;
+        int fd;
         snprintf(name, sizeof name, "%s/file%03d", folder, i);
         t = now_ms();
-        f = fopen(name, "wb");
-        if (!f) { say("  %s: %s\n", name, strerror(errno)); return; }
-        fwrite(block, 1, sizeof block, f); fclose(f);
+        fd = open(name, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        if (fd < 0) { say("  %s: %s\n", name, strerror(errno)); return; }
         note(&make, t);
+        t = now_ms(); if (write(fd, block, sizeof block) != sizeof block) say("  %s: short write\n", name); note(&put, t);
+        t = now_ms(); close(fd); note(&shut, t);
     }
     for (int i = 0; i < 100; i++) {
         FILE *f;
@@ -310,8 +371,21 @@ static void files(const char *folder)
         snprintf(name, sizeof name, "%s/file%03d", folder, i);
         t = now_ms(); unlink(name); note(&remove_, t);
     }
-    say("  100 files of 8 KB: written %.1f ms each (longest %.1f), read back %.1f ms each (longest %.1f), removed %.1f ms each (longest %.1f)\n",
-        make.total / 100, make.longest, reread.total / 100, reread.longest, remove_.total / 100, remove_.longest);
+    say("  100 files of 8 KB: made %.1f ms each (longest %.1f), written %.1f ms (longest %.1f), closed %.1f ms (longest %.1f); read back %.1f ms each (longest %.1f), removed %.1f ms each (longest %.1f)\n",
+        make.total / 100, make.longest, put.total / 100, put.longest, shut.total / 100, shut.longest, reread.total / 100, reread.longest, remove_.total / 100, remove_.longest);
+    {
+        /* one file of 800 KB, in 8 KB pieces: is it the data or the making? */
+        int fd;
+        Calls piece = {0};
+        double whole = now_ms();
+        snprintf(name, sizeof name, "%s/big", folder);
+        fd = open(name, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        if (fd < 0) { say("  %s: %s\n", name, strerror(errno)); return; }
+        for (int i = 0; i < 100; i++) { t = now_ms(); if (write(fd, block, sizeof block) != sizeof block) break; note(&piece, t); }
+        close(fd);
+        say("  one file of 800 KB in 100 pieces: %.1f ms in all, %.2f ms a piece (longest %.1f)\n", now_ms() - whole, piece.total / 100, piece.longest);
+        unlink(name);
+    }
 }
 
 /* A position past the end of a file: nothing may change until a write */
@@ -413,7 +487,7 @@ int main(int argc, char **argv)
 
     out = fopen("/<Wimp$ScrapDir>/NetTest", "w");
     (void)only;
-    say("NetTest 2 (Strada), %s\n", host);
+    say("NetTest 3 (Strada), %s\n", host);
 
     if (only) say("Files only\n");
     else if (argc > 3) { s_proxy = argv[2]; s_proxyPort = atoi(argv[3]); say("Through the proxy %s:%d\n", s_proxy, s_proxyPort); memset(&address, 0, sizeof address); }
@@ -442,6 +516,10 @@ int main(int argc, char **argv)
         say("Mbed TLS inside the program, three fetches:\n");
         for (int i = 0; i < 3; i++) by_mbedtls(host, &address, &random);
     }
+    say("The browser's new TLS (Mbed TLS, non-blocking, ChaCha20 offered first), three fetches:\n");
+    for (int i = 0; i < 3; i++) by_browser_tls(host, host, &address);
+    say("The same with the wrong name asked for (must be refused):\n");
+    by_browser_tls(host, "wrong.example.org", &address);
     say("Ciphers inside the program:\n");
     ciphers();
     }

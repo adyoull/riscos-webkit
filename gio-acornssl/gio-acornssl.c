@@ -83,6 +83,81 @@ G_DEFINE_TYPE_WITH_CODE(GioAcornsslConnection, gio_acornssl_connection, G_TYPE_T
     G_IMPLEMENT_INTERFACE(G_TYPE_TLS_CLIENT_CONNECTION, gio_acornssl_connection_client_iface_init)
     G_IMPLEMENT_INTERFACE(G_TYPE_INITABLE, gio_acornssl_connection_initable_iface_init))
 
+/* Which TLS: Mbed TLS inside the program (tls-mbed.c) when built with
+   GIO_TLS_MBED, unless MiniBrowser$TLS is "acornssl"; otherwise the
+   AcornSSL module. The two have the same four calls. */
+#ifdef GIO_TLS_MBED
+#include "tls-mbed.h"
+#include <stdlib.h>
+#include <string.h>
+static gboolean use_mbed(void)
+{
+    static int choice = -1;
+    if (choice < 0) {
+        const char* which = getenv("MiniBrowser$TLS");
+        choice = !(which && !strcmp(which, "acornssl"));
+    }
+    return choice;
+}
+static AcornsslStatus from_mbed(TlsMbedStatus status)
+{
+    switch (status) {
+    case TLS_MBED_OK: return ACORNSSL_OK;
+    case TLS_MBED_WOULD_BLOCK: return ACORNSSL_WOULD_BLOCK;
+    case TLS_MBED_HANDSHAKING: return ACORNSSL_HANDSHAKING;
+    case TLS_MBED_CLOSED: return ACORNSSL_CLOSED;
+    default: return ACORNSSL_FAILED;
+    }
+}
+#else
+#define use_mbed() FALSE
+#endif
+
+static AcornsslStatus tls_open(int fd, const char* hostname, int* session, char* message)
+{
+#ifdef GIO_TLS_MBED
+    if (use_mbed())
+        return from_mbed(tls_mbed_open(fd, hostname, session, message));
+#endif
+    return acornssl_open(acornssl_socket_handle(fd), hostname, session, message);
+}
+
+/* *badCertificate (may be NULL): the failure was the server's certificate */
+static AcornsslStatus tls_receive(int session, void* buffer, size_t size, int peek, size_t* done, char* message, gboolean* badCertificate)
+{
+    if (badCertificate)
+        *badCertificate = FALSE;
+#ifdef GIO_TLS_MBED
+    if (use_mbed()) {
+        TlsMbedStatus status = tls_mbed_receive(session, buffer, size, peek, done, message);
+        if (badCertificate && status == TLS_MBED_BAD_CERTIFICATE)
+            *badCertificate = TRUE;
+        return from_mbed(status);
+    }
+#endif
+    return acornssl_receive(session, buffer, size, peek, done, message);
+}
+
+static AcornsslStatus tls_send(int session, const void* buffer, size_t size, size_t* done, char* message)
+{
+#ifdef GIO_TLS_MBED
+    if (use_mbed())
+        return from_mbed(tls_mbed_send(session, buffer, size, done, message));
+#endif
+    return acornssl_send(session, buffer, size, done, message);
+}
+
+static void tls_close(int session)
+{
+#ifdef GIO_TLS_MBED
+    if (use_mbed()) {
+        tls_mbed_close(session);
+        return;
+    }
+#endif
+    acornssl_close(session);
+}
+
 /* The plain socket under the connection, or NULL. */
 static GSocket* connection_socket(GioAcornsslConnection* self)
 {
@@ -135,8 +210,7 @@ static gboolean start_session(GioAcornsslConnection* self, GError** error)
         return FALSE;
     }
     char* hostname = server_name(self);
-    int handle = acornssl_socket_handle(g_socket_get_fd(socket));
-    AcornsslStatus status = acornssl_open(handle, hostname, &self->session, self->message);
+    AcornsslStatus status = tls_open(g_socket_get_fd(socket), hostname, &self->session, self->message);
     g_free(hostname);
     if (status != ACORNSSL_OK) {
         g_set_error_literal(error, G_TLS_ERROR, G_TLS_ERROR_UNAVAILABLE, self->message);
@@ -157,7 +231,12 @@ static gboolean handshake_step(GioAcornsslConnection* self, gboolean* finished, 
     *finished = FALSE;
     if (!start_session(self, error))
         return FALSE;
-    AcornsslStatus status = acornssl_receive(self->session, &byte, 1, TRUE, &got, self->message);
+    gboolean badCertificate;
+    AcornsslStatus status = tls_receive(self->session, &byte, 1, TRUE, &got, self->message, &badCertificate);
+    if (badCertificate) {
+        g_set_error(error, G_TLS_ERROR, G_TLS_ERROR_BAD_CERTIFICATE, "Unacceptable TLS certificate: %s", self->message);
+        return FALSE;
+    }
     switch (status) {
     case ACORNSSL_OK:          /* data waiting, or the server closed: either way, over */
     case ACORNSSL_WOULD_BLOCK: /* nothing to read yet: over */
@@ -299,7 +378,7 @@ static gssize connection_receive(GioAcornsslConnection* self, void* buffer, gsiz
             return -1;
         }
     }
-    AcornsslStatus status = acornssl_receive(self->session, buffer, size, peek, &got, self->message);
+    AcornsslStatus status = tls_receive(self->session, buffer, size, peek, &got, self->message, NULL);
     if (status != ACORNSSL_OK) {
         set_error(self, status, error);
         return -1;
@@ -320,7 +399,7 @@ static gssize connection_send(GioAcornsslConnection* self, const void* buffer, g
             return -1;
         }
     }
-    AcornsslStatus status = acornssl_send(self->session, buffer, size, &done, self->message);
+    AcornsslStatus status = tls_send(self->session, buffer, size, &done, self->message);
     if (status != ACORNSSL_OK) {
         set_error(self, status, error);
         return -1;
@@ -591,7 +670,7 @@ static gboolean connection_close(GIOStream* stream, GCancellable* cancellable, G
 {
     GioAcornsslConnection* self = GIO_ACORNSSL_CONNECTION(stream);
     if (self->session) {
-        acornssl_close(self->session);
+        tls_close(self->session);
         self->session = 0;
     }
     return g_io_stream_close(self->baseIOStream, cancellable, error);
@@ -693,7 +772,7 @@ static void connection_finalize(GObject* object)
 {
     GioAcornsslConnection* self = GIO_ACORNSSL_CONNECTION(object);
     if (self->session)
-        acornssl_close(self->session);
+        tls_close(self->session);
     g_clear_object(&self->input);
     g_clear_object(&self->output);
     g_clear_object(&self->baseIOStream);

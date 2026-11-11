@@ -1,0 +1,317 @@
+/*
+ * tls-mbed.c - TLS by Mbed TLS inside the program, behind the same four
+ * calls as acornssl.h's (open, receive, send, close), for gio-acornssl.
+ *
+ * Why: measured on a Raspberry Pi 4 (tests/pi/nettest.c), a page fetched
+ * through the AcornSSL module took 1.3-1.4 s and through Mbed TLS in the
+ * program 0.5-0.7 s; AcornSSL's handshake cost 150 ms of processor time
+ * against 27 ms, and each AcornSSL_Recv with nothing to read waited up to
+ * 10 ms inside the SWI, where nothing (not even the browser's yield
+ * thread) can give the desktop a turn. Here every call returns at once
+ * and the work is ordinary program code.
+ *
+ * The server's certificate is checked by Mbed TLS against the machine's
+ * lists of authorities: InetDBase:CertData (RISC OS's own, AcornSSL's)
+ * and !CaCertificates' ca-certificates.crt if it has been seen. A
+ * certificate that fails is an error with the reason in the message;
+ * there is no "accept it anyway" yet.
+ *
+ * One thread at a time (the network task's main loop), as GIO's TLS
+ * connections are used by libsoup.
+ *
+ * Copyright (c) 2026 Andrew Youll. LGPL-2.1-or-later, as WebKitGTK.
+ */
+#include "tls-mbed.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <mbedtls/ctr_drbg.h>
+#include <mbedtls/entropy.h>
+#include <mbedtls/error.h>
+#include <mbedtls/ssl.h>
+#include <mbedtls/ssl_ciphersuites.h>
+#include <mbedtls/x509_crt.h>
+#include <psa/crypto.h>
+
+/* net_sockets.h's MBEDTLS_ERR_NET_CONN_RESET, for our own socket calls */
+#define MBEDTLS_ERR_NET_CONN_RESET_ (-0x0050)
+
+/* A connection. Mbed TLS has no "peek", and GIO asks "is there anything
+   to read?" by peeking: decrypted data waits in `plain`. */
+#define PLAIN_SIZE 16384 /* a TLS record's most */
+typedef struct {
+    mbedtls_ssl_context ssl;
+    int fd;
+    int shaken;
+    int ended;        /* the server closed (close_notify or the socket) */
+    int failed;       /* an error already reported */
+    size_t have, at;  /* plain[at .. have) is waiting */
+    unsigned char plain[PLAIN_SIZE];
+} Session;
+
+#define MAX_SESSIONS 256
+static Session *s_sessions[MAX_SESSIONS];
+
+static int s_ready; /* 0 not tried, 1 ready, -1 failed (s_why) */
+static char s_why[160];
+static mbedtls_ssl_config s_config;
+static mbedtls_x509_crt s_authorities;
+static mbedtls_entropy_context s_entropy;
+static mbedtls_ctr_drbg_context s_random;
+
+/* ChaCha20-Poly1305 first: in plain C on a Pi 4 (no AES instructions) it
+   runs at 82 MB/s against AES-GCM's 11. The server still chooses. */
+static const int s_suites[] = {
+    MBEDTLS_TLS1_3_CHACHA20_POLY1305_SHA256,
+    MBEDTLS_TLS1_3_AES_128_GCM_SHA256,
+    MBEDTLS_TLS1_3_AES_256_GCM_SHA384,
+    MBEDTLS_TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+    MBEDTLS_TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+    MBEDTLS_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+    MBEDTLS_TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+    MBEDTLS_TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+    MBEDTLS_TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+    0
+};
+
+static void reason(char *message, const char *what, int code)
+{
+    char text[120];
+    if (!message)
+        return;
+    mbedtls_strerror(code, text, sizeof text);
+    snprintf(message, TLS_MBED_MESSAGE_SIZE, "%s: %s", what, text);
+}
+
+static int count(const mbedtls_x509_crt *list)
+{
+    int n = 0;
+    for (; list && list->raw.p; list = list->next)
+        n++;
+    return n;
+}
+
+/* Once: random numbers, the authorities, the settings every connection
+   shares (about 70 ms on a Pi 4, nearly all reading the two lists). */
+static int ready(char *message)
+{
+    static const char *const lists[] = {
+        "InetDBase:CertData",
+        "/<CaCertificates$Dir>/ca-certificates.crt",
+        NULL };
+    int r;
+
+    if (s_ready) {
+        if (s_ready < 0 && message)
+            snprintf(message, TLS_MBED_MESSAGE_SIZE, "%s", s_why);
+        return s_ready > 0;
+    }
+    s_ready = -1;
+    psa_crypto_init(); /* TLS 1.3 needs it */
+    mbedtls_entropy_init(&s_entropy);
+    mbedtls_ctr_drbg_init(&s_random);
+    r = mbedtls_ctr_drbg_seed(&s_random, mbedtls_entropy_func, &s_entropy, (const unsigned char *)"Strada", 6);
+    if (r) {
+        reason(s_why, "TLS: no random numbers (is the CryptRandom module loaded?)", r);
+        if (message) snprintf(message, TLS_MBED_MESSAGE_SIZE, "%s", s_why);
+        return 0;
+    }
+    mbedtls_x509_crt_init(&s_authorities);
+    for (int i = 0; lists[i]; i++)
+        mbedtls_x509_crt_parse_file(&s_authorities, lists[i]); /* what can be read of each */
+    if (!count(&s_authorities)) {
+        snprintf(s_why, sizeof s_why, "TLS: no certificate authorities (InetDBase:CertData or !CaCertificates)");
+        if (message) snprintf(message, TLS_MBED_MESSAGE_SIZE, "%s", s_why);
+        return 0;
+    }
+    if (getenv("WEBKIT_POLL_STATS"))
+        fprintf(stderr, "TLS: Mbed TLS %s inside the program, %d certificate authorities\n", MBEDTLS_VERSION_STRING, count(&s_authorities));
+    mbedtls_ssl_config_init(&s_config);
+    mbedtls_ssl_config_defaults(&s_config, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
+    mbedtls_ssl_conf_rng(&s_config, mbedtls_ctr_drbg_random, &s_random);
+    mbedtls_ssl_conf_ca_chain(&s_config, &s_authorities, NULL);
+    mbedtls_ssl_conf_authmode(&s_config, MBEDTLS_SSL_VERIFY_REQUIRED);
+    mbedtls_ssl_conf_min_tls_version(&s_config, MBEDTLS_SSL_VERSION_TLS1_2);
+    mbedtls_ssl_conf_ciphersuites(&s_config, s_suites);
+    s_ready = 1;
+    return 1;
+}
+
+/* Mbed TLS's reading and writing: the socket is non-blocking (GIO's). */
+static int bio_send(void *ctx, const unsigned char *data, size_t size)
+{
+    int r = write(((Session *)ctx)->fd, data, size);
+    if (r >= 0)
+        return r;
+    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR || errno == ENOTCONN || errno == EINPROGRESS)
+        return MBEDTLS_ERR_SSL_WANT_WRITE;
+    return errno == EPIPE || errno == ECONNRESET ? MBEDTLS_ERR_NET_CONN_RESET_ : MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+}
+
+static int bio_receive(void *ctx, unsigned char *data, size_t size)
+{
+    int r = read(((Session *)ctx)->fd, data, size);
+    if (r >= 0)
+        return r;
+    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR || errno == ENOTCONN || errno == EINPROGRESS)
+        return MBEDTLS_ERR_SSL_WANT_READ;
+    return errno == EPIPE || errno == ECONNRESET ? MBEDTLS_ERR_NET_CONN_RESET_ : MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+}
+
+static Session *session_of(int session)
+{
+    return session > 0 && session <= MAX_SESSIONS ? s_sessions[session - 1] : NULL;
+}
+
+TlsMbedStatus tls_mbed_open(int fd, const char *hostname, int *session, char *message)
+{
+    Session *s;
+    int slot, r;
+
+    *session = 0;
+    if (!ready(message))
+        return TLS_MBED_FAILED;
+    for (slot = 0; slot < MAX_SESSIONS && s_sessions[slot]; slot++)
+        ;
+    if (slot == MAX_SESSIONS || !(s = calloc(1, sizeof *s))) {
+        if (message) snprintf(message, TLS_MBED_MESSAGE_SIZE, "TLS: too many connections, or no memory");
+        return TLS_MBED_FAILED;
+    }
+    s->fd = fd;
+    mbedtls_ssl_init(&s->ssl);
+    r = mbedtls_ssl_setup(&s->ssl, &s_config);
+    if (!r)
+        r = mbedtls_ssl_set_hostname(&s->ssl, hostname); /* SNI, and the name the certificate must be for */
+    if (r) {
+        reason(message, "TLS", r);
+        mbedtls_ssl_free(&s->ssl);
+        free(s);
+        return TLS_MBED_FAILED;
+    }
+    mbedtls_ssl_set_bio(&s->ssl, s, bio_send, bio_receive, NULL);
+    s_sessions[slot] = s;
+    *session = slot + 1;
+    return TLS_MBED_OK;
+}
+
+/* The handshake, as far as it goes without waiting. */
+static TlsMbedStatus shake(Session *s, char *message)
+{
+    int r;
+    if (s->shaken)
+        return TLS_MBED_OK;
+    if (s->failed)
+        return TLS_MBED_FAILED;
+    r = mbedtls_ssl_handshake(&s->ssl);
+    if (!r) {
+        s->shaken = 1;
+        if (getenv("WEBKIT_TLS_LOG"))
+            fprintf(stderr, "TLS: %s, %s\n", mbedtls_ssl_get_version(&s->ssl), mbedtls_ssl_get_ciphersuite(&s->ssl));
+        return TLS_MBED_OK;
+    }
+    if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE)
+        return TLS_MBED_HANDSHAKING;
+    s->failed = 1;
+    if (r == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED) {
+        /* why, in Mbed TLS's words ("The certificate has expired", ...) */
+        char why[TLS_MBED_MESSAGE_SIZE - 48];
+        int n = mbedtls_x509_crt_verify_info(why, sizeof why, "", mbedtls_ssl_get_verify_result(&s->ssl));
+        for (int i = 0; i < n; i++)
+            if (why[i] == '\n')
+                why[i] = i == n - 1 ? 0 : ';';
+        if (message)
+            snprintf(message, TLS_MBED_MESSAGE_SIZE, "the server's certificate was not accepted: %s", n > 0 ? why : "no reason given");
+        return TLS_MBED_BAD_CERTIFICATE;
+    }
+    reason(message, "TLS handshake", r);
+    return r == MBEDTLS_ERR_NET_CONN_RESET_ || r == MBEDTLS_ERR_SSL_CONN_EOF ? TLS_MBED_CLOSED : TLS_MBED_FAILED;
+}
+
+TlsMbedStatus tls_mbed_receive(int session, void *buffer, size_t size, int peek, size_t *done, char *message)
+{
+    Session *s = session_of(session);
+    TlsMbedStatus status;
+
+    *done = 0;
+    if (!s) {
+        if (message) snprintf(message, TLS_MBED_MESSAGE_SIZE, "TLS: no such connection");
+        return TLS_MBED_FAILED;
+    }
+    status = shake(s, message);
+    if (status != TLS_MBED_OK)
+        return status;
+    while (s->at == s->have && !s->ended) {
+        int r = mbedtls_ssl_read(&s->ssl, s->plain, sizeof s->plain);
+        if (r > 0) {
+            s->at = 0;
+            s->have = r;
+        } else if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE)
+            return TLS_MBED_WOULD_BLOCK;
+        else if (r == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET)
+            continue; /* TLS 1.3 sends tickets after the handshake */
+        else if (r == 0 || r == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY || r == MBEDTLS_ERR_SSL_CONN_EOF)
+            s->ended = 1;
+        else {
+            reason(message, "TLS read", r);
+            return r == MBEDTLS_ERR_NET_CONN_RESET_ ? TLS_MBED_CLOSED : TLS_MBED_FAILED;
+        }
+    }
+    if (s->at == s->have)
+        return TLS_MBED_OK; /* the end: 0 bytes */
+    if (size > s->have - s->at)
+        size = s->have - s->at;
+    memcpy(buffer, s->plain + s->at, size);
+    if (!peek)
+        s->at += size;
+    *done = size;
+    return TLS_MBED_OK;
+}
+
+TlsMbedStatus tls_mbed_send(int session, const void *buffer, size_t size, size_t *done, char *message)
+{
+    Session *s = session_of(session);
+    TlsMbedStatus status;
+    int r;
+
+    *done = 0;
+    if (!s) {
+        if (message) snprintf(message, TLS_MBED_MESSAGE_SIZE, "TLS: no such connection");
+        return TLS_MBED_FAILED;
+    }
+    status = shake(s, message);
+    if (status != TLS_MBED_OK)
+        return status;
+    /* (If this says "would block", Mbed TLS wants the same bytes offered
+       again, which is what GIO's callers do.) */
+    r = mbedtls_ssl_write(&s->ssl, buffer, size);
+    if (r >= 0) {
+        *done = r;
+        return TLS_MBED_OK;
+    }
+    if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE)
+        return TLS_MBED_WOULD_BLOCK;
+    reason(message, "TLS write", r);
+    return r == MBEDTLS_ERR_NET_CONN_RESET_ ? TLS_MBED_CLOSED : TLS_MBED_FAILED;
+}
+
+void tls_mbed_close(int session)
+{
+    Session *s = session_of(session);
+    if (!s)
+        return;
+    if (s->shaken && !s->failed)
+        mbedtls_ssl_close_notify(&s->ssl); /* if it goes without waiting */
+    mbedtls_ssl_free(&s->ssl);
+    free(s);
+    s_sessions[session - 1] = NULL;
+}
+
+const char *tls_mbed_cipher(int session)
+{
+    Session *s = session_of(session);
+    return s && s->shaken ? mbedtls_ssl_get_ciphersuite(&s->ssl) : NULL;
+}
