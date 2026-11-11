@@ -228,6 +228,18 @@ In all, about 520 MB to about 300 MB for the three tasks.
     (27), fetch one at a time 67 ms (439), 100 at once 13 ms (34),
     animation frame 195 ms (585), JavaScript loop 2.0 s (3.2).
   - The area is 97 MB: RISC OS 5 limits a new dynamic area to 128 MB.
+- **Where a screen update's time goes** (`*Set WEBKIT_POLL_STATS 1`
+  also logs "Frame stats" every 50 updates; `!Strada.Test.frames` makes
+  the updates). Emulator, split image, an update of most of the window
+  (460,000 pixels): the web task paints for 35 to 190 ms (plain colour
+  to gradient) and then waits 150 ms for the browser task to say it has
+  the picture (65 ms for a 100 by 100 update); a frame takes the sum of
+  the two. The browser task's own work is small: 3 ms copying the update
+  into the backing store, 1.2 ms drawing the view from it, 7 ms for GDK
+  to put the window on the screen. So GTK's share is about 11 ms of a 200
+  to 330 ms frame; the hand-over between the tasks is the thing to fix
+  (the receiver sleeps up to 2 cs before it looks, and each update's
+  shared memory is made and thrown away).
 - **The hybrid build** (`build/link-mixed.sh`, then `MIXED=1` for
   `build/package-minibrowser.sh`; riscos-crossdev 1.11's mixed linking,
   with riscos-unixlib-web 5.0.3.7-web7): GTK and the 25 libraries under

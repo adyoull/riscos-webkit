@@ -9667,8 +9667,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/AuxiliaryProcessMain.h webk
      AuxiliaryProcessMainCommon();
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h
 --- orig/webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h	1970-01-01 01:00:00.000000000 +0100
-+++ webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h	2026-11-10 22:05:04.531752351 +0000
-@@ -0,0 +1,139 @@
++++ webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h	2026-11-11 05:30:44.665903429 +0000
+@@ -0,0 +1,202 @@
 +/*
 + * RISCOSWimp.h - riscos-webkit: letting the other Wimp tasks run.
 + *
@@ -9709,6 +9709,69 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h webkitgtk-2.44
 +// but the null event masked, as this used to be, lost key presses typed
 +// while the browser waited for the web task.) Only the main thread polls
 +// the Wimp, and only once riscos-gtk has made this program a Wimp task.
++// WEBKIT_POLL_STATS also times each screen update's stages, in the task
++// that does them, and logs the averages every 50 updates:
++//   web task      Paint: drawing the changed part of the page into the
++//                 shared picture; HandOver: from sending it to the
++//                 browser task until that task says it has it
++//   browser task  Incorporate: copying it into the page's backing store;
++//                 UpdateToDraw: from its arrival to GTK asking for the
++//                 view to be drawn; Draw: drawing the view from the
++//                 backing store; AfterDraw: from there until the main
++//                 loop next waits (GDK copying the window to the screen)
++enum RISCOSFrameStat { RISCOSFramePaint, RISCOSFrameHandOver, RISCOSFrameIncorporate, RISCOSFrameUpdateToDraw, RISCOSFrameDraw, RISCOSFrameAfterDraw, RISCOSFrameStats };
++
++inline bool riscosFrameStatsOn()
++{
++    static const bool on = getenv("WEBKIT_POLL_STATS");
++    return on;
++}
++
++inline void riscosFrameStat(RISCOSFrameStat which, gint64 microseconds, unsigned pixels = 0)
++{
++    static gint64 sum[RISCOSFrameStats];
++    static unsigned count[RISCOSFrameStats];
++    static guint64 area;
++    static const char* const names[RISCOSFrameStats] = { "paint", "hand-over", "incorporate", "update to draw", "draw", "after draw" };
++    if (!riscosFrameStatsOn())
++        return;
++    sum[which] += microseconds;
++    count[which]++;
++    area += pixels;
++    // a report after the last stage of the task's 50th update
++    if (!((which == RISCOSFrameHandOver && count[RISCOSFramePaint] >= 50) || (which == RISCOSFrameAfterDraw && count[RISCOSFrameDraw] >= 50)))
++        return;
++    fprintf(stderr, "Frame stats (%s):", g_get_application_name());
++    for (int i = 0; i < RISCOSFrameStats; i++) {
++        if (count[i])
++            fprintf(stderr, " %s %.2f ms (%u);", names[i], sum[i] / 1000.0 / count[i], count[i]);
++        sum[i] = 0;
++    }
++    unsigned updates = count[RISCOSFramePaint] ? count[RISCOSFramePaint] : count[RISCOSFrameIncorporate];
++    if (updates)
++        fprintf(stderr, " %u thousand pixels each", static_cast<unsigned>(area / updates / 1000));
++    fprintf(stderr, "\n");
++    for (int i = 0; i < RISCOSFrameStats; i++)
++        count[i] = 0;
++    area = 0;
++}
++
++// When the last update arrived from the web task, until the view is next
++// drawn (0: none since then).
++inline gint64& riscosLastUpdateArrived()
++{
++    static gint64 when;
++    return when;
++}
++
++// When the view was last drawn, until the main loop next waits (0: not
++// since then).
++inline gint64& riscosLastDrawEnd()
++{
++    static gint64 when;
++    return when;
++}
++
 +inline void riscosLetOtherTasksRun();
 +
 +// *Set WEBKIT_LOG_BUSY 1: each task logs when it has kept the processor
@@ -9858,7 +9921,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/glib/ProcessExecutablePathG
      if (execDirectory) {
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2024-03-16 06:45:50.948670600 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2026-11-10 22:05:09.498564969 +0000
++++ webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2026-11-11 05:30:36.911549935 +0000
 @@ -36,6 +36,17 @@
  #include "unix/BreakpadExceptionHandler.h"
  #endif
@@ -9893,7 +9956,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
  #if ENABLE(DEVELOPER_MODE)
      if (argc > 3 && argv[3] && !strcmp(argv[3], "--configure-jsc-for-testing"))
          JSC::Config::configureForTesting();
-@@ -60,6 +79,151 @@
+@@ -60,6 +79,156 @@
      return true;
  }
  
@@ -9960,6 +10023,11 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +    // Wimp each time (riscosWimpPollDue, RISCOSWimp.h: 1 to 5 cs between
 +    // polls); it only looks at its descriptors and lets its threads run.
 +    gint64 t0 = g_get_monotonic_time();
++    if (riscosLastDrawEnd()) {
++        // the view was drawn in this pass: GDK has now put it on the screen
++        riscosFrameStat(RISCOSFrameAfterDraw, t0 - riscosLastDrawEnd());
++        riscosLastDrawEnd() = 0;
++    }
 +    if (!neverBusy && timeout >= 0 && timeout < 10) {
 +        if (!riscosWimpPollDue(10000, 50000, t0)) {
 +            gint64 hold = riscosLastWimpPollCost() < 10000 ? 10000 : (riscosLastWimpPollCost() > 50000 ? 50000 : riscosLastWimpPollCost());
@@ -10065,6 +10133,81 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/API/glib/WebKitWebContex
      configuration.setProcessSwapsOnNavigation(priv->psonEnabled);
      configuration.setUseSystemAppearanceForScrollbars(priv->useSystemAppearanceForScrollbars);
  #else
+diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/API/gtk/WebKitWebViewBase.cpp webkitgtk-2.44.0/Source/WebKit/UIProcess/API/gtk/WebKitWebViewBase.cpp
+--- orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/API/gtk/WebKitWebViewBase.cpp	2024-03-16 06:45:51.012670500 +0000
++++ webkitgtk-2.44.0/Source/WebKit/UIProcess/API/gtk/WebKitWebViewBase.cpp	2026-11-11 05:30:36.909902968 +0000
+@@ -29,6 +29,10 @@
+ #include "config.h"
+ #include "WebKitWebViewBase.h"
+ 
++#if OS(RISCOS)
++#include "RISCOSWimp.h"
++#endif
++
+ #include "APIPageConfiguration.h"
+ #include "AcceleratedBackingStore.h"
+ #include "DragSource.h"
+@@ -928,6 +932,13 @@
+     if (!gdk_cairo_get_clip_rectangle(cr, &clipRect))
+         return FALSE;
+ 
++#if OS(RISCOS)
++    gint64 riscosDrawStart = riscosFrameStatsOn() ? g_get_monotonic_time() : 0;
++    if (riscosDrawStart && riscosLastUpdateArrived()) {
++        riscosFrameStat(RISCOSFrameUpdateToDraw, riscosDrawStart - riscosLastUpdateArrived());
++        riscosLastUpdateArrived() = 0;
++    }
++#endif
+     if (!webViewBase->priv->isBlank) {
+         bool showingNavigationSnapshot = webViewBase->priv->pageProxy->isShowingNavigationGestureSnapshot();
+         if (showingNavigationSnapshot)
+@@ -952,6 +963,12 @@
+ 
+     webkitWebViewBaseNextPresentationUpdateFrame(webViewBase);
+ 
++#if OS(RISCOS)
++    if (riscosDrawStart) {
++        riscosLastDrawEnd() = g_get_monotonic_time();
++        riscosFrameStat(RISCOSFrameDraw, riscosLastDrawEnd() - riscosDrawStart);
++    }
++#endif
+     return FALSE;
+ }
+ #endif
+diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/CoordinatedGraphics/DrawingAreaProxyCoordinatedGraphics.cpp webkitgtk-2.44.0/Source/WebKit/UIProcess/CoordinatedGraphics/DrawingAreaProxyCoordinatedGraphics.cpp
+--- orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/CoordinatedGraphics/DrawingAreaProxyCoordinatedGraphics.cpp	2024-03-16 06:45:51.028670500 +0000
++++ webkitgtk-2.44.0/Source/WebKit/UIProcess/CoordinatedGraphics/DrawingAreaProxyCoordinatedGraphics.cpp	2026-11-11 05:30:36.909191103 +0000
+@@ -28,6 +28,10 @@
+ #include "config.h"
+ #include "DrawingAreaProxyCoordinatedGraphics.h"
+ 
++#if OS(RISCOS)
++#include "RISCOSWimp.h"
++#endif
++
+ #include "DrawingAreaMessages.h"
+ #include "DrawingAreaProxyMessages.h"
+ #include "LayerTreeContext.h"
+@@ -199,9 +203,19 @@
+ 
+     // FIXME: Handle the case where the view is hidden.
+ 
++#if OS(RISCOS)
++    gint64 riscosStart = riscosFrameStatsOn() ? g_get_monotonic_time() : 0;
++    unsigned riscosPixels = updateInfo.updateRectBounds.width() * updateInfo.updateRectBounds.height();
++#endif
+ #if !PLATFORM(WPE)
+     incorporateUpdate(WTFMove(updateInfo));
+ #endif
++#if OS(RISCOS)
++    if (riscosFrameStatsOn()) {
++        riscosLastUpdateArrived() = riscosStart;
++        riscosFrameStat(RISCOSFrameIncorporate, g_get_monotonic_time() - riscosStart, riscosPixels);
++    }
++#endif
+ 
+     if (!m_isWaitingForDidUpdateGeometry)
+         send(Messages::DrawingArea::DisplayDidRefresh());
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp	2024-03-16 06:45:51.040670400 +0000
 +++ webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp	2026-11-01 08:03:50.359773418 +0000
@@ -10216,6 +10359,68 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/Storage/RemoteWorkerLib
  #endif
  
  class RemoteWorkerLibWebRTCProvider final : public LibWebRTCProviderBase {
+diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphics.cpp webkitgtk-2.44.0/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphics.cpp
+--- orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphics.cpp	2024-03-16 06:45:51.168670200 +0000
++++ webkitgtk-2.44.0/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphics.cpp	2026-11-11 05:30:36.908627489 +0000
+@@ -28,6 +28,10 @@
+ #include "config.h"
+ #include "DrawingAreaCoordinatedGraphics.h"
+ 
++#if OS(RISCOS)
++#include "RISCOSWimp.h"
++#endif
++
+ #include "DrawingAreaProxyMessages.h"
+ #include "LayerTreeHost.h"
+ #include "MessageSenderInlines.h"
+@@ -400,6 +404,10 @@
+     completionHandler();
+ }
+ 
++#if OS(RISCOS)
++static gint64 s_riscosUpdateSent; // WEBKIT_POLL_STATS: when the last update went to the browser task
++#endif
++
+ void DrawingAreaCoordinatedGraphics::displayDidRefresh()
+ {
+     // We might get didUpdate messages from the UI process even after we've
+@@ -407,6 +415,13 @@
+     if (m_layerTreeHost)
+         return;
+ 
++#if OS(RISCOS)
++    if (s_riscosUpdateSent) {
++        riscosFrameStat(RISCOSFrameHandOver, g_get_monotonic_time() - s_riscosUpdateSent);
++        s_riscosUpdateSent = 0;
++    }
++#endif
++
+     m_isWaitingForDidUpdate = false;
+ 
+     if (!m_scheduledWhileWaitingForDidUpdate)
+@@ -651,6 +666,9 @@
+         return;
+ 
+     UpdateInfo updateInfo;
++#if OS(RISCOS)
++    gint64 riscosPaintStart = riscosFrameStatsOn() ? g_get_monotonic_time() : 0;
++#endif
+     display(updateInfo);
+ 
+     if (updateInfo.updateRectBounds.isEmpty())
+@@ -661,6 +679,12 @@
+         // Don't send an Update message in this case.
+         return;
+     }
++#if OS(RISCOS)
++    if (riscosFrameStatsOn()) {
++        s_riscosUpdateSent = g_get_monotonic_time();
++        riscosFrameStat(RISCOSFramePaint, s_riscosUpdateSent - riscosPaintStart, updateInfo.updateRectBounds.width() * updateInfo.updateRectBounds.height());
++    }
++#endif
+ 
+     if (m_compositingAccordingToProxyMessages) {
+         send(Messages::DrawingAreaProxy::ExitAcceleratedCompositingMode(0, WTFMove(updateInfo)));
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp	2024-03-16 06:45:51.188670200 +0000
 +++ webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp	2026-11-10 22:05:04.533158012 +0000

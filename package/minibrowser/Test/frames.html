@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Frames</title>
+<style>
+body { font: 16px sans-serif; margin: 1em; }
+#box { position: absolute; left: 20px; top: 220px; width: 100px; height: 100px; background: #c33; }
+#big { position: absolute; left: 0; top: 200px; width: 100%; height: 520px; }
+#text { position: absolute; left: 20px; top: 200px; right: 20px; line-height: 1.3; }
+pre { font: 14px monospace; }
+</style></head><body>
+<h1>Frames</h1>
+<p>Each test redraws part of the page 100 times, one frame after another.
+With <code>*Set WEBKIT_POLL_STATS 1</code> set before Strada starts, the
+logs say where each frame's time went. <a href="index.html">Back to the test page</a></p>
+<p><button id="run">Run</button> <span id="state"></span></p>
+<pre id="out"></pre>
+<div id="big"></div><div id="box" hidden></div><div id="text" hidden></div>
+<script>
+const out = document.getElementById('out'), state = document.getElementById('state');
+const box = document.getElementById('box'), big = document.getElementById('big'), text = document.getElementById('text');
+const frame = () => new Promise(r => requestAnimationFrame(r));
+async function run(name, each) {
+  state.textContent = name + '…';
+  await frame();
+  const t = performance.now();
+  for (let i = 0; i < 100; i++) { each(i); await frame(); }
+  const ms = (performance.now() - t) / 100;
+  out.textContent += name.padEnd(46) + ms.toFixed(1).padStart(8) + ' ms a frame\n';
+}
+document.getElementById('run').onclick = async () => {
+  out.textContent = '';
+  box.hidden = false;
+  await run('A small box moving (100 by 100)', i => { box.style.left = (20 + i * 3) + 'px'; });
+  box.hidden = true;
+  await run('A plain colour over most of the window', i => { big.style.background = 'hsl(' + i * 3.6 + ',60%,70%)'; });
+  await run('A gradient over most of the window', i => { big.style.background = 'linear-gradient(' + i * 3.6 + 'deg,#fc6,#39c)'; });
+  big.style.background = '';
+  text.hidden = false;
+  const words = 'The quick brown fox jumps over the lazy dog. '.repeat(60);
+  await run('Text filling most of the window', i => { text.textContent = i + ' ' + words; });
+  text.hidden = true;
+  state.textContent = 'done';
+};
+</script></body></html>
