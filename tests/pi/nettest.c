@@ -30,6 +30,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 
+#include <kernel.h>
 #include <sqlite3.h>
 #include <mbedtls/aes.h>
 #include <mbedtls/chachapoly.h>
@@ -59,6 +60,30 @@ static double now_ms(void)
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return t.tv_sec * 1000.0 + t.tv_nsec / 1e6;
+}
+
+/* How fast the processor is running: the Portable module's figures, and
+   a fixed piece of arithmetic timed (the same work each time, so two
+   runs can be compared whatever the module says). */
+static void speed(const char *when)
+{
+    _kernel_swi_regs r;
+    volatile unsigned x = 1;
+    double t;
+    int now = -1, low = -1, high = -1, setting = -1;
+
+    r.r[0] = 0;
+    if (!_kernel_swi(0x42FCE | 0x20000, &r, &r)) now = r.r[0];          /* Portable_Speed2 0 */
+    r.r[0] = 1;
+    if (!_kernel_swi(0x42FCE | 0x20000, &r, &r)) { low = r.r[0]; high = r.r[1]; }
+    r.r[0] = 0; r.r[1] = -1;
+    if (!_kernel_swi(0x42FC0 | 0x20000, &r, &r)) setting = r.r[0];      /* Portable_Speed, read only */
+    t = now_ms();
+    for (unsigned i = 0; i < 20000000u; i++) x = x * 1664525u + 1013904223u;
+    t = now_ms() - t;
+    say("Processor %s: ", when);
+    if (now < 0) say("the Portable module doesn't say"); else say("%d MHz (it can do %d to %d; speed setting %d: 0 fast, 1 slow)", now, low, high, setting);
+    say("; 20 million steps took %.0f ms\n", t);
 }
 
 /* Calls of one kind: how many, their total and the longest */
@@ -487,8 +512,9 @@ int main(int argc, char **argv)
 
     out = fopen("/<Wimp$ScrapDir>/NetTest", "w");
     (void)only;
-    say("NetTest 3 (Strada), %s\n", host);
+    say("NetTest 4 (Strada), %s\n", host);
 
+    speed("at the start");
     if (only) say("Files only\n");
     else if (argc > 3) { s_proxy = argv[2]; s_proxyPort = atoi(argv[3]); say("Through the proxy %s:%d\n", s_proxy, s_proxyPort); memset(&address, 0, sizeof address); }
     else {
@@ -532,6 +558,7 @@ int main(int argc, char **argv)
     database(folder, "delete");
     database(folder, "truncate");
     database(folder, "wal");
+    speed("at the end");
     say("Done. This text is also in <Wimp$ScrapDir>.NetTest\n");
     if (out) fclose(out);
     return 0;

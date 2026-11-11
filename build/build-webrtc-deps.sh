@@ -47,6 +47,11 @@ b_mbedtls () {
   # UnixLib pthreads); no platform entropy, sockets or timing for RISC OS:
   # entropy is CryptRandom (build/rtc/mbedtls-riscos.c), sockets
   # and timers are libdatachannel's own.
+  # GCM with 8-bit tables: the browser's TLS is Mbed TLS too
+  # (gio-acornssl/tls-mbed.c), a Pi 4 has no AES or polynomial-multiply
+  # instructions in 32-bit mode worth the name, and servers that prefer
+  # AES-GCM (the BBC's) made decrypting the largest cost of a download.
+  $c set MBEDTLS_GCM_LARGE_TABLE
   $c set MBEDTLS_SSL_DTLS_SRTP
   $c set MBEDTLS_THREADING_C
   $c set MBEDTLS_THREADING_PTHREAD
