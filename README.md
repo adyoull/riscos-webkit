@@ -306,6 +306,28 @@ In all, about 520 MB to about 300 MB for the three tasks.
 - **Test pages.** `!Strada.Test.speed` times timers, round trips between
   the tasks, frames, drawing and a little JavaScript.
 
+### Shared memory between the tasks, and ARMEABISupport 1.08
+
+Shared memory is passed by name; the receiver is told the address where
+the first mapper has it and uses that (riscos-unixlib-web W21), because
+two mappers upset ARMEABISupport 1.08's reference counts. Two rules
+follow from a crash on native RISC OS (0.0.0.10 and 0.0.0.11):
+
+- No address outlives the run. The table in which receivers acknowledge
+  shared memory is a dynamic area of its own, "Strada acks", found by
+  name with a count of its users (`riscosAckTable`, ConnectionUnix.cpp).
+  It used to be shared memory with its address in a system variable.
+- A told address is checked (W24, OS_Memory 24). If there is no memory
+  there, the task maps the object itself and the log says
+  "IPC: shared memory ...: no memory at &...".
+
+Why it matters: a fault in ARMEABISupport's area at an address the task
+has no mapping for reaches a Reporter call left in 1.08's abort handler.
+Without Reporter loaded the handler runs into its own message text
+("Illegal Instruction", registers full of "mmap_abort_handle"), never
+clears its busy flag, and every program's page faults are then refused
+("abort on data transfer") until the machine restarts.
+
 ## Building
 
 ```sh

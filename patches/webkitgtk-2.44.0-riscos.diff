@@ -9119,7 +9119,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/Connection.cpp webkit
          if (!handler) {
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp	2024-03-16 06:45:50.872670700 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp	2026-11-11 07:56:47.633487472 +0000
++++ webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp	2026-11-11 09:30:03.088073490 +0000
 @@ -46,6 +46,34 @@
  #include <gio/gio.h>
  #endif
@@ -9155,7 +9155,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  #if OS(DARWIN)
  #define MSG_NOSIGNAL 0
  #endif
-@@ -89,11 +117,392 @@
+@@ -89,10 +117,425 @@
      void setNull() { m_isNull = true; }
      bool isNull() const { return m_isNull; }
  
@@ -9219,58 +9219,89 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +// lost the message: "IPC: shared memory ... No such file".)
 +static constexpr unsigned riscosAckSlots = 8192;
 +
++// The table is a dynamic area of its own, found by its name (as the ICU
++// data's is), so every task sees it at the same address and nothing about
++// it outlasts the area: it was shared memory from ARMEABISupport once,
++// with its address left in a system variable for the other tasks, and an
++// address from an earlier run that had ended badly sent a web task to
++// memory that was no longer there.
++struct RISCOSAckArea {
++    uint32_t magic; // "SAck"
++    uint32_t slots;
++    uint32_t users; // tasks using it
++    uint32_t pad;
++    uint32_t table[];
+ };
++static constexpr uint32_t riscosAckMagic = 0x6b634153;
++static const char riscosAckAreaName[] = "Strada acks";
++static RISCOSAckArea* s_riscosAckArea;
++static int s_riscosAckAreaNumber = -1;
++
++static void riscosAckRelease()
++{
++    auto* area = s_riscosAckArea;
++    if (!area || area->magic != riscosAckMagic || --area->users)
++        return;
++    _kernel_swi_regs r;
++    r.r[0] = 1; // OS_DynamicArea 1: remove it
++    r.r[1] = s_riscosAckAreaNumber;
++    _kernel_swi(OS_DynamicArea, &r, &r);
++}
++
 +static volatile uint32_t* riscosAckTable()
 +{
 +    static volatile uint32_t* table = [] () -> volatile uint32_t* {
-+        size_t size = riscosAckSlots * sizeof(uint32_t);
-+        // RISC OS's shm_open() fails with EEXIST for O_CREAT when the object
-+        // is there already (POSIX would open it), so: open it, and make it
-+        // only when it isn't there; two tasks making it at once: open again
-+        bool made = false;
-+        int fd = shm_open("/WK2SharedMemoryAcks", O_RDWR, 0600);
-+        if (fd == -1 && errno == ENOENT) {
-+            fd = shm_open("/WK2SharedMemoryAcks", O_RDWR | O_CREAT | O_EXCL, 0600);
-+            made = fd != -1;
++        size_t size = sizeof(RISCOSAckArea) + riscosAckSlots * sizeof(uint32_t);
++        _kernel_swi_regs r;
++        RISCOSAckArea* area = nullptr;
++        int number = -1;
++        for (int n = -1;;) {
++            r.r[0] = 3; // OS_DynamicArea 3: the next area
++            r.r[1] = n;
++            if (_kernel_swi(OS_DynamicArea, &r, &r) || r.r[1] == -1)
++                break;
++            n = r.r[1];
++            r.r[0] = 2; // OS_DynamicArea 2: its details
++            r.r[1] = n;
++            if (_kernel_swi(OS_DynamicArea, &r, &r))
++                continue;
++            if (r.r[8] && !strcmp(reinterpret_cast<const char*>(r.r[8]), riscosAckAreaName)
++                && static_cast<size_t>(r.r[2]) >= size) {
++                area = reinterpret_cast<RISCOSAckArea*>(r.r[3]);
++                number = n;
++                break;
++            }
 +        }
-+        if (fd == -1 && errno == EEXIST)
-+            fd = shm_open("/WK2SharedMemoryAcks", O_RDWR, 0600);
-+        if (fd == -1) {
-+            WTFLogAlways("IPC: no table for shared memory acknowledgements: %s", safeStrerror(errno).data());
++        if (area && area->magic == riscosAckMagic && area->slots == riscosAckSlots)
++            area->users++;
++        else if (!area) {
++            r.r[0] = 0; // OS_DynamicArea 0: make it
++            r.r[1] = -1;
++            r.r[2] = static_cast<int>(size);
++            r.r[3] = -1;
++            r.r[4] = 1 << 7; // not draggable
++            r.r[5] = static_cast<int>(size);
++            r.r[6] = 0;
++            r.r[7] = 0;
++            r.r[8] = reinterpret_cast<int>(riscosAckAreaName);
++            if (auto* error = _kernel_swi(OS_DynamicArea, &r, &r)) {
++                WTFLogAlways("IPC: no table for shared memory acknowledgements: %s", error->errmess);
++                return nullptr;
++            }
++            number = r.r[1];
++            area = reinterpret_cast<RISCOSAckArea*>(r.r[3]);
++            memset(area, 0, size);
++            area->magic = riscosAckMagic;
++            area->slots = riscosAckSlots;
++            area->users = 1;
++        } else {
++            WTFLogAlways("IPC: the area \"%s\" isn't the acknowledgement table", riscosAckAreaName);
 +            return nullptr;
 +        }
-+        struct stat info;
-+        if (fstat(fd, &info) || static_cast<size_t>(info.st_size) < size) {
-+            // The first task to get here makes it (zeros); the others find it
-+            ftruncate(fd, size);
-+        }
-+        // Only the task that first maps the table maps it through
-+        // ARMEABISupport; it leaves the address in a system variable for
-+        // the others (riscos-unixlib-web W21: with ARMEABISupport 1.08 a
-+        // second mapper's munmap, or its exit, takes a reference from the
-+        // first mapper's entry). A variable left by an earlier run is
-+        // right as long as the object it names is still there.
-+        static const char variable[] = "WebKit$SharedMemoryAcks";
-+        char text[16] = "";
-+        if (!made && !_kernel_getenv(variable, text, sizeof(text))) {
-+            if (unsigned long address = strtoul(text, nullptr, 16))
-+                __unixlib_shm_set_mapped_at(fd, reinterpret_cast<void*>(address), size);
-+        }
-+        void* data = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-+        // The descriptor stays open for the program's life: the table lasts
-+        // while any of WebKit's tasks runs
-+        if (data == MAP_FAILED) {
-+            WTFLogAlways("IPC: can't map the shared memory acknowledgements: %s", safeStrerror(errno).data());
-+            return nullptr;
-+        }
-+        int told = 0;
-+        if (__unixlib_shm_mapped_at(fd, nullptr, &told) && !told) {
-+            // ours: every page mapped in, and the address for the others
-+            for (size_t offset = 0; offset < size; offset += 4096)
-+                static_cast<volatile uint8_t*>(data)[offset] = static_cast<volatile uint8_t*>(data)[offset];
-+            snprintf(text, sizeof(text), "%lx", reinterpret_cast<unsigned long>(data));
-+            _kernel_setenv(variable, text);
-+        }
-+        return static_cast<volatile uint32_t*>(data);
++        s_riscosAckArea = area;
++        s_riscosAckAreaNumber = number;
++        atexit(riscosAckRelease);
++        return area->table;
 +    }();
 +    return table;
 +}
@@ -9296,8 +9327,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +    int fd { -1 };
 +    void* address { nullptr };
 +    size_t size { 0 };
- };
- 
++};
++
 +static void riscosReleaseWhenOpened(RISCOSHold hold, unsigned number, MonotonicTime since)
 +{
 +    if (riscosAcknowledged(number) || MonotonicTime::now() - since > 300_s) {
@@ -9523,8 +9554,11 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +            // Mapped by the sender's side already: mmap() of fd gives that
 +            // address, and holds the object, without mapping it again
 +            // (riscos-unixlib-web W21)
-+            if (info.address() && info.mappedSize())
-+                __unixlib_shm_set_mapped_at(fd, reinterpret_cast<void*>(static_cast<uintptr_t>(info.address())), info.mappedSize());
++            // UnixLib refuses an address where there's no memory (W24);
++            // mmap() then maps the object for this task itself.
++            if (info.address() && info.mappedSize()
++                && __unixlib_shm_set_mapped_at(fd, reinterpret_cast<void*>(static_cast<uintptr_t>(info.address())), info.mappedSize()))
++                WTFLogAlways("IPC: shared memory %s: no memory at &%08x (%u bytes) where the sender has it; mapping it here", name, static_cast<unsigned>(info.address()), static_cast<unsigned>(info.mappedSize()));
 +            riscosAcknowledge(static_cast<unsigned>(info.handle())); // the sender can let go
 +            Locker locker { riscosImportedLock };
 +            if (riscosImportedNumbers().size() > 4096)
@@ -9544,11 +9578,10 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +    }
 +}
 +#endif
-+
+ 
  static_assert(sizeof(MessageInfo) + sizeof(AttachmentInfo) * attachmentMaxAmount <= messageMaxSize, "messageMaxSize is too small.");
  
- void Connection::platformInitialize(Identifier identifier)
-@@ -106,8 +515,63 @@
+@@ -106,8 +549,63 @@
      m_fileDescriptors.reserveInitialCapacity(attachmentMaxAmount);
  }
  
@@ -9612,7 +9645,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  #if USE(GLIB)
      // In the GLib platform the socket descriptor is owned by GSocket.
      m_socket = nullptr;
-@@ -144,6 +608,10 @@
+@@ -144,6 +642,10 @@
      MessageInfo messageInfo;
      memcpy(static_cast<void*>(&messageInfo), messageData, sizeof(messageInfo));
      messageData += sizeof(messageInfo);
@@ -9623,7 +9656,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  
      if (messageInfo.attachmentCount() > attachmentMaxAmount || (!messageInfo.isBodyOutOfLine() && messageInfo.bodySize() > messageMaxSize)) {
          ASSERT_NOT_REACHED();
-@@ -174,11 +642,18 @@
+@@ -174,11 +676,18 @@
      Vector<Attachment> attachments(attachmentCount);
      RefPtr<WebCore::SharedMemory> oolMessageBody;
  
@@ -9642,7 +9675,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  
      if (messageInfo.isBodyOutOfLine()) {
          ASSERT(messageInfo.bodySize());
-@@ -188,7 +663,11 @@
+@@ -188,7 +697,11 @@
              return false;
          }
  
@@ -9654,7 +9687,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
          if (!fd) {
              ASSERT_NOT_REACHED();
              return false;
-@@ -213,6 +692,9 @@
+@@ -213,6 +726,9 @@
      if (!decoder)
          return false;
  
@@ -9664,7 +9697,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      processIncomingMessage(makeUniqueRefFromNonNullUniquePtr(WTFMove(decoder)));
  
      if (m_readBuffer.size() > messageLength) {
-@@ -235,6 +717,27 @@
+@@ -235,6 +751,27 @@
  
  static ssize_t readBytesFromSocket(int socketDescriptor, Vector<uint8_t>& buffer, Vector<int>& fileDescriptors)
  {
@@ -9692,7 +9725,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      struct msghdr message;
      memset(&message, 0, sizeof(message));
  
-@@ -255,7 +758,13 @@
+@@ -255,7 +792,13 @@
      message.msg_iovlen = 1;
  
      while (true) {
@@ -9706,7 +9739,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  
          if (bytesRead < 0) {
              if (errno == EINTR)
-@@ -294,10 +803,15 @@
+@@ -294,10 +837,15 @@
          }
  
          buffer.shrink(previousBufferSize + bytesRead);
@@ -9722,7 +9755,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  }
  
  void Connection::readyReadHandler()
-@@ -423,6 +937,10 @@
+@@ -423,6 +971,10 @@
          outputMessage.appendAttachment(handle->releaseHandle());
      }
  
@@ -9733,7 +9766,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      return sendOutputMessage(outputMessage);
  }
  
-@@ -431,6 +949,9 @@
+@@ -431,6 +983,9 @@
      ASSERT(!m_pendingOutputMessage);
  
      auto& messageInfo = outputMessage.messageInfo();
@@ -9743,7 +9776,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      struct msghdr message;
      memset(&message, 0, sizeof(message));
  
-@@ -447,6 +968,17 @@
+@@ -447,6 +1002,17 @@
      MallocPtr<char> attachmentFDBuffer;
  
      auto& attachments = outputMessage.attachments();
@@ -9761,7 +9794,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
      if (!attachments.isEmpty()) {
          int* fdPtr = 0;
  
-@@ -484,6 +1016,7 @@
+@@ -484,6 +1050,7 @@
          iov[iovLength].iov_len = sizeof(AttachmentInfo) * attachments.size();
          ++iovLength;
      }
@@ -9769,7 +9802,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
  
      if (!messageInfo.isBodyOutOfLine() && outputMessage.bodySize()) {
          iov[iovLength].iov_base = reinterpret_cast<void*>(outputMessage.body());
-@@ -493,7 +1026,11 @@
+@@ -493,7 +1060,11 @@
  
      message.msg_iovlen = iovLength;
  
@@ -9781,7 +9814,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
          if (errno == EINTR)
              continue;
          if (errno == EAGAIN || errno == EWOULDBLOCK) {
-@@ -542,13 +1079,31 @@
+@@ -542,13 +1113,31 @@
          return false;
      }
  
