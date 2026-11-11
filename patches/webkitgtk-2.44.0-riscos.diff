@@ -9938,8 +9938,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/AuxiliaryProcessMain.h webk
      AuxiliaryProcessMainCommon();
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h
 --- orig/webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h	1970-01-01 01:00:00.000000000 +0100
-+++ webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h	2026-11-11 07:56:47.667221744 +0000
-@@ -0,0 +1,272 @@
++++ webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h	2026-11-11 14:43:13.174828857 +0000
+@@ -0,0 +1,285 @@
 +/*
 + * RISCOSWimp.h - riscos-webkit: letting the other Wimp tasks run.
 + *
@@ -10104,6 +10104,18 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h webkitgtk-2.44
 +    return when;
 +}
 +
++// Another task has had the processor: make this thread's VFP context the
++// active one again (riscos-unixlib-web W25). Nothing switches UnixLib's
++// VFP contexts with the task, and a UnixLib program that exits turns VFP
++// off; on native RISC OS the next VFP instruction here is then an
++// undefined instruction. To be called straight after anything that polls
++// the Wimp or starts a task, before any floating point.
++extern "C" void __pthread_vfp_reclaim(void);
++inline void riscosReclaimVFP()
++{
++    __pthread_vfp_reclaim();
++}
++
 +inline void riscosLetOtherTasksRun();
 +
 +// *Set WEBKIT_LOG_BUSY 1: each task logs when it has kept the processor
@@ -10205,6 +10217,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h webkitgtk-2.44
 +    riscosBusyCheck("a wait");
 +    gint64 started = g_get_monotonic_time();
 +    poll(nullptr, 0, 0);
++    riscosReclaimVFP();
 +    riscosNoteWimpPoll(started);
 +    riscosBusyStart();
 +}
@@ -10262,7 +10275,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/glib/ProcessExecutablePathG
      if (execDirectory) {
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2024-03-16 06:45:50.948670600 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2026-11-11 07:56:47.668689165 +0000
++++ webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp	2026-11-11 14:43:13.175716440 +0000
 @@ -36,6 +36,17 @@
  #include "unix/BreakpadExceptionHandler.h"
  #endif
@@ -10297,7 +10310,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
  #if ENABLE(DEVELOPER_MODE)
      if (argc > 3 && argv[3] && !strcmp(argv[3], "--configure-jsc-for-testing"))
          JSC::Config::configureForTesting();
-@@ -60,6 +79,177 @@
+@@ -60,6 +79,178 @@
      return true;
  }
  
@@ -10418,6 +10431,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +    riscosTrace(slice ? "Wimp(sleep)" : "Wimp(");
 +    gint64 t1 = g_get_monotonic_time();
 +    gint result = riscosGtkPollFunction()(fds, numberOfFds, (timeout < 0 || timeout > slice) ? slice : timeout);
++    riscosReclaimVFP();
 +    riscosBusyStart();
 +    riscosNoteWimpPoll(t1);
 +    riscosTrace(")Wimp");
@@ -10608,8 +10622,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/CoordinatedGraphics/Draw
  void DrawingAreaProxyCoordinatedGraphics::enterAcceleratedCompositingMode(uint64_t, const LayerTreeContext& layerTreeContext)
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp	2024-03-16 06:45:51.040670400 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp	2026-11-11 09:07:13.019038510 +0000
-@@ -47,10 +47,60 @@
++++ webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp	2026-11-11 14:43:13.176181599 +0000
+@@ -47,10 +47,61 @@
  #include "ProcessProviderLibWPE.h"
  #endif
  
@@ -10659,6 +10673,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLau
 +    "\t.thumb\n");
 +extern "C" void riscosAbortPassOn(void);
 +
++extern "C" void __pthread_vfp_reclaim(void);
 +static void riscosReclaimAbortHandlers()
 +{
 +    static int marker; // the handler's R12: only its address matters, to find it again
@@ -10670,7 +10685,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLau
  namespace WebKit {
  
  #if OS(LINUX)
-@@ -122,7 +172,19 @@
+@@ -122,7 +173,19 @@
      IPC::SocketPair socketPair = IPC::createPlatformConnection(connectionOptions());
  
      GUniquePtr<gchar> processIdentifier(g_strdup_printf("%" PRIu64, m_launchOptions.processIdentifier.toUInt64()));
@@ -10690,7 +10705,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLau
  
  #if USE(LIBWPE) && !ENABLE(BUBBLEWRAP_SANDBOX)
      if (ProcessProviderLibWPE::singleton().isEnabled()) {
-@@ -208,6 +270,22 @@
+@@ -208,6 +271,23 @@
      // must not use a child setup fuction.
      //
      // Please keep this comment in sync with the duplicate comment in XDGDBusProxy::launch.
@@ -10699,6 +10714,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLau
 +        GPid pid = 0;
 +        GUniqueOutPtr<GError> error;
 +        bool started = g_spawn_async(nullptr, argv, nullptr, G_SPAWN_DO_NOT_REAP_CHILD, nullptr, nullptr, &pid, &error.outPtr());
++        __pthread_vfp_reclaim(); // the child's VFP context is the active one (W25)
 +        riscosReclaimAbortHandlers();
 +        if (!started)
 +            g_error("Unable to start the task %s: %s", realExecutablePath.data(), error->message);
@@ -10713,7 +10729,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/Launcher/glib/ProcessLau
      GRefPtr<GSubprocessLauncher> launcher = adoptGRef(g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_INHERIT_FDS));
      g_subprocess_launcher_take_fd(launcher.get(), socketPair.client, socketPair.client);
  
-@@ -255,7 +333,9 @@
+@@ -255,7 +335,9 @@
      if (!m_processID)
          return;
  

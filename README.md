@@ -328,6 +328,20 @@ Without Reporter loaded the handler runs into its own message text
 clears its busy flag, and every program's page faults are then refused
 ("abort on data transfer") until the machine restarts.
 
+### Floating point after a Wimp poll (native RISC OS)
+
+UnixLib's VFP contexts aren't switched when the Wimp switches tasks, and
+a UnixLib program that exits turns VFP off (`sul_exit`). So when a Wimp
+poll returns, the active VFP context is another task's or none, until
+this task's next thread switch. On native RISC OS a VFP instruction with
+none active is an undefined instruction: 0.0.0.9 to 0.0.0.12 stopped
+with "Illegal Instruction" in the main loop's timing code, the first
+floating point after the poll. `riscosReclaimVFP()` (RISCOSWimp.h;
+riscos-unixlib-web W25, `__pthread_vfp_reclaim`) makes the thread's own
+context active again and is called straight after the poll function
+returns and after a task is started. Nothing that uses floating point
+may come before it. RISC OS on Linux doesn't show the fault.
+
 ## Building
 
 ```sh
