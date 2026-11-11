@@ -21,7 +21,9 @@ coding assistant on this port.
 - HTML, CSS (flexbox, grid, gradients, shadows), web fonts, JavaScript
   with the JIT (below), Intl, canvas, SVG; PNG, JPEG, GIF and WebP
   pictures; forms and typing; links, Back.
-- http and https; https through RISC OS's AcornSSL module (`gio-acornssl/`).
+- http and https; https by Mbed TLS inside the network task from 0.0.0.18
+  (`gio-acornssl/tls-mbed.c`; RISC OS's AcornSSL module is still there:
+  `*Set MiniBrowser$TLS acornssl`). See "https" below.
 
 - `<video>` and `<audio>` (a `MEDIA=1` build, below), played by reelcore,
   riscos-ffmpeg's player core.
@@ -359,6 +361,30 @@ Linux doesn't show the fault: VFP instructions don't trap there.
 riscos-unixlib's test VFPPoll (`UnixLibTests-VFPPoll.zip`) checks this on
 real hardware.
 
+## https (Mbed TLS inside the network task, from 0.0.0.18)
+
+Up to 0.0.0.17 every https connection went through RISC OS's AcornSSL
+module. Measured on a Pi 4 with `tests/pi` (NetTest), fetching
+www.bbc.co.uk's front page (885 KB): AcornSSL 1.3-1.6 s, with 150-425 ms
+of the handshake spent inside the module in single calls (the desktop
+stopped for each), and a receive with nothing to read waiting up to 10 ms
+inside the SWI. Mbed TLS in the program: 480-725 ms, 27-82 ms of its own
+work for the handshake. So from 0.0.0.18 the network task does TLS itself:
+
+- `gio-acornssl/tls-mbed.c`: Mbed TLS 3.6 (TLS 1.2 and 1.3) on the UnixLib
+  socket. Certificate authorities come from `InetDBase:CertData` (RISC OS's
+  own list) and PackMan's CaCertificates if it's installed; a certificate
+  that doesn't verify, or is for another name, is refused with Mbed TLS's
+  reason in the error page.
+- ChaCha20-Poly1305 suites are offered first: Mbed TLS's AES-GCM is plain C
+  here (11 MB/s on the Pi against 82 for ChaCha20). Servers choose, and
+  some (the BBC's) still pick AES-256-GCM. NEON AES and GHASH are to come.
+- Not there yet: session resumption, ALPN (so no HTTP/2 over it), and
+  accepting a certificate by hand.
+- `*Set MiniBrowser$TLS acornssl` before starting goes back to AcornSSL.
+  `*Set WEBKIT_TLS_LOG 1` writes each connection's protocol and suite to
+  the network task's log (`<Wimp$ScrapDir>.WebKitNet<n>`).
+
 ## Starting, and links from other programs
 
 `!Run` ends by running `Starter`, a small BASIC Wimp task ("Strada
@@ -458,7 +484,10 @@ GStreamer is off; `Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.
 is the player:
 - reelcore opens the address itself (`file:`, `http:`, `https:`), with the
   page's user agent and referrer;
-- sound goes through SharedSoundBuffer and is the clock;
+- sound goes through SharedSoundBuffer and is the clock; from 0.0.0.18
+  reelcore keeps 2 s of sound ahead (`reelcore_set_audio_lead`, riscos-ffmpeg's
+  io1 devkit; `*Set WEBKIT_SOUND_LEAD` 0.1 to 3 to try another), and with
+  `WEBKIT_POLL_STATS` a "Media stats" line is written when a player closes;
 - `reelcore_update()` runs from a timer on the web task's run loop;
 - each new picture is drawn at the size it's shown into a Cairo image and
   painted into the page.
@@ -633,8 +662,12 @@ shortens long addresses in the middle (`Tools/MiniBrowser/gtk/BrowserTab.c`).
     arguments, AcornSSL registered first; the address bar adds https://
     (http:// for localhost and IP addresses) to typed names, and sends
     other words to a search (`BrowserTab.c`, `typedTextToURI`).
-- `gio-acornssl/`: GIO's TLS backend on AcornSSL (see the top of
-  `gio-acornssl.c`); each turn takes a handshake as far as it gets in 40 ms. AcornSSL checks certificates itself and asks the
+- `gio-acornssl/`: GIO's TLS backend (see the top of `gio-acornssl.c`).
+  `tls-mbed.c` is Mbed TLS on a UnixLib socket, behind the same four calls
+  as `acornssl.h`; `gio-acornssl.c` picks it unless `MiniBrowser$TLS` is
+  `acornssl`. Each turn takes a handshake as far as it gets in 40 ms.
+  With Mbed TLS a certificate that can't be verified is refused (no
+  "accept anyway" yet); AcornSSL checks certificates itself and asks the
   user about ones it can't verify.
 - `patches/libepoxy-riscos.diff`, `patches/icu-74.2-riscos.diff`.
 - `package/minibrowser/`: the application's !Run etc. and the test page

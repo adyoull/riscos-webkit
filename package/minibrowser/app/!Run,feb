@@ -30,8 +30,10 @@ RMEnsure SharedSound 1.07 Set MiniBrowser$SSB 0
 RMEnsure StreamManager 0.03 Set MiniBrowser$SSB 0
 If "<MiniBrowser$SSB>" = "1" Then RMEnsure SharedSoundBuffer 0.07 IfThere System:Modules.SSBuffer Then RMLoad System:Modules.SSBuffer
 Unset MiniBrowser$SSB
-| Secure (https) connections: RISC OS's AcornSSL module (5.28 and later).
-| Without it, plain http still works and https pages say why they can't load.
+| Secure (https) connections are made by Mbed TLS inside the program, with
+| RISC OS's certificate list (InetDBase:CertData). RISC OS's AcornSSL module
+| is loaded as well, for *Set MiniBrowser$TLS acornssl (the way up to
+| 0.0.0.17).
 RMEnsure AcornSSL 0 IfThere System:Modules.Network.URL.AcornSSL Then RMLoad System:Modules.Network.URL.AcornSSL
 | The Log, each process's output and the font cache go in the scrap directory
 CDir <Wimp$ScrapDir>.MiniBrowser

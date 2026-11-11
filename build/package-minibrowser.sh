@@ -132,6 +132,7 @@ cp "$S/WebCore/LICENSE-LGPL-2.1" "$A/Licences/WebKitLGPL,fff"
 cp "$S/WebCore/LICENSE-APPLE" "$A/Licences/WebKitBSD,fff"
 cp licences/ICU "$A/Licences/ICU,fff"
 cp "$D/licences/LGPL-2.1.txt" "$A/Licences/GTK-LGPL,fff"
+cp "$WORK/rtc/mbedtls/LICENSE" "$A/Licences/MbedTLS,fff"
 [ -f "$MESA_DEVKIT/LICENCES.txt" ] && cp "$MESA_DEVKIT/LICENCES.txt" "$A/Licences/Mesa,fff"
 cat > "$A/Licences/ReadMe,fff" <<EOT
 Strada $VERSION for RISC OS: what's in it, and its licences
@@ -147,6 +148,7 @@ libsoup 3 (LGPL 2.1), libxml2 (MIT), SQLite (public domain), libwebp
   (BSD), libgcrypt and libgpg-error (LGPL 2.1), libtasn1 (LGPL 2.1),
   nghttp2 (MIT), libpsl (MIT), riscos-mesa (MIT; Mesa).
 UnixLib (riscos-unixlib-web): the UnixLib licences.
+Mbed TLS (https connections): Apache 2.0 (MbedTLS).
 
 The LGPL libraries are linked statically. The source and the build
 scripts to relink are available from the author on request.
