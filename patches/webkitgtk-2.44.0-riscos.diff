@@ -9938,7 +9938,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/AuxiliaryProcessMain.h webk
      AuxiliaryProcessMainCommon();
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h
 --- orig/webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h	1970-01-01 01:00:00.000000000 +0100
-+++ webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h	2026-11-11 14:43:13.174828857 +0000
++++ webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h	2026-11-11 15:35:29.884107506 +0000
 @@ -0,0 +1,285 @@
 +/*
 + * RISCOSWimp.h - riscos-webkit: letting the other Wimp tasks run.
@@ -10104,12 +10104,12 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/RISCOSWimp.h webkitgtk-2.44
 +    return when;
 +}
 +
-+// Another task has had the processor: make this thread's VFP context the
-+// active one again (riscos-unixlib-web W25). Nothing switches UnixLib's
-+// VFP contexts with the task, and a UnixLib program that exits turns VFP
-+// off; on native RISC OS the next VFP instruction here is then an
-+// undefined instruction. To be called straight after anything that polls
-+// the Wimp or starts a task, before any floating point.
++// Make this thread's VFP context active now (riscos-unixlib-web W25). The
++// Wimp gives a task its context back lazily, so the first VFP instruction
++// after a poll traps into VFPSupport, whose lazy handler restarts it at
++// lr - 4: two bytes early for Thumb code, which all of WebKit is. To be
++// called straight after anything that polls the Wimp or starts a task,
++// before any floating point.
 +extern "C" void __pthread_vfp_reclaim(void);
 +inline void riscosReclaimVFP()
 +{

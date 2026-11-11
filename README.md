@@ -330,17 +330,24 @@ clears its busy flag, and every program's page faults are then refused
 
 ### Floating point after a Wimp poll (native RISC OS)
 
-UnixLib's VFP contexts aren't switched when the Wimp switches tasks, and
-a UnixLib program that exits turns VFP off (`sul_exit`). So when a Wimp
-poll returns, the active VFP context is another task's or none, until
-this task's next thread switch. On native RISC OS a VFP instruction with
-none active is an undefined instruction: 0.0.0.9 to 0.0.0.12 stopped
-with "Illegal Instruction" in the main loop's timing code, the first
-floating point after the poll. `riscosReclaimVFP()` (RISCOSWimp.h;
-riscos-unixlib-web W25, `__pthread_vfp_reclaim`) makes the thread's own
-context active again and is called straight after the poll function
-returns and after a task is started. Nothing that uses floating point
-may come before it. RISC OS on Linux doesn't show the fault.
+The Wimp gives a task its VFP context back lazily when Wimp_Poll or
+Wimp_StartTask returns (`Wimp07`: VFPSupport_ChangeContext with the lazy
+flag). If another task used VFP meanwhile, the first VFP instruction
+afterwards traps into VFPSupport's lazy handler, which restarts it at
+`lr - 4`. That is right for ARM code; for a Thumb instruction lr is the
+instruction + 2, so it restarts two bytes early, in the middle of the
+instruction before or on a 16-bit one a second time. WebKit is all
+Thumb-2. 0.0.0.9 to 0.0.0.12 stopped on the Pi with "Illegal
+Instruction" two bytes before the main loop's first floating point after
+the poll; other odd faults may have been the same thing.
+
+`riscosReclaimVFP()` (RISCOSWimp.h; riscos-unixlib-web W25,
+`__pthread_vfp_reclaim`, ARM code) activates the thread's context at
+once. It is called straight after the poll function returns and after a
+task is started, and no floating point may come before it. RISC OS on
+Linux doesn't show the fault: VFP instructions don't trap there.
+riscos-unixlib's test VFPPoll (`UnixLibTests-VFPPoll.zip`) checks this on
+real hardware.
 
 ## Building
 
