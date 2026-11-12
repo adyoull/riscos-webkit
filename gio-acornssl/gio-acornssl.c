@@ -296,20 +296,36 @@ static gboolean connection_handshake(GTlsConnection* connection, GCancellable* c
 typedef struct {
     gint64 deadline;
     GSource* timer;
+    /* With Mbed TLS the handshake is all in this program, so the next step
+       can be taken the moment the server's answer arrives rather than at
+       the next tick (a 1-RTT handshake waited up to two ticks, 20 ms, a
+       connection; a page opens dozens). The timer stays as the fallback
+       (a step that wants to write, or one that used its 40 ms). */
+    GSource* readable;
 } HandshakeData;
 
-static void handshake_data_free(HandshakeData* data)
+static void handshake_data_stop(HandshakeData* data)
 {
     if (data->timer) {
         g_source_destroy(data->timer);
         g_source_unref(data->timer);
+        data->timer = NULL;
     }
+    if (data->readable) {
+        g_source_destroy(data->readable);
+        g_source_unref(data->readable);
+        data->readable = NULL;
+    }
+}
+
+static void handshake_data_free(HandshakeData* data)
+{
+    handshake_data_stop(data);
     g_free(data);
 }
 
-static gboolean handshake_timer(gpointer userData)
+static gboolean handshake_async_step(GTask* task)
 {
-    GTask* task = G_TASK(userData);
     GioAcornsslConnection* self = GIO_ACORNSSL_CONNECTION(g_task_get_source_object(task));
     HandshakeData* data = g_task_get_task_data(task);
     GError* error = NULL;
@@ -332,6 +348,24 @@ static gboolean handshake_timer(gpointer userData)
     return G_SOURCE_CONTINUE;
 }
 
+/* Both sources hold the task; when the handshake is over (either way) both
+   go, from whichever one saw it. */
+static gboolean handshake_timer(gpointer userData)
+{
+    GTask* task = G_TASK(g_object_ref(userData));
+    HandshakeData* data = g_task_get_task_data(task);
+    gboolean again = handshake_async_step(task);
+    if (again == G_SOURCE_REMOVE)
+        handshake_data_stop(data);
+    g_object_unref(task);
+    return again;
+}
+
+static gboolean handshake_readable(GSocket* socket, GIOCondition condition, gpointer userData)
+{
+    return handshake_timer(userData);
+}
+
 static void connection_handshake_async(GTlsConnection* connection, int priority, GCancellable* cancellable,
     GAsyncReadyCallback callback, gpointer userData)
 {
@@ -347,10 +381,18 @@ static void connection_handshake_async(GTlsConnection* connection, int priority,
     g_source_set_callback(data->timer, handshake_timer, g_object_ref(task), g_object_unref);
     g_task_set_task_data(task, data, (GDestroyNotify)handshake_data_free);
     g_source_attach(data->timer, g_task_get_context(task));
+    if (use_mbed()) {
+        GSocket* socket = connection_socket(GIO_ACORNSSL_CONNECTION(connection));
+        if (socket) {
+            data->readable = g_socket_create_source(socket, G_IO_IN, cancellable);
+            g_source_set_priority(data->readable, priority);
+            g_source_set_callback(data->readable, G_SOURCE_FUNC(handshake_readable), g_object_ref(task), g_object_unref);
+            g_source_attach(data->readable, g_task_get_context(task));
+        }
+    }
     /* Start at once rather than at the first tick: the server is waiting,
        and this task may not get another turn for a while. */
-    if (handshake_timer(task) == G_SOURCE_REMOVE)
-        g_source_destroy(data->timer);
+    handshake_timer(task);
     g_object_unref(task);
 }
 

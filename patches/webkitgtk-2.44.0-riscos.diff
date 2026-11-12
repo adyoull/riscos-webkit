@@ -8679,13 +8679,14 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mock/MockRealtimeVideoSo
  
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/network/soup/SoupNetworkSession.cpp webkitgtk-2.44.0/Source/WebCore/platform/network/soup/SoupNetworkSession.cpp
 --- orig/webkitgtk-2.44.0/Source/WebCore/platform/network/soup/SoupNetworkSession.cpp	2024-03-16 06:45:50.568671200 +0000
-+++ webkitgtk-2.44.0/Source/WebCore/platform/network/soup/SoupNetworkSession.cpp	2026-11-11 19:44:40.121507270 +0000
-@@ -43,6 +43,29 @@
++++ webkitgtk-2.44.0/Source/WebCore/platform/network/soup/SoupNetworkSession.cpp	2026-11-12 11:32:54.694015020 +0000
+@@ -43,6 +43,39 @@
  #include <wtf/text/Base64.h>
  #include <wtf/text/CString.h>
  
 +#if OS(RISCOS)
 +#include <glib/gstdio.h>
++#include <sqlite3.h>
 +#include <stdio.h>
 +#include <string.h>
 +// riscos: an SQLite file that doesn't start as one (a crash while it was
@@ -8704,13 +8705,22 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/network/soup/SoupNetwork
 +        fprintf(stderr, "Network: %s isn't an SQLite database any more; starting a new one\n", path);
 +        g_remove(path);
 +    }
++    // And write-ahead logging for it (the setting stays in the file, so
++    // libsoup, which opens it next, needn't know). libsoup makes a
++    // transaction of every change, and in SQLite's default mode each one
++    // makes and deletes a journal file: on a Pi 4 making, filling and
++    // reopening a small database took 555 ms that way and 211 ms this way.
++    sqlite3* database = nullptr;
++    if (sqlite3_open(path, &database) == SQLITE_OK)
++        sqlite3_exec(database, "PRAGMA journal_mode=WAL;", nullptr, nullptr, nullptr);
++    sqlite3_close(database);
 +}
 +#endif
 +
  namespace WebCore {
  
  static CString& initialAcceptLanguages()
-@@ -183,6 +206,9 @@
+@@ -183,6 +216,9 @@
  
      CString storagePath = FileSystem::fileSystemRepresentation(directory);
      GUniquePtr<char> dbFilename(g_build_filename(storagePath.data(), "hsts-storage.sqlite", nullptr));
@@ -8989,6 +8999,159 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/NetworkProcess/NetworkResourceLoad
  
      if (shouldCaptureExtraNetworkLoadMetrics())
          m_connection->removeNetworkLoadInformation(coreIdentifier());
+diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/NetworkProcess/cache/NetworkCache.cpp webkitgtk-2.44.0/Source/WebKit/NetworkProcess/cache/NetworkCache.cpp
+--- orig/webkitgtk-2.44.0/Source/WebKit/NetworkProcess/cache/NetworkCache.cpp	2024-03-16 06:45:50.852670700 +0000
++++ webkitgtk-2.44.0/Source/WebKit/NetworkProcess/cache/NetworkCache.cpp	2026-11-12 11:32:45.622974668 +0000
+@@ -67,6 +67,17 @@
+ 
+ static size_t computeCapacity(CacheModel cacheModel, const String& cachePath)
+ {
++#if OS(RISCOS)
++    // riscos: UnixLib has no statvfs (statfs gives ENOSYS), so the free
++    // space below is never known and the capacity came out as 0: nothing
++    // was ever stored on disc (up to 0.0.0.18). A fixed size instead:
++    // 100 MB, or *Set WEBKIT_DISK_CACHE_MB <n> (0 turns the disc cache off).
++    UNUSED_PARAM(cachePath);
++    if (cacheModel == CacheModel::DocumentViewer)
++        return 0;
++    const char* megabytes = getenv("WEBKIT_DISK_CACHE_MB");
++    return static_cast<size_t>(megabytes ? std::max(0, atoi(megabytes)) : 100) * MB;
++#endif
+     if (auto diskFreeSize = FileSystem::volumeFreeSpace(cachePath)) {
+         // As a fudge factor, use 1000 instead of 1024, in case the reported byte
+         // count doesn't align exactly to a megabyte boundary.
+diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/NetworkProcess/cache/NetworkCacheIOChannelGLib.cpp webkitgtk-2.44.0/Source/WebKit/NetworkProcess/cache/NetworkCacheIOChannelGLib.cpp
+--- orig/webkitgtk-2.44.0/Source/WebKit/NetworkProcess/cache/NetworkCacheIOChannelGLib.cpp	2024-03-16 06:45:50.856670600 +0000
++++ webkitgtk-2.44.0/Source/WebKit/NetworkProcess/cache/NetworkCacheIOChannelGLib.cpp	2026-11-12 11:52:24.849434557 +0000
+@@ -81,7 +81,13 @@
+         return;
+     }
+ 
+-    Thread::create("IOChannel::read", [this, protectedThis = WTFMove(protectedThis), offset, size, queue = Ref { queue }, completionHandler = WTFMove(completionHandler)]() mutable {
++    // riscos: the read (and the write below) is done here, in the caller's
++    // thread, not in a thread made for it. A RISC OS file call stops the
++    // whole task whichever thread makes it, so a thread buys nothing; and
++    // each hand-over between threads waits for UnixLib's ticker (a
++    // centisecond) or for the task's next turn from the Wimp. Reading a
++    // cached file is about 1 ms on a Pi 4; the hops around it cost tens.
++    auto work = [this, protectedThis = WTFMove(protectedThis), offset, size, queue = Ref { queue }, completionHandler = WTFMove(completionHandler)]() mutable {
+         GRefPtr<GFileInfo> info = adoptGRef(g_file_input_stream_query_info(G_FILE_INPUT_STREAM(m_inputStream.get()), G_FILE_ATTRIBUTE_STANDARD_SIZE, nullptr, nullptr));
+         if (info) {
+             auto fileSize = g_file_info_get_size(info.get());
+@@ -107,7 +113,12 @@
+             Data data;
+             completionHandler(data, -1);
+         });
+-    }, ThreadType::Unknown, m_qos)->detach();
++    };
++#if OS(RISCOS)
++    work();
++#else
++    Thread::create("IOChannel::read", WTFMove(work), ThreadType::Unknown, m_qos)->detach();
++#endif
+ }
+ 
+ void IOChannel::write(size_t offset, const Data& data, WTF::WorkQueueBase& queue, Function<void(int error)>&& completionHandler)
+@@ -121,14 +132,19 @@
+     }
+ 
+     GRefPtr<GBytes> buffer = offset ? adoptGRef(g_bytes_new_from_bytes(data.bytes(), offset, data.size() - offset)) : data.bytes();
+-    Thread::create("IOChannel::write", [this, protectedThis = WTFMove(protectedThis), buffer = WTFMove(buffer), queue = Ref { queue }, completionHandler = WTFMove(completionHandler)]() mutable {
++    auto work = [this, protectedThis = WTFMove(protectedThis), buffer = WTFMove(buffer), queue = Ref { queue }, completionHandler = WTFMove(completionHandler)]() mutable {
+         gsize buffersize;
+         const auto* bufferData = g_bytes_get_data(buffer.get(), &buffersize);
+         auto success = g_output_stream_write_all(m_outputStream.get(), bufferData, buffersize, nullptr, nullptr, nullptr);
+         queue->dispatch([protectedThis = WTFMove(protectedThis), success, completionHandler = WTFMove(completionHandler)] {
+             completionHandler(success ? 0 : -1);
+         });
+-    }, ThreadType::Unknown, m_qos)->detach();
++    };
++#if OS(RISCOS)
++    work();
++#else
++    Thread::create("IOChannel::write", WTFMove(work), ThreadType::Unknown, m_qos)->detach();
++#endif
+ }
+ 
+ } // namespace NetworkCache
+diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/NetworkProcess/cache/NetworkCacheStorage.cpp webkitgtk-2.44.0/Source/WebKit/NetworkProcess/cache/NetworkCacheStorage.cpp
+--- orig/webkitgtk-2.44.0/Source/WebKit/NetworkProcess/cache/NetworkCacheStorage.cpp	2024-03-16 06:45:50.856670600 +0000
++++ webkitgtk-2.44.0/Source/WebKit/NetworkProcess/cache/NetworkCacheStorage.cpp	2026-11-12 11:52:31.178920094 +0000
+@@ -325,7 +325,12 @@
+ {
+     auto inlineBodyCount = recordCount - std::min(blobCount, recordCount);
+     auto headerSizes = recordCount * volumeBlockSize();
++#if OS(RISCOS)
++    // riscos: all bodies are inline (shouldStoreBodyAsBlob); guess 16 KB each.
++    auto inlineBodySizes = static_cast<size_t>(16 * KB) * inlineBodyCount;
++#else
+     auto inlineBodySizes = (maximumInlineBodySize() / 2) * inlineBodyCount;
++#endif
+     return headerSizes + inlineBodySizes;
+ }
+ 
+@@ -737,6 +742,26 @@
+ 
+     bool shouldGetBodyBlob = mayContainBlob(readOperation.key);
+ 
++#if OS(RISCOS)
++    // riscos: the record is read here, in the main thread, and its
++    // completion comes back on the main run loop: no hand-over to the I/O
++    // queue's threads and back (see NetworkCacheIOChannelGLib.cpp). There
++    // are no blobs (shouldStoreBodyAsBlob).
++    UNUSED_PARAM(shouldGetBodyBlob);
++    {
++        auto recordPath = recordPathForKey(readOperation.key);
++        ++readOperation.activeCount;
++        readOperation.timings.recordIOStartTime = MonotonicTime::now();
++        auto channel = IOChannel::open(WTFMove(recordPath), IOChannel::Type::Read);
++        channel->read(0, std::numeric_limits<size_t>::max(), WorkQueue::main(), [this, &readOperation](const Data& fileData, int error) {
++            readOperation.timings.recordIOEndTime = MonotonicTime::now();
++            if (!error)
++                readRecord(readOperation, fileData);
++            finishReadOperation(readOperation);
++        });
++        return;
++    }
++#endif
+     protectedIOQueue()->dispatch([this, &readOperation, shouldGetBodyBlob] {
+         auto recordPath = recordPathForKey(readOperation.key);
+ 
+@@ -777,9 +802,14 @@
+ 
+     RunLoop::main().dispatch([this, &readOperation] {
+         bool success = readOperation.finish();
+-        if (success)
++        if (success) {
++#if !OS(RISCOS)
++            // riscos: not done. It is a write to the disc for every read (a
++            // few ms each on an SD card); without it records are dropped by
++            // age rather than by last use.
+             updateFileModificationTime(recordPathForKey(readOperation.key));
+-        else if (!readOperation.isCanceled)
++#endif
++        } else if (!readOperation.isCanceled)
+             remove(readOperation.key);
+ 
+         Ref protectedThis { *this };
+@@ -858,7 +888,17 @@
+ 
+ bool Storage::shouldStoreBodyAsBlob(const Data& bodyData)
+ {
++#if OS(RISCOS)
++    // riscos: every body goes inside its record file. A blob is a second
++    // file plus a hard link to it, and RISC OS has no hard links; and
++    // making and closing a file costs far more than its bytes here (a Pi 4,
++    // SD card: 8 ms to make and close one, 4 ms to write 8 KB into it,
++    // 131 ms for 800 KB in one file), so one file a resource, not two.
++    UNUSED_PARAM(bodyData);
++    return false;
++#else
+     return bodyData.size() > maximumInlineBodySize();
++#endif
+ }
+ 
+ void Storage::dispatchWriteOperation(std::unique_ptr<WriteOperation> writeOperationPtr)
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/NetworkProcess/soup/NetworkProcessMainSoup.cpp webkitgtk-2.44.0/Source/WebKit/NetworkProcess/soup/NetworkProcessMainSoup.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/NetworkProcess/soup/NetworkProcessMainSoup.cpp	2024-03-16 06:45:50.860670800 +0000
 +++ webkitgtk-2.44.0/Source/WebKit/NetworkProcess/soup/NetworkProcessMainSoup.cpp	2026-11-11 19:44:40.122264781 +0000

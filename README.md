@@ -379,11 +379,40 @@ work for the handshake. So from 0.0.0.18 the network task does TLS itself:
 - ChaCha20-Poly1305 suites are offered first: Mbed TLS's AES-GCM is plain C
   here (11 MB/s on the Pi against 82 for ChaCha20). Servers choose, and
   some (the BBC's) still pick AES-256-GCM. NEON AES and GHASH are to come.
+- From 0.0.0.19 a handshake's next step is taken when the server's answer
+  arrives on the socket, not at the next 10 ms tick.
 - Not there yet: session resumption, ALPN (so no HTTP/2 over it), and
   accepting a certificate by hand.
 - `*Set MiniBrowser$TLS acornssl` before starting goes back to AcornSSL.
   `*Set WEBKIT_TLS_LOG 1` writes each connection's protocol and suite to
   the network task's log (`<Wimp$ScrapDir>.WebKitNet<n>`).
+
+## The disc cache (from 0.0.0.19)
+
+Up to 0.0.0.18 nothing was ever stored: WebKit sizes its disc cache from
+the disc's free space, UnixLib has no `statvfs`, and the size came out
+as 0. Now:
+
+- The size is fixed: 100 MB, or `*Set WEBKIT_DISK_CACHE_MB <n>` (0 turns the
+  disc cache off). It is in `<Wimp$ScrapDir>.MiniBrowser.cache`.
+- One file a resource. WebKit keeps bodies over a page in a second file
+  with a hard link to it; RISC OS has no hard links, and on a Pi 4's SD
+  card making and closing a file costs 8 ms against 4 ms to write 8 KB
+  into it (`tests/pi`, NetTest).
+- Files are read and written in the calling thread, with no thread made
+  for each and no hand-over to the I/O queue for a read: a RISC OS file
+  call stops the whole task whichever thread makes it, and each hand-over
+  waits for UnixLib's ticker or the task's next turn. (With the threads a
+  second visit to www.bbc.co.uk was 20 s slower than no cache in the
+  emulator; without them the network task's share is about 3 s.)
+- A record's date isn't updated when it is read (a disc write per read),
+  so records are dropped by age, not last use.
+- The cookie and HSTS databases are put in SQLite's write-ahead mode
+  before libsoup opens them (555 ms against 211 ms for a small database
+  made, filled and reopened on the Pi).
+- In the emulator a second visit is no quicker than the first (the page's
+  own work dominates there, and its network is quick). The Pi, with real
+  handshakes and downloads, is where it should show.
 
 ## Starting, and links from other programs
 
