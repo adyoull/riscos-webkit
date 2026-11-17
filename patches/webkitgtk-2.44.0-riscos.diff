@@ -11898,6 +11898,165 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserChoices.h webkitgtk
 +void browser_choices_show(GtkWindow *window, WebKitWebView *currentView);
 +
 +G_END_DECLS
+diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserDownloadsBar.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserDownloadsBar.c
+--- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserDownloadsBar.c	2024-03-16 06:45:51.328670000 +0000
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserDownloadsBar.c	2026-11-17 16:08:32.495589698 +0000
+@@ -30,6 +30,13 @@
+ 
+ #include <glib/gi18n.h>
+ 
++#ifdef __riscos__
++#include <gdk/gdkriscos.h>
++#include <kernel.h>
++#include <string.h>
++#include <swis.h>
++#endif
++
+ #define BROWSER_TYPE_DOWNLOAD (browser_download_get_type())
+ #define BROWSER_DOWNLOAD(obj) (G_TYPE_CHECK_INSTANCE_CAST((obj), BROWSER_TYPE_DOWNLOAD, BrowserDownload))
+ 
+@@ -109,6 +116,81 @@
+ 
+ G_DEFINE_TYPE(BrowserDownload, browser_download, GTK_TYPE_BOX)
+ 
++#ifdef __riscos__
++/* riscos: where a download goes is asked the RISC OS way. WebKit's default
++   is the user's Downloads folder (g_get_user_special_dir), which RISC OS
++   doesn't have, so nothing was saved. riscos-gtk shows GtkFileChooserNative
++   as a Save box: the file's icon is dragged to a directory display (or to
++   another program), or a full name is typed. The download waits for the
++   answer (WebKit 2.40's asynchronous decide-destination). */
++
++static char *riscosDownloadPath(WebKitDownload *download)
++{
++    const char *destination = webkit_download_get_destination(download);
++    if (!destination)
++        return NULL;
++    /* API 4.1 gives a file: address; API 6.0 a path. */
++    return g_str_has_prefix(destination, "file:") ? g_filename_from_uri(destination, NULL, NULL) : g_strdup(destination);
++}
++
++/* The file's type, from MimeMap: by the name's extension, else by the
++   server's Content-Type. Left alone if MimeMap knows neither (WebKit
++   writes the file as name.wkdownload and renames it, so UnixLib and the
++   Save box's own typing see the wrong extension). */
++static void riscosSetDownloadType(WebKitDownload *download)
++{
++    char *path = riscosDownloadPath(download);
++    if (!path)
++        return;
++    int type = -1;
++    const char *dot = strrchr(path, '.');
++    const char *slash = strrchr(path, '/');
++    if (dot && (!slash || dot > slash) && dot[1]) {
++        /* MimeMap_Translate: 3 = an extension, 2 = a MIME type, 0 = a file type number */
++        if (_swix(0x50B00, _INR(0, 2) | _OUT(3), 3, dot + 1, 0, &type))
++            type = -1;
++    }
++    if (type < 0) {
++        WebKitURIResponse *response = webkit_download_get_response(download);
++        const char *mime = response ? webkit_uri_response_get_mime_type(response) : NULL;
++        if (mime && *mime && _swix(0x50B00, _INR(0, 2) | _OUT(3), 2, mime, 0, &type))
++            type = -1;
++    }
++    if (type >= 0 && type <= 0xFFF) {
++        char *riscosPath = gdk_riscos_path_from_unix(path);
++        if (riscosPath)
++            _swix(OS_File, _INR(0, 2), 18, riscosPath, type);
++        g_free(riscosPath);
++    }
++    g_free(path);
++}
++
++static void riscosDestinationChosen(GtkNativeDialog *chooser, gint response, WebKitDownload *download)
++{
++    char *uri = response == GTK_RESPONSE_ACCEPT ? gtk_file_chooser_get_uri(GTK_FILE_CHOOSER(chooser)) : NULL;
++    if (uri) {
++        /* A Save box replaces what is there, as every RISC OS program's does. */
++        webkit_download_set_allow_overwrite(download, TRUE);
++        webkit_download_set_destination(download, uri);
++    } else
++        webkit_download_cancel(download);
++    g_free(uri);
++    g_object_unref(chooser);
++    g_object_unref(download);
++}
++
++static gboolean downloadDecideDestination(WebKitDownload *download, const char *suggestedFilename, BrowserDownload *browserDownload)
++{
++    GtkWidget *toplevel = gtk_widget_get_toplevel(GTK_WIDGET(browserDownload));
++    GtkFileChooserNative *chooser = gtk_file_chooser_native_new("Save as",
++        GTK_IS_WINDOW(toplevel) ? GTK_WINDOW(toplevel) : NULL, GTK_FILE_CHOOSER_ACTION_SAVE, "Save", "Cancel");
++    gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(chooser), suggestedFilename && *suggestedFilename ? suggestedFilename : "Download");
++    g_signal_connect(chooser, "response", G_CALLBACK(riscosDestinationChosen), g_object_ref(download));
++    gtk_native_dialog_show(GTK_NATIVE_DIALOG(chooser));
++    return TRUE;
++}
++#endif
++
+ static void actionButtonClicked(GtkButton *button, BrowserDownload *browserDownload)
+ {
+     if (!browserDownload->finished) {
+@@ -116,6 +198,22 @@
+         return;
+     }
+ 
++#ifdef __riscos__
++    /* riscos: the button opens the directory the file went to. */
++    char *path = riscosDownloadPath(browserDownload->download);
++    char *folder = path ? g_path_get_dirname(path) : NULL;
++    char *riscosFolder = folder ? gdk_riscos_path_from_unix(folder) : NULL;
++    if (riscosFolder) {
++        char *command = g_strdup_printf("Filer_OpenDir %s", riscosFolder);
++        _kernel_oscli(command);
++        g_free(command);
++    }
++    g_free(riscosFolder);
++    g_free(folder);
++    g_free(path);
++    gtk_widget_destroy(GTK_WIDGET(browserDownload));
++    return;
++#endif
+     gtk_show_uri_on_window(GTK_WINDOW(gtk_widget_get_toplevel(GTK_WIDGET(browserDownload))),
+                  webkit_download_get_destination(browserDownload->download),
+                  gtk_get_current_event_time(), NULL);
+@@ -233,12 +331,26 @@
+ 
+ static void downloadFinished(WebKitDownload *download, BrowserDownload *browserDownload)
+ {
++#ifdef __riscos__
++    /* riscos: the name as RISC OS writes it, not a file: address. */
++    char *unixPath = riscosDownloadPath(download);
++    char *riscosPath = unixPath ? gdk_riscos_path_from_unix(unixPath) : NULL;
++    gchar *text = g_strdup_printf("Saved: %s", riscosPath ? riscosPath : webkit_download_get_destination(download));
++    g_free(riscosPath);
++    g_free(unixPath);
++#else
+     gchar *text = g_strdup_printf("Download completed: %s", webkit_download_get_destination(download));
++#endif
+     gtk_label_set_text(GTK_LABEL(browserDownload->statusLabel), text);
+     g_free(text);
+     gtk_label_set_text(GTK_LABEL(browserDownload->remainingLabel), NULL);
+     gtk_button_set_image(GTK_BUTTON(browserDownload->actionButton), gtk_image_new_from_icon_name("document-open", GTK_ICON_SIZE_BUTTON));
++#ifdef __riscos__
++    riscosSetDownloadType(download);
++    gtk_button_set_label(GTK_BUTTON(browserDownload->actionButton), "Open directory");
++#else
+     gtk_button_set_label(GTK_BUTTON(browserDownload->actionButton), "Open ...");
++#endif
+     browserDownload->finished = TRUE;
+ }
+ 
+@@ -269,6 +381,9 @@
+     g_signal_connect(browserDownload->download, "received-data", G_CALLBACK(downloadReceivedData), browserDownload);
+     g_signal_connect(browserDownload->download, "finished", G_CALLBACK(downloadFinished), browserDownload);
+     g_signal_connect(browserDownload->download, "failed", G_CALLBACK(downloadFailed), browserDownload);
++#ifdef __riscos__
++    g_signal_connect(browserDownload->download, "decide-destination", G_CALLBACK(downloadDecideDestination), browserDownload);
++#endif
+ 
+     return GTK_WIDGET(browserDownload);
+ }
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserPasswords.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserPasswords.c
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserPasswords.c	1970-01-01 01:00:00.000000000 +0100
 +++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserPasswords.c	2026-11-11 19:44:40.126986720 +0000

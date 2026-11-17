@@ -387,6 +387,19 @@ work for the handshake. So from 0.0.0.18 the network task does TLS itself:
   `*Set WEBKIT_TLS_LOG 1` writes each connection's protocol and suite to
   the network task's log (`<Wimp$ScrapDir>.WebKitNet<n>`).
 
+## Downloads (from 0.0.0.20)
+
+Up to 0.0.0.19 a download went nowhere: WebKit's default is the user's
+Downloads folder, which RISC OS doesn't have. Now, when a download starts,
+a RISC OS Save box opens (riscos-gtk's `GtkFileChooserNative`) with the
+file's icon and the server's name for it: drag the icon to a directory
+display or to another program, or type a full name and press Return.
+The download waits for that, and Cancel stops it. When it has finished
+the file's type is set from MimeMap (by the extension, else the server's
+Content-Type), the bar says "Saved:" with the RISC OS name, and its
+button opens the directory. The code is in
+`Tools/MiniBrowser/gtk/BrowserDownloadsBar.c`.
+
 ## The disc cache (from 0.0.0.19)
 
 Up to 0.0.0.18 nothing was ever stored: WebKit sizes its disc cache from
