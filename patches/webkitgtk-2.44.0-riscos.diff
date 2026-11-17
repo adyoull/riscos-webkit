@@ -1,6 +1,6 @@
 diff -ruN orig/webkitgtk-2.44.0/Source/JavaScriptCore/assembler/ARMv7Assembler.h webkitgtk-2.44.0/Source/JavaScriptCore/assembler/ARMv7Assembler.h
 --- orig/webkitgtk-2.44.0/Source/JavaScriptCore/assembler/ARMv7Assembler.h	2024-03-16 06:45:47.480676700 +0000
-+++ webkitgtk-2.44.0/Source/JavaScriptCore/assembler/ARMv7Assembler.h	2026-11-11 19:44:40.109119308 +0000
++++ webkitgtk-2.44.0/Source/JavaScriptCore/assembler/ARMv7Assembler.h	2026-11-08 12:00:00.000000000 +0000
 @@ -34,6 +34,9 @@
  #include <limits.h>
  #include <wtf/Assertions.h>
@@ -5380,8 +5380,8 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/reel/MediaPlaye
 +#endif // ENABLE(VIDEO) && USE(REEL)
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h webkitgtk-2.44.0/Source/WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h
 --- orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h	1970-01-01 01:00:00.000000000 +0100
-+++ webkitgtk-2.44.0/Source/WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h	2026-11-17 16:22:31.822390035 +0000
-@@ -0,0 +1,118 @@
++++ webkitgtk-2.44.0/Source/WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h	2026-11-17 22:20:53.352175847 +0000
+@@ -0,0 +1,125 @@
 +/*
 + * Copyright (C) 2026 Andrew Youll
 + *
@@ -5424,12 +5424,12 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/riscos/Platform
 +// GPU nothing changes: OpenGL in software would be slower than cairo.
 +//
 +// MiniBrowser$GPU (a system variable, read once by each task):
-+//   off     never use the GPU
++//   unset   never use the GPU (the default from 0.0.0.22: see below)
++//   on      pages that ask for layers (3D transforms, some animations)
++//           are put together by the GPU, the rest painted as before
 +//   always  every page is put together by the GPU
 +//   force   as always, and even when riscos-mesa would draw in software
 +//           (for testing where there is no GPU)
-+//   unset   pages that ask for layers (3D transforms, some animations)
-+//           are put together by the GPU, the rest painted as before
 +
 +#if OS(RISCOS) && USE(EGL)
 +
@@ -5447,10 +5447,17 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/riscos/Platform
 +    static int mode = -1;
 +    if (mode < 0) {
 +        // getenv gives UnixLib's one buffer for a RISC OS variable: used at once.
++        //
++        // Off unless asked for (from 0.0.0.22). Measured on a Pi 4 under
++        // RISC OS on Linux with Linux3D (0.0.0.21's GPU test page): 25.5
++        // frames a second for moving boxes and 23.5 for scrolling through
++        // the GPU, 34.0 and 34.3 painted by the processor. Reading each
++        // frame back (16 ms for 1020x663) costs more than the GPU saves.
 +        const char* setting = getenv("MiniBrowser$GPU");
-+        bool off = setting && (!strcmp(setting, "off") || !strcmp(setting, "0"));
++        bool on = setting && (!strcmp(setting, "on") || !strcmp(setting, "1"));
 +        bool force = setting && !strcmp(setting, "force");
 +        bool always = force || (setting && !strcmp(setting, "always"));
++        bool off = !on && !always;
 +        // &30A0 is EGL_OPENGL_ES_API; 1 is RISCOS_MESA_RISC3D (EGL/eglext_riscos.h)
 +        if (off || (!force && riscos_mesa_pick_renderer(0x30A0, 2, 0) != 1))
 +            mode = 0;
@@ -15037,7 +15044,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.h webkitgtk-
  WebKitWebView *browser_window_create_web_view_in_new_tab_for_automation(BrowserWindow*);
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/CMakeLists.txt webkitgtk-2.44.0/Tools/MiniBrowser/gtk/CMakeLists.txt
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/CMakeLists.txt	2024-03-16 06:45:51.328670000 +0000
-+++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/CMakeLists.txt	2026-11-11 19:44:40.128355666 +0000
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/CMakeLists.txt	2026-11-17 22:22:50.732702655 +0000
 @@ -6,8 +6,14 @@
      ${MiniBrowser_DERIVED_SOURCES_DIR}/BrowserMarshal.c
      BrowserCellRendererVariant.c
@@ -15053,9 +15060,19 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/CMakeLists.txt webkitgtk-2
      BrowserSearchBox.c
      BrowserSearchBox.h
      BrowserSettingsDialog.c
+@@ -72,3 +78,9 @@
+ WEBKIT_ADD_TARGET_CXX_FLAGS(MiniBrowser -Wno-unused-parameter)
+ 
+ install(TARGETS MiniBrowser DESTINATION "${LIBEXEC_INSTALL_DIR}")
++
++# riscos: the JIT's cache flush goes through main.c's __wrap__kernel_swi
++# (Linux's cacheflush on RISC OS on Linux; see there).
++if (CMAKE_SYSTEM_NAME STREQUAL "RISCOS" OR CMAKE_C_COMPILER MATCHES "riscos")
++    target_link_options(MiniBrowser PRIVATE "-Wl,--wrap=_kernel_swi")
++endif ()
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2024-03-16 06:45:51.328670000 +0000
-+++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2026-11-17 16:22:40.234621919 +0000
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2026-11-17 22:22:17.398578850 +0000
 @@ -28,6 +28,10 @@
  #include "cmakeconfig.h"
  
@@ -15146,7 +15163,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
  static void startup(GApplication *application)
  {
      const char *actionAccels[] = {
-@@ -757,13 +799,40 @@
+@@ -757,13 +799,82 @@
          "win.quit", "<Ctrl>Q", NULL,
          "find.next", "F3", "<Ctrl>G", NULL,
          "find.previous", "<Shift>F3", "<Ctrl><Shift>G", NULL,
@@ -15176,6 +15193,48 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
  
 +#ifdef __riscos__
 +#include <kernel.h>
++
++/* riscos: the JIT's cache flush (JavaScriptCore's ARMv7Assembler::cacheFlush
++   calls OS_SynchroniseCodeAreas, &6E, with R0 = 1 and a range) is taken
++   here first: the program is linked with --wrap=_kernel_swi.
++
++   On RISC OS on Linux that SWI goes through NativeSupport, which looks
++   for privileged instructions to patch in every range it is given: 193 us
++   a call on a Pi 4 whatever the size, where an ordinary SWI takes 4.5 us.
++   The JIT flushes thousands of small ranges (each call or jump it
++   patches): a fifth of the web task's processor time loading
++   www.bbc.co.uk. Linux's own cacheflush (the ARM private system call
++   &F0002, through IXSupport_LinuxSyscall) does the same job there in 3 us,
++   and JIT code needs nothing patched (NativeSupport leaves mmap areas
++   alone). On native RISC OS IXSupport isn't there: the first try fails
++   and from then on every call goes to OS_SynchroniseCodeAreas as before.
++   Other SWIs pass straight through. */
++extern _kernel_oserror* __real__kernel_swi(int, _kernel_swi_regs*, _kernel_swi_regs*);
++_kernel_oserror* __wrap__kernel_swi(int number, _kernel_swi_regs* in, _kernel_swi_regs* out);
++_kernel_oserror* __wrap__kernel_swi(int number, _kernel_swi_regs* in, _kernel_swi_regs* out)
++{
++    static int useLinux = -1; /* not known yet */
++    if ((number & ~0x20000) == 0x6E && in && in->r[0] == 1 && useLinux) {
++        _kernel_swi_regs linux;
++        memset(&linux, 0, sizeof linux);
++        linux.r[0] = in->r[1];
++        linux.r[1] = in->r[2] + 4; /* the SWI's end is inclusive (a word); Linux's isn't */
++        linux.r[7] = 0xF0002;
++        int done = !__real__kernel_swi(0x59EC0 /* IXSupport_LinuxSyscall */, &linux, &linux) && !linux.r[0];
++        if (useLinux < 0)
++            useLinux = done;
++        if (done) {
++            if (out && out != in)
++                *out = *in;
++            return NULL;
++        }
++    }
++    return __real__kernel_swi(number, in, out);
++}
++#endif
++
++#ifdef __riscos__
++#include <kernel.h>
 +static gboolean riscos_tell_starter(gpointer data)
 +{
 +    (void) data;
@@ -15187,7 +15246,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
  static void activate(GApplication *application, WebKitSettings *webkitSettings)
  {
  #if GTK_CHECK_VERSION(3, 98, 0)
-@@ -875,6 +944,10 @@
+@@ -875,6 +986,10 @@
      webkit_web_context_register_uri_scheme(webContext, BROWSER_ABOUT_SCHEME, (WebKitURISchemeRequestCallback)aboutURISchemeRequestCallback, NULL, NULL);
  
      WebKitUserContentManager *userContentManager = webkit_user_content_manager_new();
@@ -15198,7 +15257,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
  #if GTK_CHECK_VERSION(3, 98, 0)
      webkit_user_content_manager_register_script_message_handler(userContentManager, "aboutData", NULL);
  #else
-@@ -931,6 +1004,22 @@
+@@ -931,6 +1046,22 @@
          browser_window_set_background_color(mainWindow, backgroundColor);
  
      GtkWidget *firstTab = NULL;
@@ -15221,7 +15280,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
      if (uriArguments) {
          int i;
  
-@@ -970,10 +1059,244 @@
+@@ -970,10 +1101,244 @@
  
      gtk_widget_grab_focus(firstTab);
      gtk_widget_show(GTK_WIDGET(mainWindow));
@@ -15231,8 +15290,8 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
 +       idle call, so the window has been drawn first. */
 +    g_idle_add_full(G_PRIORITY_LOW, riscos_tell_starter, NULL, NULL);
 +#endif
-+}
-+
+ }
+ 
 +#ifdef __riscos__
 +/* riscos: settings, fonts, the Log and file names as riscos-gtk programs
 +   have them (<MiniBrowser$Dir> is set by !Run) */
@@ -15294,8 +15353,8 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
 +            return (struct icu_area *) r.r[3];
 +        }
 +    }
- }
- 
++}
++
 +static void icu_area_release(void)
 +{
 +    if (!icu_area || --icu_area->users)
@@ -15466,7 +15525,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
  #if ENABLE_DEVELOPER_MODE
      g_setenv("WEBKIT_INJECTED_BUNDLE_PATH", WEBKIT_INJECTED_BUNDLE_PATH, FALSE);
  #endif
-@@ -982,6 +1305,11 @@
+@@ -982,6 +1347,11 @@
      gtk_init();
  #else
      gtk_init(&argc, &argv);
@@ -15478,7 +15537,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
  #endif
  
      GOptionContext *context = g_option_context_new(NULL);
-@@ -989,7 +1317,7 @@
+@@ -989,7 +1359,7 @@
  #if !GTK_CHECK_VERSION(3, 98, 0)
      g_option_context_add_group(context, gtk_get_option_group(TRUE));
  #endif
@@ -15487,15 +15546,15 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
      g_option_context_add_group(context, gst_init_get_option_group());
  #endif
  
-@@ -997,6 +1325,39 @@
+@@ -997,6 +1367,39 @@
      webkit_settings_set_enable_developer_extras(webkitSettings, TRUE);
      webkit_settings_set_enable_webgl(webkitSettings, TRUE);
      webkit_settings_set_enable_media_stream(webkitSettings, TRUE);
 +#ifdef __riscos__
-+    /* riscos: with a GPU (RISC3D has a driver) WebKit's compositor uses it:
-+       for pages that ask for layers, or for every page with
-+       *Set MiniBrowser$GPU always; *Set MiniBrowser$GPU off for never. Without
-+       one, pages are painted by the processor into shared memory as before.
++    /* riscos: with *Set MiniBrowser$GPU on (pages that ask for layers) or
++       always (every page), and a GPU (RISC3D has a driver), WebKit's
++       compositor uses it. Otherwise pages are painted by the processor
++       into shared memory: the default, as it was faster on a Pi 4.
 +       (WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h) */
 +    {
 +        extern int riscos_webkit_gpu_mode(void);
@@ -15504,7 +15563,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
 +            gpu == 2 ? WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS
 +            : gpu == 1 ? WEBKIT_HARDWARE_ACCELERATION_POLICY_ON_DEMAND
 +            : WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER);
-+        g_printerr("GPU: %s\n", gpu == 2 ? "every page is put together by the GPU" : gpu == 1 ? "pages that ask for layers are put together by the GPU" : "not used (no RISC3D driver, or MiniBrowser$GPU off): pages are painted by the processor");
++        g_printerr("GPU: %s\n", gpu == 2 ? "every page is put together by the GPU" : gpu == 1 ? "pages that ask for layers are put together by the GPU" : "not used (MiniBrowser$GPU not on, or no RISC3D driver): pages are painted by the processor");
 +    }
 +    /* riscos: the person's Choices (text size, pictures, JavaScript, pop-ups) */
 +    browser_choices_init(webkitSettings);

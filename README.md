@@ -387,6 +387,26 @@ work for the handshake. So from 0.0.0.18 the network task does TLS itself:
   `*Set WEBKIT_TLS_LOG 1` writes each connection's protocol and suite to
   the network task's log (`<Wimp$ScrapDir>.WebKitNet<n>`).
 
+## The JIT's cache flush on RISC OS on Linux (from 0.0.0.22)
+
+JavaScriptCore flushes the processor's caches for every piece of code it
+writes or patches (`ARMv7Assembler::cacheFlush`, `OS_SynchroniseCodeAreas`).
+On RISC OS on Linux that SWI goes through NativeSupport, which looks for
+privileged instructions to patch in each range: measured on a Pi 4 (BASIC,
+20,000 calls), 193 us a call whatever the size, against 4.5 us for an
+ordinary SWI. Loading www.bbc.co.uk made about 18,000 of them: 3.5 s, a
+fifth of the web task's processor time. Linux's own cacheflush (system call
+&F0002, through `IXSupport_LinuxSyscall`) takes 3 us there.
+
+So the program is linked with `-Wl,--wrap=_kernel_swi` (MiniBrowser's
+CMakeLists.txt, `build/link-split.sh`) and `__wrap__kernel_swi` in
+`Tools/MiniBrowser/gtk/main.c` sends `OS_SynchroniseCodeAreas` with R0 = 1
+to Linux's cacheflush when `IXSupport_LinuxSyscall` answers; on native
+RISC OS it isn't there, the first try fails, and every call goes to
+`OS_SynchroniseCodeAreas` as before. The JIT's header is unchanged (so no
+twelve-hour rebuild). After it, the same page: the flush 16 cs instead of
+430. Reported to ROL (`handoffs/2026-11-17-rol-os-synchronisecodeareas-193us.md`).
+
 ## The GPU, through RISC3D (from 0.0.0.21)
 
 Where RISC3D has a GPU driver (Linux3D on RISC OS on Linux, V3DRender on
@@ -408,11 +428,19 @@ a Pi 4 running RISC OS), WebKit's compositor uses it:
   nothing changes: OpenGL in software is far slower than cairo here (the
   GPU test page in the emulator: 0.4 frames a second forced through
   software OpenGL, 7 to 11 painted by cairo).
+- **Off by default from 0.0.0.22.** Measured on the owner's Pi 4 (RISC OS
+  on Linux, Linux3D, V3D through Mesa 26.1.6) with the GPU test page:
+  through the GPU 25.5 frames a second for the moving boxes and 23.5 for
+  scrolling; painted by the processor 34.0 and 34.3. Reading each frame
+  back (16 ms for 1020x663) costs more than the GPU saves. Also seen
+  there: the 3D-turned box drawn wrongly, and the web task crashing on
+  quitting (a thread still drawing while the program's exit handlers
+  ran). Both open.
 - **`MiniBrowser$GPU`** (a system variable, set before starting):
-  - unset: pages that ask for layers are put together by the GPU, the
+  - unset: never (the default from 0.0.0.22);
+  - `on`: pages that ask for layers are put together by the GPU, the
     rest painted as before (WebKitGTK's "on demand");
   - `always`: every page;
-  - `off`: never;
   - `force`: as `always`, even when riscos-mesa would draw in software
     (for testing the path where there is no GPU).
 - **The logs:** the browser's Log has a line starting "GPU:" saying which

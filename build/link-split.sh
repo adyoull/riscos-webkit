@@ -77,7 +77,7 @@ for base in 0x40000000 0x50000000 0x62340000; do
   grep -q "\. = $DATA;" "$O/split-$base.ld" || { echo "the linker's script has changed: see build/link-split.sh" >&2; exit 1; }
   (cd "$B" && "$TC/bin/arm-riscos-gnueabihf-g++" -mthumb -mrestrict-it -O3 \
     -L"$UL_LIB" -L"$P/lib" "$P/lib/icudata-stub.o" \
-    -Wl,--gc-sections -Wl,-u,eglGetProcAddress -Wl,-u,riscos_mesa_gpu -Wl,-u,WebKitResourcesGResourceBundle_get_resource \
+    -Wl,--gc-sections -Wl,-u,eglGetProcAddress -Wl,-u,riscos_mesa_gpu -Wl,--wrap=_kernel_swi -Wl,-u,WebKitResourcesGResourceBundle_get_resource \
     -Wl,--disable-new-dtags -Wl,-T,"$O/split-$base.ld" @"$O/MiniBrowser.rsp" -o "$O/MiniBrowser-$base") &
 done
 wait
