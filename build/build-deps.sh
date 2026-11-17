@@ -192,6 +192,11 @@ b_mesa () {
   [ -f "$MESA_DEVKIT/lib/libEGL.a" ] || { echo "no riscos-mesa devkit in $MESA_DEVKIT" >&2; exit 1; }
   for h in EGL KHR GLES GLES2 GL; do cp -r "$MESA_DEVKIT/include/$h" "$P/include/"; done
   for l in EGL OSMesa GLESv2 GLESv1_CM GLU; do cp "$MESA_DEVKIT/lib/lib$l.a" "$P/lib/"; done
+  # The GPU library (riscos-mesa 20.3.5-20 and later): Mesa 26's driver
+  # for a Pi 4's GPU on native RISC OS, which RISC3D reaches through
+  # V3DRender. Linking it doesn't choose the GPU: RISC3D does.
+  [ -f "$MESA_DEVKIT/lib/libMesaGPU.a" ] || { echo "$MESA_DEVKIT has no libMesaGPU.a: riscos-mesa 20.3.5-20 or later is needed" >&2; exit 1; }
+  cp "$MESA_DEVKIT/lib/libMesaGPU.a" "$P/lib/"
   for pc in egl gl glesv2 glesv1_cm glu osmesa; do
     sed "s|^prefix=.*|prefix=$PREFIX|" "$MESA_DEVKIT/lib/pkgconfig/$pc.pc" > "$P/lib/pkgconfig/$pc.pc"
   done

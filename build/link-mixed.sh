@@ -82,7 +82,7 @@ L
   -rdynamic -Wl,--no-export-dynamic -Wl,--dynamic-list="$O/exports.list" \
   -Wl,-rpath-link="$TC111/arm-riscos-gnueabihf/lib/mixed-stubs" \
   -L"$UL_LIB" -L"$GTK_SO" -L"$P/lib" "$P/lib/icudata-stub.o" \
-  -Wl,--gc-sections -Wl,-u,eglGetProcAddress -Wl,-u,WebKitResourcesGResourceBundle_get_resource \
+  -Wl,--gc-sections -Wl,-u,eglGetProcAddress -Wl,-u,riscos_mesa_gpu -Wl,-u,WebKitResourcesGResourceBundle_get_resource \
   -Wl,--disable-new-dtags @"$O/MiniBrowser.rsp" -o "$O/MiniBrowser")
 "$TC111/bin/arm-riscos-gnueabihf-size" "$O/MiniBrowser"
 "$TC111/bin/arm-riscos-gnueabihf-readelf" -d "$O/MiniBrowser" | sed -n 's/.*NEEDED.*\[\(.*\)\]/\1/p' | tr '\n' ' '; echo

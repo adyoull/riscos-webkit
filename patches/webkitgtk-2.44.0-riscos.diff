@@ -4629,6 +4629,61 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/PlatformDisplay
      const char* address = g_getenv("AT_SPI_BUS_ADDRESS");
      if (address && *address) {
          m_accessibilityBusAddress = String::fromUTF8(address);
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/egl/GLContext.cpp webkitgtk-2.44.0/Source/WebCore/platform/graphics/egl/GLContext.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/egl/GLContext.cpp	2024-03-16 06:45:50.472671300 +0000
++++ webkitgtk-2.44.0/Source/WebCore/platform/graphics/egl/GLContext.cpp	2026-11-17 16:22:06.820521937 +0000
+@@ -277,7 +277,14 @@
+         return nullptr;
+     }
+ 
++#if OS(RISCOS)
++    // riscos: no sharing context. Nothing here shares textures with the
++    // compositor's context (no WebGL, no GStreamer), and riscos-mesa keeps
++    // contexts that share lists in software, never on RISC3D's GPU.
++    EGLContext eglSharingContext = EGL_NO_CONTEXT;
++#else
+     EGLContext eglSharingContext = platformDisplay.sharingGLContext() ? static_cast<GLContext*>(platformDisplay.sharingGLContext())->m_context : EGL_NO_CONTEXT;
++#endif
+     auto context = createWindowContext(window, platformDisplay, eglSharingContext);
+     if (!context)
+         WTFLogAlways("Could not create EGL context.");
+@@ -296,7 +303,14 @@
+         return nullptr;
+     }
+ 
++#if OS(RISCOS)
++    // riscos: no sharing context. Nothing here shares textures with the
++    // compositor's context (no WebGL, no GStreamer), and riscos-mesa keeps
++    // contexts that share lists in software, never on RISC3D's GPU.
++    EGLContext eglSharingContext = EGL_NO_CONTEXT;
++#else
+     EGLContext eglSharingContext = platformDisplay.sharingGLContext() ? static_cast<GLContext*>(platformDisplay.sharingGLContext())->m_context : EGL_NO_CONTEXT;
++#endif
+     auto context = createSurfacelessContext(platformDisplay, eglSharingContext);
+     if (!context) {
+         switch (platformDisplay.type()) {
+@@ -315,6 +329,10 @@
+         case PlatformDisplay::Type::GBM:
+ #endif
+         case PlatformDisplay::Type::Surfaceless:
++#if OS(RISCOS)
++            // riscos: a pbuffer will do (riscos-mesa has them on every config).
++            break;
++#endif
+             // Do not fallback to pbuffers.
+             WTFLogAlways("Could not create EGL surfaceless context: %s.", lastErrorString());
+             return nullptr;
+@@ -362,6 +380,10 @@
+         case PlatformDisplay::Type::GBM:
+ #endif
+         case PlatformDisplay::Type::Surfaceless:
++#if OS(RISCOS)
++            // riscos: a pbuffer will do (riscos-mesa has them on every config).
++            break;
++#endif
+             // Do not fallback to pbuffers.
+             WTFLogAlways("Could not create EGL surfaceless context: %s.", lastErrorString());
+             return nullptr;
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/egl/PlatformDisplaySurfaceless.cpp webkitgtk-2.44.0/Source/WebCore/platform/graphics/egl/PlatformDisplaySurfaceless.cpp
 --- orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/egl/PlatformDisplaySurfaceless.cpp	2024-03-16 06:45:50.472671300 +0000
 +++ webkitgtk-2.44.0/Source/WebCore/platform/graphics/egl/PlatformDisplaySurfaceless.cpp	2026-11-11 19:44:40.117600853 +0000
@@ -5325,27 +5380,91 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/reel/MediaPlaye
 +#endif // ENABLE(VIDEO) && USE(REEL)
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h webkitgtk-2.44.0/Source/WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h
 --- orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h	1970-01-01 01:00:00.000000000 +0100
-+++ webkitgtk-2.44.0/Source/WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h	2026-11-11 19:44:40.118528165 +0000
-@@ -0,0 +1,45 @@
++++ webkitgtk-2.44.0/Source/WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h	2026-11-17 16:22:31.822390035 +0000
+@@ -0,0 +1,118 @@
 +/*
-+ * The platform display for RISC OS (riscos-webkit).
++ * Copyright (C) 2026 Andrew Youll
 + *
-+ * WebKitGTK needs a PlatformDisplay. On Linux it wraps the X11 or Wayland
-+ * display; RISC OS has neither (riscos-gtk's GDK draws in the Wimp). This
-+ * browser draws in software, as Iris does: hardware acceleration is off
-+ * and there's no WebGL. So this display deliberately has no EGL display:
-+ * WebKitGTK 2.44 can't be built without EGL, but nothing here starts it,
-+ * and it works the same on RISC OS on a Pi and on RISC OS on Linux.
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
 + *
-+ * Anything that asks for EGL (eglDisplay(), sharingGLContext()) gets
-+ * EGL_NO_DISPLAY / no context, which WebKit treats as "no OpenGL".
++ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
++ * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
++ * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
++ * PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
++ * HOLDERS OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
++ * SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED
++ * TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
++ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
++ * LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
++ * NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
++ * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 + */
++
 +#pragma once
 +
-+#if OS(RISCOS) && PLATFORM(GTK) && USE(EGL)
++// RISC OS: the display WebKit draws to.
++//
++// There is no X11 or Wayland. A page is painted by the processor (cairo)
++// into shared memory, and the browser task plots it.
++//
++// With a GPU (from 0.0.0.21) the page's layers can be put together by it
++// instead. "A GPU" means RISC3D has a driver: Linux3D on RISC OS on Linux,
++// V3DRender on a Pi 4 running RISC OS. riscos-mesa's EGL then gives
++// OpenGL ES contexts that draw on it (riscos_mesa_pick_renderer says
++// which), and WebKit's compositor (TextureMapper) uses one, off screen:
++// the finished frame is read back into shared memory and plotted as
++// before (AcceleratedSurfaceDMABuf's shared-memory target). Without a
++// GPU nothing changes: OpenGL in software would be slower than cairo.
++//
++// MiniBrowser$GPU (a system variable, read once by each task):
++//   off     never use the GPU
++//   always  every page is put together by the GPU
++//   force   as always, and even when riscos-mesa would draw in software
++//           (for testing where there is no GPU)
++//   unset   pages that ask for layers (3D transforms, some animations)
++//           are put together by the GPU, the rest painted as before
++
++#if OS(RISCOS) && USE(EGL)
++
++#include <stdlib.h>
++#include <string.h>
++
++extern "C" int riscos_mesa_pick_renderer(unsigned api, int major, int minor);
++
++// 0 off, 1 pages that ask for layers, 2 every page. A C name, so that the
++// browser's front end (C) and the files that need only this can declare it
++// themselves; this header is included by PlatformDisplay.cpp alone.
++extern "C" int riscos_webkit_gpu_mode(void);
++extern "C" int riscos_webkit_gpu_mode(void)
++{
++    static int mode = -1;
++    if (mode < 0) {
++        // getenv gives UnixLib's one buffer for a RISC OS variable: used at once.
++        const char* setting = getenv("MiniBrowser$GPU");
++        bool off = setting && (!strcmp(setting, "off") || !strcmp(setting, "0"));
++        bool force = setting && !strcmp(setting, "force");
++        bool always = force || (setting && !strcmp(setting, "always"));
++        // &30A0 is EGL_OPENGL_ES_API; 1 is RISCOS_MESA_RISC3D (EGL/eglext_riscos.h)
++        if (off || (!force && riscos_mesa_pick_renderer(0x30A0, 2, 0) != 1))
++            mode = 0;
++        else
++            mode = always ? 2 : 1;
++    }
++    return mode;
++}
++
++#if PLATFORM(GTK)
 +
 +#include "PlatformDisplay.h"
-+#include <gtk/gtk.h>
++#include <epoxy/egl.h>
++#include <gdk/gdk.h>
 +
 +namespace WebCore {
 +
@@ -5362,16 +5481,25 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/riscos/Platform
 +    {
 +    }
 +
-+    // No native window system: the nearest of WebKit's display types.
++    // No native window system: the nearest of WebKit's display types, and
++    // the one whose surfaces are off screen.
 +    Type type() const override { return Type::Surfaceless; }
 +
-+    // Never start EGL (see above): m_eglDisplay stays EGL_NO_DISPLAY.
-+    void initializeEGLDisplay() override { }
++    // EGL is started only where a GPU will draw; otherwise m_eglDisplay
++    // stays EGL_NO_DISPLAY and nothing of OpenGL is touched.
++    void initializeEGLDisplay() override
++    {
++        if (!riscos_webkit_gpu_mode())
++            return;
++        PlatformDisplay::initializeEGLDisplay();
++    }
 +};
 +
 +} // namespace WebCore
 +
-+#endif
++#endif // PLATFORM(GTK)
++
++#endif // OS(RISCOS) && USE(EGL)
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/RealtimeMediaSource.cpp webkitgtk-2.44.0/Source/WebCore/platform/mediastream/RealtimeMediaSource.cpp
 --- orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/RealtimeMediaSource.cpp	2024-03-16 06:45:50.540671000 +0000
 +++ webkitgtk-2.44.0/Source/WebCore/platform/mediastream/RealtimeMediaSource.cpp	2026-11-11 19:44:40.119214139 +0000
@@ -11096,19 +11224,68 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/WebFullScreenManagerProx
  #include <wtf/RefPtr.h>
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/gtk/AcceleratedBackingStoreDMABuf.cpp webkitgtk-2.44.0/Source/WebKit/UIProcess/gtk/AcceleratedBackingStoreDMABuf.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/gtk/AcceleratedBackingStoreDMABuf.cpp	2024-03-16 06:45:51.064670300 +0000
-+++ webkitgtk-2.44.0/Source/WebKit/UIProcess/gtk/AcceleratedBackingStoreDMABuf.cpp	2026-11-11 19:44:40.125544566 +0000
-@@ -63,6 +63,11 @@
++++ webkitgtk-2.44.0/Source/WebKit/UIProcess/gtk/AcceleratedBackingStoreDMABuf.cpp	2026-11-17 16:22:31.823220545 +0000
+@@ -56,6 +56,10 @@
+ #include <gdk/x11/gdkx.h>
+ #endif
+ 
++#if OS(RISCOS)
++extern "C" int riscos_webkit_gpu_mode(void); // WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h
++#endif
++
+ namespace WebKit {
+ 
+ OptionSet<DMABufRendererBufferMode> AcceleratedBackingStoreDMABuf::rendererBufferMode()
+@@ -63,6 +67,16 @@
      static OptionSet<DMABufRendererBufferMode> mode;
      static std::once_flag onceFlag;
      std::call_once(onceFlag, [] {
 +#if OS(RISCOS)
-+        // riscos: no DMABuf renderer (no GBM; riscos-mesa's surfaceless EGL
-+        // is untested): pages are drawn by the processor into shared memory.
++        // riscos: with a GPU (riscos/PlatformDisplayRISCOS.h) the web task's
++        // compositor draws with it and reads each frame back into shared
++        // memory, which is shown here as cairo shows any picture: this
++        // task makes no OpenGL calls. Without one, pages are painted by
++        // the processor as before.
++        if (riscos_webkit_gpu_mode())
++            mode.add(DMABufRendererBufferMode::SharedMemory);
 +        return;
 +#endif
          const char* disableDMABuf = getenv("WEBKIT_DISABLE_DMABUF_RENDERER");
          if (disableDMABuf && strcmp(disableDMABuf, "0"))
              return;
+diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/gtk/HardwareAccelerationManager.cpp webkitgtk-2.44.0/Source/WebKit/UIProcess/gtk/HardwareAccelerationManager.cpp
+--- orig/webkitgtk-2.44.0/Source/WebKit/UIProcess/gtk/HardwareAccelerationManager.cpp	2024-03-16 06:45:51.064670300 +0000
++++ webkitgtk-2.44.0/Source/WebKit/UIProcess/gtk/HardwareAccelerationManager.cpp	2026-11-17 16:22:31.822860126 +0000
+@@ -28,6 +28,10 @@
+ 
+ #include "AcceleratedBackingStore.h"
+ 
++#if OS(RISCOS)
++extern "C" int riscos_webkit_gpu_mode(void); // WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h
++#endif
++
+ namespace WebKit {
+ using namespace WebCore;
+ 
+@@ -41,7 +45,17 @@
+     : m_canUseHardwareAcceleration(true)
+     , m_forceHardwareAcceleration(false)
+ {
+-#if !ENABLE(WEBGL)
++#if OS(RISCOS)
++    // riscos: the compositor is built without WebGL (USE_EGL and
++    // USE_TEXTURE_MAPPER are always on); whether it is used depends on
++    // there being a GPU (riscos/PlatformDisplayRISCOS.h).
++    if (!riscos_webkit_gpu_mode()) {
++        m_canUseHardwareAcceleration = false;
++        return;
++    }
++    if (riscos_webkit_gpu_mode() == 2)
++        m_forceHardwareAcceleration = true;
++#elif !ENABLE(WEBGL)
+     m_canUseHardwareAcceleration = false;
+     return;
+ #endif
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/FullScreen/WebFullScreenManager.h webkitgtk-2.44.0/Source/WebKit/WebProcess/FullScreen/WebFullScreenManager.h
 --- orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/FullScreen/WebFullScreenManager.h	2024-03-16 06:45:51.112670400 +0000
 +++ webkitgtk-2.44.0/Source/WebKit/WebProcess/FullScreen/WebFullScreenManager.h	2026-11-11 19:44:40.125773696 +0000
@@ -11320,6 +11497,75 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
      bool m_scheduledWhileWaitingForDidUpdate { false };
  
      bool m_alwaysUseCompositing { false };
+diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/WebPage/dmabuf/AcceleratedSurfaceDMABuf.cpp webkitgtk-2.44.0/Source/WebKit/WebProcess/WebPage/dmabuf/AcceleratedSurfaceDMABuf.cpp
+--- orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/WebPage/dmabuf/AcceleratedSurfaceDMABuf.cpp	2024-03-16 06:45:51.180670300 +0000
++++ webkitgtk-2.44.0/Source/WebKit/WebProcess/WebPage/dmabuf/AcceleratedSurfaceDMABuf.cpp	2026-11-17 16:33:58.104322288 +0000
+@@ -256,13 +256,65 @@
+ {
+     glBindRenderbuffer(GL_RENDERBUFFER, m_colorBuffer);
+     glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, size.width(), size.height());
++#if OS(RISCOS)
++    // riscos: say once, in the web task's log, what is drawing.
++    static bool said;
++    if (!said) {
++        said = true;
++        WTFLogAlways("GPU: pages are put together by %s (%s), %s; frames of %dx%d read back into shared memory",
++            reinterpret_cast<const char*>(glGetString(GL_RENDERER)), reinterpret_cast<const char*>(glGetString(GL_VERSION)),
++            eglQueryString(eglGetCurrentDisplay(), EGL_VERSION), size.width(), size.height());
++    }
++#endif
+ 
+     WebProcess::singleton().parentProcessConnection()->send(Messages::AcceleratedBackingStoreDMABuf::DidCreateBufferSHM(m_id, WTFMove(bitmapHandle)), surfaceID);
+ }
+ 
+ void AcceleratedSurfaceDMABuf::RenderTargetSHMImage::didRenderFrame()
+ {
++#if OS(RISCOS)
++    // riscos: with WEBKIT_POLL_STATS set, what reading frames back costs
++    // (the web task's log, every 100 frames). The first read of a frame
++    // also waits for the GPU to finish drawing it.
++    struct ReadBackTimer {
++        ReadBackTimer(const WebCore::IntSize& size)
++            : size(size), start(getenv("WEBKIT_POLL_STATS") ? g_get_monotonic_time() : 0) { }
++        ~ReadBackTimer()
++        {
++            static gint64 total, longest;
++            static unsigned frames;
++            if (!start)
++                return;
++            gint64 taken = g_get_monotonic_time() - start;
++            total += taken;
++            longest = std::max(longest, taken);
++            if (++frames == 100) {
++                WTFLogAlways("GPU frame stats: 100 frames of %dx%d read back, %.2f ms each, longest %.2f ms", size.width(), size.height(), total / 100000.0, longest / 1000.0);
++                total = longest = 0;
++                frames = 0;
++            }
++        }
++        WebCore::IntSize size;
++        gint64 start;
++    } timer(m_bitmap->size());
++    // BGRA read-back is an extension of OpenGL ES 2 (Mesa's GPU drivers
++    // have it). Where it is refused, read RGBA and swap red and blue here.
++    static bool bgra = true;
++    if (bgra) {
++        while (glGetError() != GL_NO_ERROR) { }
++        glReadPixels(0, 0, m_bitmap->size().width(), m_bitmap->size().height(), GL_BGRA, GL_UNSIGNED_BYTE, m_bitmap->data());
++        if (glGetError() == GL_NO_ERROR)
++            return;
++        bgra = false;
++        WTFLogAlways("GPU: no BGRA read-back; frames are read as RGBA and swapped");
++    }
++    glReadPixels(0, 0, m_bitmap->size().width(), m_bitmap->size().height(), GL_RGBA, GL_UNSIGNED_BYTE, m_bitmap->data());
++    auto* pixel = static_cast<uint32_t*>(m_bitmap->data());
++    for (size_t count = static_cast<size_t>(m_bitmap->size().width()) * m_bitmap->size().height(); count; --count, ++pixel)
++        *pixel = (*pixel & 0xFF00FF00) | ((*pixel & 0xFF) << 16) | ((*pixel >> 16) & 0xFF);
++#else
+     glReadPixels(0, 0, m_bitmap->size().width(), m_bitmap->size().height(), GL_BGRA, GL_UNSIGNED_BYTE, m_bitmap->data());
++#endif
+ }
+ 
+ std::unique_ptr<AcceleratedSurfaceDMABuf::RenderTarget> AcceleratedSurfaceDMABuf::RenderTargetTexture::create(uint64_t surfaceID, const WebCore::IntSize& size)
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
 --- orig/webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp	2024-03-16 06:45:51.188670200 +0000
 +++ webkitgtk-2.44.0/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp	2026-11-11 19:44:40.126400937 +0000
@@ -14809,7 +15055,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/CMakeLists.txt webkitgtk-2
      BrowserSettingsDialog.c
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2024-03-16 06:45:51.328670000 +0000
-+++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2026-11-11 19:44:58.944282566 +0000
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2026-11-17 16:22:40.234621919 +0000
 @@ -28,6 +28,10 @@
  #include "cmakeconfig.h"
  
@@ -15241,14 +15487,25 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
      g_option_context_add_group(context, gst_init_get_option_group());
  #endif
  
-@@ -997,6 +1325,28 @@
+@@ -997,6 +1325,39 @@
      webkit_settings_set_enable_developer_extras(webkitSettings, TRUE);
      webkit_settings_set_enable_webgl(webkitSettings, TRUE);
      webkit_settings_set_enable_media_stream(webkitSettings, TRUE);
 +#ifdef __riscos__
-+    /* riscos: pages drawn by the processor into shared memory, for now
-+       (no EGL compositing until riscos-mesa's surfaceless display is checked) */
-+    webkit_settings_set_hardware_acceleration_policy(webkitSettings, WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER);
++    /* riscos: with a GPU (RISC3D has a driver) WebKit's compositor uses it:
++       for pages that ask for layers, or for every page with
++       *Set MiniBrowser$GPU always; *Set MiniBrowser$GPU off for never. Without
++       one, pages are painted by the processor into shared memory as before.
++       (WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h) */
++    {
++        extern int riscos_webkit_gpu_mode(void);
++        int gpu = riscos_webkit_gpu_mode();
++        webkit_settings_set_hardware_acceleration_policy(webkitSettings,
++            gpu == 2 ? WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS
++            : gpu == 1 ? WEBKIT_HARDWARE_ACCELERATION_POLICY_ON_DEMAND
++            : WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER);
++        g_printerr("GPU: %s\n", gpu == 2 ? "every page is put together by the GPU" : gpu == 1 ? "pages that ask for layers are put together by the GPU" : "not used (no RISC3D driver, or MiniBrowser$GPU off): pages are painted by the processor");
++    }
 +    /* riscos: the person's Choices (text size, pictures, JavaScript, pop-ups) */
 +    browser_choices_init(webkitSettings);
 +    /* riscos: RTCPeerConnection and data channels (libdatachannel), in the

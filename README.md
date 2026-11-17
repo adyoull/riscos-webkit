@@ -387,6 +387,60 @@ work for the handshake. So from 0.0.0.18 the network task does TLS itself:
   `*Set WEBKIT_TLS_LOG 1` writes each connection's protocol and suite to
   the network task's log (`<Wimp$ScrapDir>.WebKitNet<n>`).
 
+## The GPU, through RISC3D (from 0.0.0.21)
+
+Where RISC3D has a GPU driver (Linux3D on RISC OS on Linux, V3DRender on
+a Pi 4 running RISC OS), WebKit's compositor uses it:
+
+- **What the GPU does:** it puts a page's layers together (TextureMapper,
+  OpenGL ES 2 through riscos-mesa's EGL). Text and pictures inside each
+  layer are still painted by the processor (cairo) and handed to the GPU
+  as textures. So what gains is what moves layers about: 3D transforms,
+  CSS animations and transitions of transform and opacity, and, with
+  `always`, scrolling.
+- **How a frame reaches the screen:** the web task draws off screen and
+  reads the finished frame back into shared memory
+  (`AcceleratedSurfaceDMABuf`'s shared-memory target, which WebKit has for
+  displays without DMA-BUF); the browser task plots it with cairo as it
+  plots any update, and makes no OpenGL calls itself.
+- **Who decides:** `riscos_mesa_pick_renderer` (riscos-mesa 20.3.5-19 and
+  later) says whether an OpenGL ES 2 context would be RISC3D's. If not,
+  nothing changes: OpenGL in software is far slower than cairo here (the
+  GPU test page in the emulator: 0.4 frames a second forced through
+  software OpenGL, 7 to 11 painted by cairo).
+- **`MiniBrowser$GPU`** (a system variable, set before starting):
+  - unset: pages that ask for layers are put together by the GPU, the
+    rest painted as before (WebKitGTK's "on demand");
+  - `always`: every page;
+  - `off`: never;
+  - `force`: as `always`, even when riscos-mesa would draw in software
+    (for testing the path where there is no GPU).
+- **The logs:** the browser's Log has a line starting "GPU:" saying which
+  of these it is; the web task's log names the renderer
+  ("GPU: pages are put together by V3D ...") when the first composited
+  frame is set up, and with `WEBKIT_POLL_STATS` what reading frames back
+  costs, every 100 frames.
+- **`!Strada.Test.gpu`** (linked from the test page): three moving boxes
+  and scripted scrolling, each timed for 5 seconds, to compare the
+  settings.
+- **Built with** riscos-mesa 20.3.5-21's devkit; `libMesaGPU` (Mesa
+  26.1.6's driver for the Pi 4's GPU, which RISC3D reaches through
+  V3DRender) is linked in (`-Wl,-u,riscos_mesa_gpu -lMesaGPU`), 20 MB of
+  code: the split build's code area is now 120 MB of RISC OS's 128 MB
+  limit for one dynamic area.
+- **In the source:** `platform/graphics/riscos/PlatformDisplayRISCOS.h`
+  (the switch, `riscos_webkit_gpu_mode`, and EGL started only when it is
+  on), `egl/GLContext.cpp` (no sharing context: riscos-mesa keeps contexts
+  that share in software; a pbuffer if a surfaceless context is refused),
+  `UIProcess/gtk/HardwareAccelerationManager.cpp` and
+  `AcceleratedBackingStoreDMABuf.cpp` (shared memory mode),
+  `WebProcess/WebPage/dmabuf/AcceleratedSurfaceDMABuf.cpp` (the log lines;
+  RGBA read-back and a swap where BGRA is refused).
+- **Not there:** WebGL (it needs ANGLE built), video frames as textures,
+  frames shown without the read-back (RISC3D's overlays).
+- **Tested:** only the path itself, in the emulator, forced through
+  software OpenGL. Not yet with a GPU.
+
 ## Downloads (from 0.0.0.20)
 
 Up to 0.0.0.19 a download went nowhere: WebKit's default is the user's
@@ -672,8 +726,8 @@ shortens long addresses in the middle (`Tools/MiniBrowser/gtk/BrowserTab.c`).
   - IPC (`ConnectionUnix.cpp`): attachments as handles in the message
     (sockets released and adopted, shared memory by name), messages sent
     whole with `send()`; `*Set WEBKIT_IPC_TRACE 1` logs every message;
-  - `platform/graphics/riscos/PlatformDisplayRISCOS.h`: a display with
-    no EGL (drawing is in software);
+  - `platform/graphics/riscos/PlatformDisplayRISCOS.h`: a display that
+    starts EGL only where RISC3D has a GPU (see "The GPU, through RISC3D");
   - `*Set WEBKIT_LOG_LOADS 1` logs every load as it starts and ends,
     `*Set WEBKIT_LOG_FAILED_LOADS 1` just failed ones and why
     (`NetworkResourceLoader.cpp`);

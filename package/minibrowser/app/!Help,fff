@@ -13,6 +13,11 @@ it.
 
 In this build:
  - JavaScript with WebKit's JIT (*Set MiniBrowser$NoJIT 1 turns it off).
+ - The GPU: with !RISC3D installed and a GPU driver in it (a Pi 4, or RISC OS
+   on Linux), pages that move layers about (3D transforms, animations) are
+   put together by the GPU. *Set MiniBrowser$GPU always, before starting,
+   for every page; *Set MiniBrowser$GPU off for never. The Log's "GPU:" line
+   says which. Test.gpu, from the test page, times it.
  - Downloads: a Save box opens; drag its icon to a directory display, or
    type a full name. The bar at the top shows progress and, at the end, a
    button that opens the directory.

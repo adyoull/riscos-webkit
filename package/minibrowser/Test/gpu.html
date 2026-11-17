@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Strada: GPU test</title>
+<style>
+body { font-family: sans-serif; margin: 1em 2em; }
+#stage { position: relative; height: 260px; border: 1px solid #888; overflow: hidden; background: #eef; perspective: 600px; }
+.card { position: absolute; width: 180px; height: 180px; top: 40px; border-radius: 12px; color: white; font-size: 28px;
+  display: flex; align-items: center; justify-content: center; will-change: transform; }
+#a { left: 60px; background: linear-gradient(135deg, #c33, #f93); animation: spin 4s linear infinite; }
+#b { left: 300px; background: linear-gradient(135deg, #36c, #3cc); animation: slide 3s ease-in-out infinite alternate; }
+#c { left: 540px; background: linear-gradient(135deg, #393, #cc3); animation: fade 2s ease-in-out infinite alternate; }
+@keyframes spin { from { transform: rotate3d(0.3, 1, 0.2, 0deg); } to { transform: rotate3d(0.3, 1, 0.2, 360deg); } }
+@keyframes slide { from { transform: translateX(0) scale(0.8); } to { transform: translateX(220px) scale(1.1); } }
+@keyframes fade { from { opacity: 0.15; } to { opacity: 1; } }
+table { border-collapse: collapse; margin: 1em 0; }
+td, th { border: 1px solid #888; padding: 0.3em 0.8em; text-align: left; }
+.filler p { margin: 0.6em 0; }
+.swatch { height: 80px; margin: 0.5em 0; background: linear-gradient(90deg, #fc6, #6cf, #c6f); }
+</style>
+</head>
+<body>
+<h1>GPU test</h1>
+<p>Three moving boxes (a 3D turn, a slide and a fade), then the page scrolled by a script.
+Each is timed for 5 seconds. Run it once as Strada starts by default, once after
+<code>*Set MiniBrowser$GPU always</code> and once after <code>*Set MiniBrowser$GPU off</code>
+(set the variable before starting Strada), and compare. The first line of the browser's
+Log says which way it is running.</p>
+<div id="stage"><div class="card" id="a">3D</div><div class="card" id="b">slide</div><div class="card" id="c">fade</div></div>
+<p><button id="go">Run the test</button> <span id="state"></span></p>
+<table>
+<tr><th>Test</th><th>Frames in 5 s</th><th>Each frame</th><th>Longest</th></tr>
+<tr><td>Moving boxes</td><td id="r1f">-</td><td id="r1a">-</td><td id="r1m">-</td></tr>
+<tr><td>Scrolling</td><td id="r2f">-</td><td id="r2a">-</td><td id="r2m">-</td></tr>
+</table>
+<div class="filler" id="filler"></div>
+<script>
+var filler = document.getElementById('filler');
+for (var i = 1; i <= 120; i++) {
+  var p = document.createElement('p');
+  p.textContent = i + '. The quick brown fox jumps over the lazy dog. Pack my box with five dozen liquor jugs. ' +
+    'Sphinx of black quartz, judge my vow. How vexingly quick daft zebras jump.';
+  filler.appendChild(p);
+  if (i % 10 == 0) { var d = document.createElement('div'); d.className = 'swatch'; filler.appendChild(d); }
+}
+function time(seconds, each, done) {
+  var start = performance.now(), last = start, frames = 0, longest = 0;
+  function frame(now) {
+    frames++;
+    if (now - last > longest) longest = now - last;
+    last = now;
+    each(now - start);
+    if (now - start < seconds * 1000) requestAnimationFrame(frame);
+    else done(frames, (now - start) / frames, longest);
+  }
+  requestAnimationFrame(frame);
+}
+function show(row, frames, average, longest) {
+  document.getElementById(row + 'f').textContent = frames;
+  document.getElementById(row + 'a').textContent = average.toFixed(1) + ' ms (' + (1000 / average).toFixed(1) + ' a second)';
+  document.getElementById(row + 'm').textContent = longest.toFixed(0) + ' ms';
+}
+document.getElementById('go').onclick = function () {
+  var state = document.getElementById('state');
+  state.textContent = 'Moving boxes...';
+  time(5, function () { }, function (f, a, m) {
+    show('r1', f, a, m);
+    state.textContent = 'Scrolling...';
+    var down = true;
+    time(5, function () {
+      var limit = document.documentElement.scrollHeight - window.innerHeight;
+      if (window.scrollY >= limit - 1) down = false;
+      if (window.scrollY <= 0) down = true;
+      window.scrollBy(0, down ? 40 : -40);
+    }, function (f, a, m) {
+      window.scrollTo(0, 0);
+      show('r2', f, a, m);
+      state.textContent = 'Done.';
+    });
+  });
+};
+if (location.hash == '#run') window.onload = function () { setTimeout(function () { document.getElementById('go').click(); }, 3000); };
+</script>
+</body>
+</html>
