@@ -163,6 +163,28 @@ Each task's slot went from 139,280K to 73,536K; the heaps are 28 MB for all thre
 
 In all, about 520 MB to about 300 MB for the three tasks.
 
+**From 0.0.0.23 (riscos-unixlib-web 5.0.3.9-web11, W29 and W30)** each
+task's anonymous memory and its threads' stacks are in a dynamic area the
+task owns, "MiniBrowser mmap" (96 MB of address space each), instead of
+ARMEABISupport's mmap#N and stack areas:
+
+- the area goes when the task ends, so nothing is left behind (before,
+  every run left mmap#N areas, one on the owner's Pi still holding 21 MB);
+- pages are claimed when mapped, so no abort handler maps them in on first
+  touch;
+- protection is real: the JIT pool's guard pages, and each thread stack's
+  guard page, have no memory behind them, so running off the end of a
+  stack or a buffer stops the task at once instead of writing over other
+  memory; stacks aren't executable.
+
+In the kit with the GPU test page, the three areas held 25.6, 11.3 and
+9.2 MB, and the three mmap#N areas ARMEABISupport still makes (shared
+memory between the tasks) held 1.4 MB; after Quit only those three empty
+mmap#N areas were left. The main thread's stack and the signal stack stay
+in ARMEABISupport's "UnixLib stacks". `*Set UnixLib$MMap armeabi` before
+starting Strada gives the old way, to compare. When a task's area is
+full, further memory comes from ARMEABISupport as before.
+
 ## Speed
 
 - **The tasks don't sleep while they're talking.** riscos-gtk's main loop
