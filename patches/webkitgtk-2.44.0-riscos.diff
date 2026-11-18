@@ -13904,8 +13904,8 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserPlaces.h webkitgtk-
 +G_END_DECLS
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserRISCOS.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserRISCOS.c
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserRISCOS.c	1970-01-01 01:00:00.000000000 +0100
-+++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserRISCOS.c	2026-11-18 08:45:08.203876713 +0000
-@@ -0,0 +1,345 @@
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserRISCOS.c	2026-11-18 10:11:45.039535908 +0000
+@@ -0,0 +1,377 @@
 +/*
 + * BrowserRISCOS: the parts of Strada's front end that are about RISC OS
 + * itself (see BrowserRISCOS.h).
@@ -13929,12 +13929,10 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserRISCOS.c webkitgtk-
 +   '-' and '_' (no spaces: the Style Guide's Save box refuses them), at most
 +   24 characters. In Unix form, as the Save box (GtkFileChooserNative)
 +   takes it. */
-+static char *leafForPage(WebKitWebView *webView)
++static char *leafFor(const char *title, const char *uri)
 +{
-+    const char *title = webkit_web_view_get_title(webView);
 +    char *host = NULL;
 +    if (!title || !*title) {
-+        const char *uri = webkit_web_view_get_uri(webView);
 +        GUri *parsed = uri ? g_uri_parse(uri, G_URI_FLAGS_NONE, NULL) : NULL;
 +        if (parsed) {
 +            host = g_strdup(g_uri_get_host(parsed));
@@ -13958,6 +13956,11 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserRISCOS.c webkitgtk-
 +        g_string_append(leaf, "Page");
 +    g_free(host);
 +    return g_string_free(leaf, FALSE);
++}
++
++static char *leafForPage(WebKitWebView *webView)
++{
++    return leafFor(webkit_web_view_get_title(webView), webkit_web_view_get_uri(webView));
 +}
 +
 +static void setFileType(const char *unixPath, int type)
@@ -14004,22 +14007,51 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserRISCOS.c webkitgtk-
 +    g_object_unref(chooser);
 +}
 +
-+static void askWhereToSave(GtkWindow *parent, WebKitWebView *webView, GBytes *data, int filetype)
++static void askWhereToSaveNamed(GtkWindow *parent, const char *leaf, GBytes *data, int filetype)
 +{
 +    PageSave *save = g_new0(PageSave, 1);
 +    save->data = data;
 +    save->filetype = filetype;
-+    GtkFileChooserNative *chooser = gtk_file_chooser_native_new(filetype == RISCOS_FILETYPE_TEXT ? "Save as text" : "Save page",
++    GtkFileChooserNative *chooser = gtk_file_chooser_native_new(filetype == RISCOS_FILETYPE_TEXT ? "Save as text"
++        : filetype == RISCOS_FILETYPE_URI ? "Save link" : "Save page",
 +        parent, GTK_FILE_CHOOSER_ACTION_SAVE, "Save", "Cancel");
 +    /* The extension gives the Save box the right file icon (HTML, Text);
 +       RISC OS shows it as /html, /txt. The type is set after saving too. */
-+    char *leaf = leafForPage(webView);
-+    char *name = g_strconcat(leaf, filetype == RISCOS_FILETYPE_TEXT ? ".txt" : ".html", NULL);
++    char *name = g_strconcat(leaf, filetype == RISCOS_FILETYPE_TEXT ? ".txt"
++        : filetype == RISCOS_FILETYPE_HTML ? ".html" : "", NULL);
 +    gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(chooser), name);
 +    g_free(name);
-+    g_free(leaf);
 +    g_signal_connect(chooser, "response", G_CALLBACK(pageSaveChosen), save);
 +    gtk_native_dialog_show(GTK_NATIVE_DIALOG(chooser));
++}
++
++static void askWhereToSave(GtkWindow *parent, WebKitWebView *webView, GBytes *data, int filetype)
++{
++    char *leaf = leafForPage(webView);
++    askWhereToSaveNamed(parent, leaf, data, filetype);
++    g_free(leaf);
++}
++
++/* A link as a URI file (AcornURI's &F91: "URI" and the version, then the
++   address, then its title), which RISC OS opens in the user's browser
++   when double-clicked, and which can be kept on the pinboard. */
++void browser_riscos_save_link(GtkWindow *parent, const char *uri, const char *title)
++{
++    if (!uri || !*uri)
++        return;
++    GString *file = g_string_new("URI\t100\n\t# Saved by Strada\n\t");
++    g_string_append(file, uri);
++    g_string_append_c(file, '\n');
++    if (title && *title) {
++        g_string_append_c(file, '\t');
++        for (const char *p = title; *p; p++)
++            g_string_append_c(file, *p == '\n' || *p == '\r' ? ' ' : *p);
++        g_string_append_c(file, '\n');
++    }
++    char *leaf = leafFor(title, uri);
++    gsize length = file->len;
++    askWhereToSaveNamed(parent, leaf, g_bytes_new_take(g_string_free(file, FALSE), length), RISCOS_FILETYPE_URI);
++    g_free(leaf);
 +}
 +
 +typedef struct {
@@ -14253,8 +14285,8 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserRISCOS.c webkitgtk-
 +#endif
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserRISCOS.h webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserRISCOS.h
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserRISCOS.h	1970-01-01 01:00:00.000000000 +0100
-+++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserRISCOS.h	2026-11-18 07:34:19.427548258 +0000
-@@ -0,0 +1,44 @@
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserRISCOS.h	2026-11-18 10:11:45.041827004 +0000
+@@ -0,0 +1,47 @@
 +/*
 + * BrowserRISCOS: the parts of Strada's front end that are about RISC OS
 + * itself, following the RISC OS Style Guide (Issue 3, 2015): saving a page
@@ -14280,6 +14312,9 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserRISCOS.h webkitgtk-
 +   F3 / ^S) or its words as a Text file (asText TRUE, ^F3), from a Save box. */
 +void browser_riscos_save_page(GtkWindow *parent, WebKitWebView *webView, gboolean asText);
 +
++/* A link saved as a URI file (&F91), from a Save box */
++void browser_riscos_save_link(GtkWindow *parent, const char *uri, const char *title);
++
 +/* The page's source, in the user's text editor (F8): written to the scrap
 +   directory as Text and run, as NetSurf does. */
 +void browser_riscos_view_source(WebKitWebView *webView);
@@ -14301,7 +14336,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserRISCOS.h webkitgtk-
 +G_END_DECLS
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c	2024-03-16 06:45:51.328670000 +0000
-+++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c	2026-11-11 19:44:40.127563120 +0000
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c	2026-11-18 10:11:04.251858128 +0000
 @@ -30,6 +30,9 @@
  
  #include "BrowserSearchBox.h"
@@ -14322,16 +14357,50 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.4
      GtkWidget *titleAudioButton;
      GtkWidget *titleCloseButton;
  };
-@@ -104,8 +110,40 @@
+@@ -99,13 +105,74 @@
+     return originStr;
+ }
+ 
++#ifdef __riscos__
++/* riscos: a page with no title (a text file, a picture) is named after the
++   last part of its address (else its host), not left with the last page's */
++static char *untitledName(WebKitWebView *webView)
++{
++    const char *uri = webkit_web_view_get_uri(webView);
++    if (!uri || !*uri)
++        return NULL;
++    GUri *parsed = g_uri_parse(uri, G_URI_FLAGS_NONE, NULL);
++    char *name = NULL;
++    if (parsed) {
++        const char *path = g_uri_get_path(parsed);
++        const char *leaf = path ? strrchr(path, '/') : NULL;
++        if (leaf && leaf[1])
++            name = g_uri_unescape_string(leaf + 1, NULL);
++        else if (g_uri_get_host(parsed) && *g_uri_get_host(parsed))
++            name = g_strdup(g_uri_get_host(parsed));
++        g_uri_unref(parsed);
++    }
++    return name ? name : g_strdup(uri);
++}
++#endif
++
+ static void titleChanged(WebKitWebView *webView, GParamSpec *pspec, BrowserTab *tab)
+ {
      const char *title = webkit_web_view_get_title(webView);
++#ifdef __riscos__
++    char *untitled = NULL;
++    if ((!title || !*title) && !webkit_web_view_is_loading(webView))
++        title = untitled = untitledName(webView);
++#endif
      if (title && *title)
          gtk_label_set_text(GTK_LABEL(tab->titleLabel), title);
 +#ifdef __riscos__
 +    /* riscos: the whole title when the pointer rests on a tab */
 +    gtk_widget_set_tooltip_text(tab->titleBox, title && *title ? title : NULL);
++    g_free(untitled);
 +#endif
-+}
-+
+ }
+ 
 +#if defined(__riscos__) && !GTK_CHECK_VERSION(3, 98, 0)
 +/* riscos: the site's icon on its tab (the address bar shows the padlock);
 +   the spinner takes its place while the page loads */
@@ -14352,8 +14421,8 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.4
 +    gtk_widget_set_visible(tab->titleIcon, icon != NULL);
 +    if (icon)
 +        g_object_unref(icon);
- }
- 
++}
++
 +static void faviconChanged(WebKitWebView *webView, GParamSpec *pspec, BrowserTab *tab)
 +{
 +    showTitleIcon(tab);
@@ -14363,7 +14432,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.4
  static void isLoadingChanged(WebKitWebView *webView, GParamSpec *paramSpec, BrowserTab *tab)
  {
      if (webkit_web_view_is_loading(webView)) {
-@@ -115,6 +153,9 @@
+@@ -115,6 +182,9 @@
          gtk_spinner_stop(GTK_SPINNER(tab->titleSpinner));
          gtk_widget_hide(tab->titleSpinner);
      }
@@ -14373,7 +14442,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.4
  }
  
  static gboolean decidePolicy(WebKitWebView *webView, WebKitPolicyDecision *decision, WebKitPolicyDecisionType decisionType, BrowserTab *tab)
-@@ -136,6 +177,15 @@
+@@ -136,6 +206,15 @@
  #if !GTK_CHECK_VERSION(3, 98, 5)
  static void removeChildIfInfoBar(GtkWidget *child, GtkContainer *tab)
  {
@@ -14389,7 +14458,21 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.4
      if (GTK_IS_INFO_BAR(child))
          gtk_container_remove(tab, child);
  }
-@@ -619,6 +669,22 @@
+@@ -143,6 +222,13 @@
+ 
+ static void loadChanged(WebKitWebView *webView, WebKitLoadEvent loadEvent, BrowserTab *tab)
+ {
++#ifdef __riscos__
++    /* riscos: the untitled page's name, now its address is final */
++    if (loadEvent == WEBKIT_LOAD_FINISHED) {
++        titleChanged(webView, NULL, tab);
++        return;
++    }
++#endif
+     if (loadEvent != WEBKIT_LOAD_STARTED)
+         return;
+ 
+@@ -619,6 +705,22 @@
      gtk_widget_show(overlay);
  #endif
  
@@ -14412,7 +14495,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.4
      tab->statusLabel = gtk_label_new(NULL);
      gtk_widget_set_halign(tab->statusLabel, GTK_ALIGN_START);
      gtk_widget_set_valign(tab->statusLabel, GTK_ALIGN_END);
-@@ -627,6 +693,7 @@
+@@ -627,6 +729,7 @@
      gtk_widget_set_margin_top(tab->statusLabel, 1);
      gtk_widget_set_margin_bottom(tab->statusLabel, 1);
      gtk_overlay_add_overlay(GTK_OVERLAY(overlay), tab->statusLabel);
@@ -14420,7 +14503,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.4
  
      tab->fullScreenMessageLabel = gtk_label_new(NULL);
      gtk_widget_set_halign(tab->fullScreenMessageLabel, GTK_ALIGN_CENTER);
-@@ -651,6 +718,13 @@
+@@ -651,6 +754,13 @@
      gtk_container_add(GTK_CONTAINER(overlay), GTK_WIDGET(tab->webView));
      gtk_widget_show(GTK_WIDGET(tab->webView));
  #endif
@@ -14434,7 +14517,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.4
  
      tab->titleBox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
  
-@@ -665,8 +739,19 @@
+@@ -665,8 +775,19 @@
      gtk_box_pack_start(GTK_BOX(hbox), tab->titleSpinner, FALSE, FALSE, 0);
  #endif
  
@@ -14454,7 +14537,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.4
      gtk_label_set_single_line_mode(GTK_LABEL(tab->titleLabel), TRUE);
  #if GTK_CHECK_VERSION(3, 98, 5)
      gtk_box_append(GTK_BOX(hbox), tab->titleLabel);
-@@ -763,8 +848,70 @@
+@@ -763,8 +884,70 @@
              G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY));
  }
  
@@ -14526,7 +14609,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.4
      if (g_str_equal(uri, "about:gpu"))
          return g_strdup("webkit://gpu");
  
-@@ -816,8 +963,13 @@
+@@ -816,8 +999,13 @@
  {
      g_return_if_fail(BROWSER_IS_TAB(tab));
  
@@ -14542,7 +14625,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.4
  void browser_tab_toggle_inspector(BrowserTab *tab)
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c	2024-03-16 06:45:51.328670000 +0000
-+++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c	2026-11-18 07:45:36.412714663 +0000
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c	2026-11-18 10:23:34.653593223 +0000
 @@ -33,6 +33,12 @@
  #include "BrowserDownloadsBar.h"
  #include "BrowserSettingsDialog.h"
@@ -14606,7 +14689,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  static void webViewURIChanged(WebKitWebView *webView, GParamSpec *pspec, BrowserWindow *window)
  {
      char *externalURI = getExternalURI(webkit_web_view_get_uri(webView));
-@@ -152,6 +180,9 @@
+@@ -152,12 +180,20 @@
      gtk_entry_set_text(GTK_ENTRY(window->uriEntry), externalURI ? externalURI : "");
  #endif
      g_free(externalURI);
@@ -14616,7 +14699,19 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  }
  
  static void webViewTitleChanged(WebKitWebView *webView, GParamSpec *pspec, BrowserWindow *window)
-@@ -379,6 +410,9 @@
+ {
+     const char *title = webkit_web_view_get_title(webView);
+-    if (!title)
++#ifdef __riscos__
++    /* riscos: a page with no title (text, a picture): its address */
++    if (!title || !*title)
++        title = webkit_web_view_get_uri(webView);
++#endif
++    if (!title || !*title)
+         title = defaultWindowTitle;
+     char *privateTitle = NULL;
+     if (webkit_web_view_is_controlled_by_automation(webView))
+@@ -379,6 +415,9 @@
  {
      BrowserWindow *window = BROWSER_WINDOW(userData);
      browserWindowSaveSession(window);
@@ -14626,7 +14721,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  
      GSList *webViews = NULL;
      int n = gtk_notebook_get_n_pages(GTK_NOTEBOOK(window->notebook));
-@@ -402,6 +436,15 @@
+@@ -402,6 +441,15 @@
  static void webViewClose(WebKitWebView *webView, BrowserWindow *window)
  {
      int tabsCount = gtk_notebook_get_n_pages(GTK_NOTEBOOK(window->notebook));
@@ -14642,7 +14737,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
      if (tabsCount == 1) {
  #if GTK_CHECK_VERSION(3, 98, 4)
          gtk_window_destroy(GTK_WINDOW(window));
-@@ -508,10 +551,84 @@
+@@ -508,10 +556,84 @@
      return FALSE;
  }
  
@@ -14727,7 +14822,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  }
  
  static gboolean webViewDecidePolicy(WebKitWebView *webView, WebKitPolicyDecision *decision, WebKitPolicyDecisionType decisionType, BrowserWindow *window)
-@@ -548,6 +665,13 @@
+@@ -548,6 +670,13 @@
  
  static void webViewMouseTargetChanged(WebKitWebView *webView, WebKitHitTestResult *hitTestResult, guint mouseModifiers, BrowserWindow *window)
  {
@@ -14741,7 +14836,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
      if (!webkit_hit_test_result_context_is_link(hitTestResult)) {
          browserWindowSetStatusText(window, NULL);
          return;
-@@ -637,6 +761,44 @@
+@@ -637,6 +766,44 @@
      browserWindowUpdateZoomActions(window);
  }
  
@@ -14786,7 +14881,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  static void updateUriEntryIcon(BrowserWindow *window)
  {
      GtkEntry *entry = GTK_ENTRY(window->uriEntry);
-@@ -649,6 +811,7 @@
+@@ -649,6 +816,7 @@
      else
          gtk_entry_set_icon_from_icon_name(entry, GTK_ENTRY_ICON_PRIMARY, "document-new");
  }
@@ -14794,7 +14889,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  
  static void faviconChanged(WebKitWebView *webView, GParamSpec *paramSpec, BrowserWindow *window)
  {
-@@ -752,6 +915,9 @@
+@@ -752,6 +920,9 @@
  #endif
      GAction *action = g_action_map_lookup_action(G_ACTION_MAP(window), "stop-load");
      g_simple_action_set_enabled(G_SIMPLE_ACTION(action), isLoading);
@@ -14804,7 +14899,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  }
  
  static void zoomInCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
-@@ -770,6 +936,25 @@
+@@ -770,6 +941,25 @@
      webkit_web_view_set_zoom_level(webView, defaultZoomLevel);
  }
  
@@ -14830,7 +14925,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  static void searchCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
  {
      browser_tab_start_search(BROWSER_WINDOW(userData)->activeTab);
-@@ -783,7 +968,13 @@
+@@ -783,7 +973,13 @@
          return;
  
      browser_window_append_view(window, WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,
@@ -14844,7 +14939,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  #if GTK_CHECK_VERSION(3, 98, 0)
          "network-session", window->networkSession,
  #endif
-@@ -847,8 +1038,79 @@
+@@ -847,7 +1043,109 @@
  static void focusLocationBar(GSimpleAction *action, GVariant *parameter, gpointer userData)
  {
      gtk_widget_grab_focus(BROWSER_WINDOW(userData)->uriEntry);
@@ -14857,16 +14952,27 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
 +
 +#ifdef __riscos__
 +/* riscos: the RISC OS ways in (BrowserRISCOS.c) */
++/* A Save box chosen from a Wimp menu opens once the menu has gone (a
++   click that closes a menu would close the box, a transient one, too) */
++static gboolean savePageLater(gpointer data)
++{
++    BrowserWindow *window = BROWSER_WINDOW(data);
++    gboolean asText = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(window), "strada-save-as-text"));
++    browser_riscos_save_page(GTK_WINDOW(window), browser_tab_get_web_view(window->activeTab), asText);
++    g_object_unref(window);
++    return G_SOURCE_REMOVE;
++}
++
 +static void savePageCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
 +{
-+    BrowserWindow *window = BROWSER_WINDOW(userData);
-+    browser_riscos_save_page(GTK_WINDOW(window), browser_tab_get_web_view(window->activeTab), FALSE);
++    g_object_set_data(G_OBJECT(userData), "strada-save-as-text", GINT_TO_POINTER(FALSE));
++    g_timeout_add(150, savePageLater, g_object_ref(userData));
 +}
 +
 +static void saveTextCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
 +{
-+    BrowserWindow *window = BROWSER_WINDOW(userData);
-+    browser_riscos_save_page(GTK_WINDOW(window), browser_tab_get_web_view(window->activeTab), TRUE);
++    g_object_set_data(G_OBJECT(userData), "strada-save-as-text", GINT_TO_POINTER(TRUE));
++    g_timeout_add(150, savePageLater, g_object_ref(userData));
 +}
 +
 +static void viewSourceCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
@@ -14877,8 +14983,8 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
 +static void helpCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
 +{
 +    browser_riscos_show_help();
- }
- 
++}
++
 +static void openInNewTab(BrowserWindow *window, const char *uri)
 +{
 +    WebKitWebView *webView = browser_tab_get_web_view(window->activeTab);
@@ -14913,18 +15019,37 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
 +    g_free(uri);
 +}
 +
++static gboolean saveLinkLater(gpointer data)
++{
++    GtkWindow *window = GTK_WINDOW(data);
++    GVariant *link = g_object_get_data(G_OBJECT(window), "strada-save-link");
++    if (link) {
++        const char *uri = NULL, *title = NULL;
++        g_variant_get(link, "(&s&s)", &uri, &title);
++        browser_riscos_save_link(window, uri, title);
++    }
++    g_object_set_data(G_OBJECT(window), "strada-save-link", NULL);
++    g_object_unref(window);
++    return G_SOURCE_REMOVE;
++}
++
++static void saveLinkCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
++{
++    g_object_set_data_full(G_OBJECT(userData), "strada-save-link", g_variant_ref(parameter), (GDestroyNotify)g_variant_unref);
++    g_timeout_add(150, saveLinkLater, g_object_ref(userData));
++}
++
 +static void openDroppedAddress(GtkWindow *gtkWindow, const char *address)
 +{
 +    BrowserWindow *window = BROWSER_WINDOW(gtkWindow);
 +    webkit_web_view_load_uri(browser_tab_get_web_view(window->activeTab), address);
 +    gtk_window_present(gtkWindow);
-+}
+ }
 +#endif
-+
+ 
  static void reloadPage(GSimpleAction *action, GVariant *parameter, gpointer userData)
  {
-     WebKitWebView *webView = browser_tab_get_web_view(BROWSER_WINDOW(userData)->activeTab);
-@@ -873,7 +1135,13 @@
+@@ -873,7 +1171,13 @@
  {
      BrowserWindow *window = BROWSER_WINDOW(userData);
      WebKitWebView *webView = browser_tab_get_web_view(window->activeTab);
@@ -14938,7 +15063,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  }
  
  static void toggleFullScreen(GSimpleAction *action, GVariant *parameter, gpointer userData)
-@@ -1025,6 +1293,9 @@
+@@ -1025,6 +1329,9 @@
  
      g_clear_object(&window->editActionGroup);
      g_clear_pointer(&window->sessionFile, g_free);
@@ -14948,7 +15073,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  
      G_OBJECT_CLASS(browser_window_parent_class)->finalize(gObject);
  }
-@@ -1052,6 +1323,12 @@
+@@ -1052,6 +1359,12 @@
      TOOLBAR_BUTTON_MENU
  } ToolbarButtonType;
  
@@ -14961,7 +15086,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  static GtkWidget *addToolbarButton(GtkWidget *box, ToolbarButtonType type, const char *iconName, const char *actionName)
  {
      GtkWidget *button;
-@@ -1060,7 +1337,7 @@
+@@ -1060,7 +1373,7 @@
  #if GTK_CHECK_VERSION(3, 98, 5)
          button = gtk_button_new_from_icon_name(iconName);
  #else
@@ -14970,7 +15095,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  #endif
          break;
      case TOOLBAR_BUTTON_TOGGLE:
-@@ -1068,7 +1345,7 @@
+@@ -1068,7 +1381,7 @@
  #if GTK_CHECK_VERSION(3, 98, 5)
          gtk_button_set_icon_name(GTK_BUTTON(button), iconName);
  #else
@@ -14979,7 +15104,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  #endif
          break;
      case TOOLBAR_BUTTON_MENU:
-@@ -1076,7 +1353,7 @@
+@@ -1076,7 +1389,7 @@
  #if GTK_CHECK_VERSION(3, 98, 5)
          gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(button), iconName);
  #else
@@ -14988,7 +15113,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  #endif
  
          break;
-@@ -1250,6 +1527,282 @@
+@@ -1250,6 +1563,310 @@
  #endif
  }
  
@@ -15216,6 +15341,24 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
 +static gboolean webViewContextMenu(WebKitWebView *webView, WebKitContextMenu *menu, GdkEvent *event, WebKitHitTestResult *hitTest, BrowserWindow *window)
 +#endif
 +{
++    /* riscos: no Inspect Element (the inspector doesn't run here), nor the
++       separator before it */
++    {
++        GList *items = webkit_context_menu_get_items(menu);
++        WebKitContextMenuItem *previous = NULL;
++        for (GList *l = items; l;) {
++            GList *next = l->next;
++            WebKitContextMenuItem *item = l->data;
++            if (webkit_context_menu_item_get_stock_action(item) == WEBKIT_CONTEXT_MENU_ACTION_INSPECT_ELEMENT) {
++                if (previous && webkit_context_menu_item_is_separator(previous))
++                    webkit_context_menu_remove(menu, previous);
++                webkit_context_menu_remove(menu, item);
++                break;
++            }
++            previous = item;
++            l = next;
++        }
++    }
 +    /* riscos-gtk's Menu click can reach WebKit with a position that hits the
 +       page rather than the link the pointer is over (the status bar shows
 +       that link): use the link last hovered over */
@@ -15228,10 +15371,14 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
 +            linkLabel = webkit_hit_test_result_get_link_title(hitTest);
 +
 +        GAction *newTab = g_action_map_lookup_action(G_ACTION_MAP(window), "open-in-new-tab");
-+        webkit_context_menu_insert(menu, webkit_context_menu_item_new_from_gaction(newTab, "Open Link in New Tab", g_variant_new_string(linkURI)), 0);
++        webkit_context_menu_insert(menu, webkit_context_menu_item_new_from_gaction(newTab, "Open link in new tab", g_variant_new_string(linkURI)), 0);
 +        GAction *bookmark = g_action_map_lookup_action(G_ACTION_MAP(window), "bookmark-link");
 +        webkit_context_menu_append(menu, webkit_context_menu_item_new_separator());
-+        webkit_context_menu_append(menu, webkit_context_menu_item_new_from_gaction(bookmark, "Bookmark Link", g_variant_new("(ss)", linkURI, linkLabel ? linkLabel : "")));
++        webkit_context_menu_append(menu, webkit_context_menu_item_new_from_gaction(bookmark, "Bookmark link", g_variant_new("(ss)", linkURI, linkLabel ? linkLabel : "")));
++        /* riscos: the link as a URI file, to keep in a directory or on the
++           pinboard (double-clicked, it opens in the user's browser) */
++        GAction *saveLink = g_action_map_lookup_action(G_ACTION_MAP(window), "save-link");
++        webkit_context_menu_append(menu, webkit_context_menu_item_new_from_gaction(saveLink, "Save link as URI file...", g_variant_new("(ss)", linkURI, linkLabel ? linkLabel : "")));
 +    }
 +    appendStradaMenuItems(window, webView, menu);
 +    return FALSE;
@@ -15266,12 +15413,18 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
 +{
 +    browserWindowRefreshPlacesMenus(window);
 +}
++
++static gboolean menuButtonPressed(GtkWidget *button, GdkEvent *event, BrowserWindow *window)
++{
++    browserWindowRefreshPlacesMenus(window);
++    return FALSE;
++}
 +#endif
 +
  static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint tabIndex, BrowserWindow *window)
  {
      if (window->activeTab == tab)
-@@ -1292,6 +1845,11 @@
+@@ -1292,6 +1909,11 @@
      g_signal_connect(webView, "load-failed", G_CALLBACK(webViewLoadFailed), window);
      g_signal_connect(webView, "decide-policy", G_CALLBACK(webViewDecidePolicy), window);
      g_signal_connect(webView, "mouse-target-changed", G_CALLBACK(webViewMouseTargetChanged), window);
@@ -15283,7 +15436,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
      g_signal_connect(webView, "notify::zoom-level", G_CALLBACK(webViewZoomLevelChanged), window);
      g_signal_connect(webView, "notify::favicon", G_CALLBACK(faviconChanged), window);
      g_signal_connect(webView, "enter-fullscreen", G_CALLBACK(webViewEnterFullScreen), window);
-@@ -1313,7 +1871,12 @@
+@@ -1313,13 +1935,27 @@
  
  static void browserWindowTabAddedOrRemoved(GtkNotebook *notebook, BrowserTab *tab, guint tabIndex, BrowserWindow *window)
  {
@@ -15296,9 +15449,26 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  }
  
  static void browserWindowBuildPopoverMenu(BrowserWindow *window, GtkWidget *parent)
-@@ -1341,11 +1904,47 @@
+ {
+     GMenu *menu = g_menu_new();
+     GMenu *section = g_menu_new();
++#ifdef __riscos__
++    /* riscos: a menu, not a popover: riscos-gtk shows it as a Wimp menu,
++       with each item's key on the right as the Style Guide asks */
++    g_menu_append(section, "Zoom in", "win.zoom-in");
++    g_menu_append(section, "Normal size", "win.zoom-default");
++    g_menu_append(section, "Zoom out", "win.zoom-out");
++    g_menu_append_section(menu, NULL, G_MENU_MODEL(section));
++    g_object_unref(section);
++#else
+     GMenuItem *item = g_menu_item_new("Zoom Out", "win.zoom-out");
+     g_menu_item_set_attribute(item, "verb-icon", "s", "zoom-out-symbolic");
+     g_menu_append_item(section, item);
+@@ -1340,15 +1976,60 @@
+     g_menu_append_item(menu, sectionItem);
      g_object_unref(sectionItem);
      g_object_unref(section);
++#endif
  
 +#ifdef __riscos__
 +    section = g_menu_new();
@@ -15344,7 +15514,18 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
      g_menu_append_section(menu, NULL, G_MENU_MODEL(section));
      g_object_unref(section);
  
-@@ -1358,8 +1957,12 @@
++#ifdef __riscos__
++    gtk_menu_button_set_use_popover(GTK_MENU_BUTTON(parent), FALSE);
++    gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(parent), G_MENU_MODEL(menu));
++    g_object_unref(menu);
++    /* the places submenus are brought up to date before it opens */
++    g_signal_connect(parent, "button-press-event", G_CALLBACK(menuButtonPressed), window);
++    return;
++#endif
+ #if GTK_CHECK_VERSION(3, 98, 5)
+     GtkWidget *popover = gtk_popover_menu_new_from_model(G_MENU_MODEL(menu));
+ #else
+@@ -1358,8 +2039,12 @@
      g_object_unref(menu);
  
      gtk_menu_button_set_popover(GTK_MENU_BUTTON(parent), popover);
@@ -15357,7 +15538,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  static const GActionEntry actions[] = {
      { "reload", reloadPage, NULL, NULL, NULL, { 0 } },
      { "reload-no-cache", reloadPageIgnoringCache, NULL, NULL, NULL, { 0 } },
-@@ -1375,14 +1978,83 @@
+@@ -1375,14 +2060,87 @@
      { "zoom-out", zoomOutCallback, NULL, NULL, NULL, { 0 } },
      { "zoom-default", defaultZoomCallback, NULL, NULL, NULL, { 0 } },
      { "find", searchCallback, NULL, NULL, NULL, { 0 } },
@@ -15390,6 +15571,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
 +    { "hotlist", hotlistCallback, NULL, NULL, NULL, { 0 } },
 +    { "history-page", historyPageCallback, NULL, NULL, NULL, { 0 } },
 +    { "reopen-tab", reopenTabCallback, NULL, NULL, NULL, { 0 } },
++    { "save-link", saveLinkCallback, "(ss)", NULL, NULL, { 0 } },
 +#endif
  };
  
@@ -15431,9 +15613,12 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
 +            || y < 0 || y >= toolbar.height)
 +            return FALSE;
 +    }
-+    GtkPopover *popover = gtk_menu_button_get_popover(GTK_MENU_BUTTON(window->menuButton));
-+    if (popover)
-+        gtk_popover_popup(popover);
++    /* the menu button's menu, where the pointer is (a Wimp menu opens
++       there) */
++    browserWindowRefreshPlacesMenus(window);
++    GtkMenu *popup = gtk_menu_button_get_popup(GTK_MENU_BUTTON(window->menuButton));
++    if (popup)
++        gtk_menu_popup_at_pointer(popup, (GdkEvent *)event);
 +    return TRUE;
 +}
 +#endif
@@ -15441,7 +15626,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  static void browser_window_init(BrowserWindow *window)
  {
      window->backgroundColor.red = window->backgroundColor.green = window->backgroundColor.blue = 1.0;
-@@ -1430,8 +2102,18 @@
+@@ -1430,8 +2188,18 @@
      gtk_widget_show(navigationBox);
  #endif
  
@@ -15460,7 +15645,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  
      window->uriEntry = gtk_entry_new();
      gtk_widget_set_halign(window->uriEntry, GTK_ALIGN_FILL);
-@@ -1439,6 +2121,9 @@
+@@ -1439,6 +2207,9 @@
      g_signal_connect_swapped(window->uriEntry, "activate", G_CALLBACK(activateUriEntryCallback), (gpointer)window);
      gtk_entry_set_icon_activatable(GTK_ENTRY(window->uriEntry), GTK_ENTRY_ICON_PRIMARY, FALSE);
      updateUriEntryIcon(window);
@@ -15470,7 +15655,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  #if GTK_CHECK_VERSION(3, 98, 5)
      gtk_box_append(GTK_BOX(toolbar), window->uriEntry);
  #else
-@@ -1447,8 +2132,21 @@
+@@ -1447,8 +2218,21 @@
  #endif
  
      window->reloadOrStopButton = addToolbarButton(toolbar, TOOLBAR_BUTTON_NORMAL, "view-refresh-symbolic", "win.reload-stop");
@@ -15492,7 +15677,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
      browserWindowBuildPopoverMenu(window, button);
  
      GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-@@ -1466,6 +2164,23 @@
+@@ -1466,6 +2250,23 @@
      g_signal_connect(window->notebook, "page-removed", G_CALLBACK(browserWindowTabAddedOrRemoved), window);
      gtk_notebook_set_show_tabs(GTK_NOTEBOOK(window->notebook), FALSE);
      gtk_notebook_set_show_border(GTK_NOTEBOOK(window->notebook), FALSE);
@@ -15516,7 +15701,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  #if GTK_CHECK_VERSION(3, 98, 5)
      gtk_box_append(GTK_BOX(window->mainBox), window->notebook);
      gtk_window_set_child(GTK_WINDOW(window), vbox);
-@@ -1594,6 +2309,17 @@
+@@ -1594,6 +2395,17 @@
      browser_tab_load_uri(window->activeTab, uri);
  }
  

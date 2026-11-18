@@ -420,6 +420,19 @@ parts; the keys are in `main.c` (`startup`), the menu in `BrowserWindow.c`.
   page..., View source | Bookmarks, History, Hotlist | Choices..., Help,
   Close tab. Quit is on the icon bar menu only (chapter 6). Items that open
   a dialogue box end in "...".
+- **From 0.0.0.26:** the menu button's menu is a Wimp menu (a GtkMenu, which
+  riscos-gtk turns into one) with each item's key on the right, as the
+  Guide asks, instead of a GTK popover; Menu on the toolbar opens it at the
+  pointer. **Save link as URI file...** on a link's menu: an AcornURI file
+  (&F91: `URI 100`, the address, the link's text), for a directory or the
+  pinboard. Save boxes chosen from a Wimp menu open once the menu has gone
+  (else the click closing the menu closed the transient box too). A page
+  with no title (text, a picture) is named after the last part of its
+  address on its tab and in the window's title. No Inspect Element.
+- **From 0.0.0.25:** shared memory between the tasks is in UnixLib's own
+  shared area ("UnixLib shared memory", riscos-unixlib-web W31) instead of
+  ARMEABISupport's: the same address in every task, an object freed with
+  its last reference, the area gone when the last task ends.
 - Checked in the QEMU kit (5.31-28): F3 Save box with the HTML icon, saved
   and typed &FAF; Save as text 20 KB of the test page's words, typed &FFF;
   F7 History page; F8 opened the source in Edit; ^W and the menu. Not
