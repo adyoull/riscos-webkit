@@ -14625,7 +14625,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserTab.c webkitgtk-2.4
  void browser_tab_toggle_inspector(BrowserTab *tab)
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c	2024-03-16 06:45:51.328670000 +0000
-+++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c	2026-11-18 10:23:34.653593223 +0000
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c	2026-11-18 10:56:59.901423902 +0000
 @@ -33,6 +33,12 @@
  #include "BrowserDownloadsBar.h"
  #include "BrowserSettingsDialog.h"
@@ -14939,7 +14939,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  #if GTK_CHECK_VERSION(3, 98, 0)
          "network-session", window->networkSession,
  #endif
-@@ -847,7 +1043,109 @@
+@@ -847,8 +1043,110 @@
  static void focusLocationBar(GSimpleAction *action, GVariant *parameter, gpointer userData)
  {
      gtk_widget_grab_focus(BROWSER_WINDOW(userData)->uriEntry);
@@ -14983,8 +14983,8 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
 +static void helpCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
 +{
 +    browser_riscos_show_help();
-+}
-+
+ }
+ 
 +static void openInNewTab(BrowserWindow *window, const char *uri)
 +{
 +    WebKitWebView *webView = browser_tab_get_web_view(window->activeTab);
@@ -15044,11 +15044,12 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
 +    BrowserWindow *window = BROWSER_WINDOW(gtkWindow);
 +    webkit_web_view_load_uri(browser_tab_get_web_view(window->activeTab), address);
 +    gtk_window_present(gtkWindow);
- }
++}
 +#endif
- 
++
  static void reloadPage(GSimpleAction *action, GVariant *parameter, gpointer userData)
  {
+     WebKitWebView *webView = browser_tab_get_web_view(BROWSER_WINDOW(userData)->activeTab);
 @@ -873,7 +1171,13 @@
  {
      BrowserWindow *window = BROWSER_WINDOW(userData);
@@ -15113,7 +15114,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  #endif
  
          break;
-@@ -1250,6 +1563,310 @@
+@@ -1250,6 +1563,304 @@
  #endif
  }
  
@@ -15413,18 +15414,12 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
 +{
 +    browserWindowRefreshPlacesMenus(window);
 +}
-+
-+static gboolean menuButtonPressed(GtkWidget *button, GdkEvent *event, BrowserWindow *window)
-+{
-+    browserWindowRefreshPlacesMenus(window);
-+    return FALSE;
-+}
 +#endif
 +
  static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint tabIndex, BrowserWindow *window)
  {
      if (window->activeTab == tab)
-@@ -1292,6 +1909,11 @@
+@@ -1292,6 +1903,11 @@
      g_signal_connect(webView, "load-failed", G_CALLBACK(webViewLoadFailed), window);
      g_signal_connect(webView, "decide-policy", G_CALLBACK(webViewDecidePolicy), window);
      g_signal_connect(webView, "mouse-target-changed", G_CALLBACK(webViewMouseTargetChanged), window);
@@ -15436,7 +15431,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
      g_signal_connect(webView, "notify::zoom-level", G_CALLBACK(webViewZoomLevelChanged), window);
      g_signal_connect(webView, "notify::favicon", G_CALLBACK(faviconChanged), window);
      g_signal_connect(webView, "enter-fullscreen", G_CALLBACK(webViewEnterFullScreen), window);
-@@ -1313,13 +1935,27 @@
+@@ -1313,7 +1929,12 @@
  
  static void browserWindowTabAddedOrRemoved(GtkNotebook *notebook, BrowserTab *tab, guint tabIndex, BrowserWindow *window)
  {
@@ -15449,26 +15444,9 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  }
  
  static void browserWindowBuildPopoverMenu(BrowserWindow *window, GtkWidget *parent)
- {
-     GMenu *menu = g_menu_new();
-     GMenu *section = g_menu_new();
-+#ifdef __riscos__
-+    /* riscos: a menu, not a popover: riscos-gtk shows it as a Wimp menu,
-+       with each item's key on the right as the Style Guide asks */
-+    g_menu_append(section, "Zoom in", "win.zoom-in");
-+    g_menu_append(section, "Normal size", "win.zoom-default");
-+    g_menu_append(section, "Zoom out", "win.zoom-out");
-+    g_menu_append_section(menu, NULL, G_MENU_MODEL(section));
-+    g_object_unref(section);
-+#else
-     GMenuItem *item = g_menu_item_new("Zoom Out", "win.zoom-out");
-     g_menu_item_set_attribute(item, "verb-icon", "s", "zoom-out-symbolic");
-     g_menu_append_item(section, item);
-@@ -1340,15 +1976,60 @@
-     g_menu_append_item(menu, sectionItem);
+@@ -1341,11 +1962,47 @@
      g_object_unref(sectionItem);
      g_object_unref(section);
-+#endif
  
 +#ifdef __riscos__
 +    section = g_menu_new();
@@ -15514,18 +15492,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
      g_menu_append_section(menu, NULL, G_MENU_MODEL(section));
      g_object_unref(section);
  
-+#ifdef __riscos__
-+    gtk_menu_button_set_use_popover(GTK_MENU_BUTTON(parent), FALSE);
-+    gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(parent), G_MENU_MODEL(menu));
-+    g_object_unref(menu);
-+    /* the places submenus are brought up to date before it opens */
-+    g_signal_connect(parent, "button-press-event", G_CALLBACK(menuButtonPressed), window);
-+    return;
-+#endif
- #if GTK_CHECK_VERSION(3, 98, 5)
-     GtkWidget *popover = gtk_popover_menu_new_from_model(G_MENU_MODEL(menu));
- #else
-@@ -1358,8 +2039,12 @@
+@@ -1358,8 +2015,12 @@
      g_object_unref(menu);
  
      gtk_menu_button_set_popover(GTK_MENU_BUTTON(parent), popover);
@@ -15538,7 +15505,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  static const GActionEntry actions[] = {
      { "reload", reloadPage, NULL, NULL, NULL, { 0 } },
      { "reload-no-cache", reloadPageIgnoringCache, NULL, NULL, NULL, { 0 } },
-@@ -1375,14 +2060,87 @@
+@@ -1375,14 +2036,84 @@
      { "zoom-out", zoomOutCallback, NULL, NULL, NULL, { 0 } },
      { "zoom-default", defaultZoomCallback, NULL, NULL, NULL, { 0 } },
      { "find", searchCallback, NULL, NULL, NULL, { 0 } },
@@ -15613,12 +15580,9 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
 +            || y < 0 || y >= toolbar.height)
 +            return FALSE;
 +    }
-+    /* the menu button's menu, where the pointer is (a Wimp menu opens
-+       there) */
-+    browserWindowRefreshPlacesMenus(window);
-+    GtkMenu *popup = gtk_menu_button_get_popup(GTK_MENU_BUTTON(window->menuButton));
-+    if (popup)
-+        gtk_menu_popup_at_pointer(popup, (GdkEvent *)event);
++    GtkPopover *popover = gtk_menu_button_get_popover(GTK_MENU_BUTTON(window->menuButton));
++    if (popover)
++        gtk_popover_popup(popover);
 +    return TRUE;
 +}
 +#endif
@@ -15626,7 +15590,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  static void browser_window_init(BrowserWindow *window)
  {
      window->backgroundColor.red = window->backgroundColor.green = window->backgroundColor.blue = 1.0;
-@@ -1430,8 +2188,18 @@
+@@ -1430,8 +2161,18 @@
      gtk_widget_show(navigationBox);
  #endif
  
@@ -15645,7 +15609,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  
      window->uriEntry = gtk_entry_new();
      gtk_widget_set_halign(window->uriEntry, GTK_ALIGN_FILL);
-@@ -1439,6 +2207,9 @@
+@@ -1439,6 +2180,9 @@
      g_signal_connect_swapped(window->uriEntry, "activate", G_CALLBACK(activateUriEntryCallback), (gpointer)window);
      gtk_entry_set_icon_activatable(GTK_ENTRY(window->uriEntry), GTK_ENTRY_ICON_PRIMARY, FALSE);
      updateUriEntryIcon(window);
@@ -15655,7 +15619,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  #if GTK_CHECK_VERSION(3, 98, 5)
      gtk_box_append(GTK_BOX(toolbar), window->uriEntry);
  #else
-@@ -1447,8 +2218,21 @@
+@@ -1447,8 +2191,21 @@
  #endif
  
      window->reloadOrStopButton = addToolbarButton(toolbar, TOOLBAR_BUTTON_NORMAL, "view-refresh-symbolic", "win.reload-stop");
@@ -15677,7 +15641,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
      browserWindowBuildPopoverMenu(window, button);
  
      GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-@@ -1466,6 +2250,23 @@
+@@ -1466,6 +2223,23 @@
      g_signal_connect(window->notebook, "page-removed", G_CALLBACK(browserWindowTabAddedOrRemoved), window);
      gtk_notebook_set_show_tabs(GTK_NOTEBOOK(window->notebook), FALSE);
      gtk_notebook_set_show_border(GTK_NOTEBOOK(window->notebook), FALSE);
@@ -15701,7 +15665,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  #if GTK_CHECK_VERSION(3, 98, 5)
      gtk_box_append(GTK_BOX(window->mainBox), window->notebook);
      gtk_window_set_child(GTK_WINDOW(window), vbox);
-@@ -1594,6 +2395,17 @@
+@@ -1594,6 +2368,17 @@
      browser_tab_load_uri(window->activeTab, uri);
  }
  
@@ -15784,7 +15748,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/CMakeLists.txt webkitgtk-2
 +endif ()
 diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c
 --- orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2024-03-16 06:45:51.328670000 +0000
-+++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2026-11-18 07:38:46.951564161 +0000
++++ webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c	2026-11-18 10:49:22.096331200 +0000
 @@ -28,6 +28,15 @@
  #include "cmakeconfig.h"
  
@@ -15879,7 +15843,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
 +            "body{font:16px sans-serif;margin:1.5em 2em;color:#222;background:#fff}"
 +            "h1{font-size:1.4em;margin:0 0 .3em}p.note{color:#555;margin:0 0 1em}"
 +            "input{font:inherit;width:100%%;max-width:36em;padding:.3em;margin-bottom:1em}"
-+            "ol{list-style:none;padding:0}li{padding:.35em 0;border-bottom:1px solid #ddd}"
++            "ol{list-style:none;padding:0}li{padding:.35em 0;border-bottom:1px solid #ddd;overflow-wrap:anywhere}"
 +            "a{color:#1a4fb4;text-decoration:none}a:hover{text-decoration:underline}"
 +            ".uri{display:block;color:#666;font-size:.85em;overflow-wrap:anywhere}"
 +            ".when{float:right;color:#666;font-size:.85em;margin-left:1em}"

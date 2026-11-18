@@ -420,10 +420,9 @@ parts; the keys are in `main.c` (`startup`), the menu in `BrowserWindow.c`.
   page..., View source | Bookmarks, History, Hotlist | Choices..., Help,
   Close tab. Quit is on the icon bar menu only (chapter 6). Items that open
   a dialogue box end in "...".
-- **From 0.0.0.26:** the menu button's menu is a Wimp menu (a GtkMenu, which
-  riscos-gtk turns into one) with each item's key on the right, as the
-  Guide asks, instead of a GTK popover; Menu on the toolbar opens it at the
-  pointer. **Save link as URI file...** on a link's menu: an AcornURI file
+- **From 0.0.0.26:** (0.0.0.26 made the menu button's menu a Wimp menu with
+  the keys on the right; the owner found that odd for a toolbar's menu, so
+  0.0.0.27 has the popover again.) **Save link as URI file...** on a link's menu: an AcornURI file
   (&F91: `URI 100`, the address, the link's text), for a directory or the
   pinboard. Save boxes chosen from a Wimp menu open once the menu has gone
   (else the click closing the menu closed the transient box too). A page
