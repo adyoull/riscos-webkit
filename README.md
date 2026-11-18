@@ -383,6 +383,48 @@ Linux doesn't show the fault: VFP instructions don't trap there.
 riscos-unixlib's test VFPPoll (`UnixLibTests-VFPPoll.zip`) checks this on
 real hardware.
 
+## The RISC OS front end (from 0.0.0.24)
+
+Following the RISC OS Style Guide (Issue 3, 2015; `PRMs/Style.pdf`) and,
+where it has nothing to say, NetSurf (the RISC OS browser people know) and
+other browsers. `Tools/MiniBrowser/gtk/BrowserRISCOS.c` holds the RISC OS
+parts; the keys are in `main.c` (`startup`), the menu in `BrowserWindow.c`.
+
+- **Keys** (chapter 10's function keys; Alt is never used, as the Guide
+  asks): F1 !Help, F2 the address (selected, to type over), ^F2 close tab,
+  F3 / ^S Save page, ^F3 Save as text, F4 / ^F find, F5 reload, ^F5 / ^R
+  reload bypassing the cache, F6 Hotlist, ^F6 / ^D bookmark, F7 History,
+  F8 / ^U view source, F11 full screen, Escape stop, Print Scrn / ^P print,
+  ^T new tab, ^Shift-T reopen the last tab closed, ^Page Down/Up next and
+  previous tab, ^+ ^- ^0 zoom. Alt-Left/Right and Alt-Home are gone; back
+  and forward are the buttons (Menu on them lists the pages), as NetSurf.
+  riscos-gtk doesn't yet pass on Shift or Ctrl with a function key, Print
+  Scrn, or Shift with a Ctrl-letter (`handoffs/2026-11-18-gtk-modified-function-keys.md`),
+  so ^F2, ^F3, ^F5, ^F6, Print Scrn and ^Shift-T do nothing yet; the menu
+  and ^W ^R ^D ^P cover them.
+- **Save page** (F3): the page's HTML (the main resource as it came) through
+  a Save box (riscos-gtk's GtkFileChooserNative: drag the icon to a
+  directory display, or type a full name), typed HTML (&FAF). **Save as
+  text** (^F3): the page's words (`innerText`), typed Text. A page with no
+  text says so instead of saving an empty file.
+- **View source** (F8): the HTML written to `<Wimp$ScrapDir>.Strada.SourceN`
+  (the last ten), typed Text and run, so the user's own text editor shows it.
+- **Files dropped** on a Strada window (`gdk_riscos_window_set_load_func`) or
+  its icon bar icon (GApplication "open"): HTML, Text, PNG, JPEG, GIF, WebP,
+  SVG and PDF are shown; a URI file (&F91, AcornURI) or URL file (&B28, ANT)
+  opens its address. Any other type gets an error box, as the Guide asks.
+- **Hotlist** (F6) and **History** (F7) are pages (`minibrowser-about:hotlist`,
+  `:history`) in a new tab: a list with times, links and a box to narrow it.
+- **Menu**: grouped as the Guide's menus are: New tab, New private window,
+  Reopen closed tab | Save page..., Save as text..., Print..., Find in
+  page..., View source | Bookmarks, History, Hotlist | Choices..., Help,
+  Close tab. Quit is on the icon bar menu only (chapter 6). Items that open
+  a dialogue box end in "...".
+- Checked in the QEMU kit (5.31-28): F3 Save box with the HTML icon, saved
+  and typed &FAF; Save as text 20 KB of the test page's words, typed &FFF;
+  F7 History page; F8 opened the source in Edit; ^W and the menu. Not
+  checked: dropping files (the kit can't drag), the icon bar drop.
+
 ## https (Mbed TLS inside the network task, from 0.0.0.18)
 
 Up to 0.0.0.17 every https connection went through RISC OS's AcornSSL

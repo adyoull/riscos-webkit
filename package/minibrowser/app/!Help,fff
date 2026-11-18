@@ -38,6 +38,14 @@ In this build:
    screen"). Strada asks first each time.
  - Menu anywhere on a page opens Strada's menu (the page's own items,
    then Bookmarks, History, Passwords, New tab, Find, Print, Choices).
+   The toolbar's menu button has: New tab, New private window, Reopen
+   closed tab; Save page..., Save as text..., Print..., Find in page...,
+   View source; Bookmarks, History, Hotlist; Choices..., Help, Close tab.
+ - Save page (F3) saves the page's HTML; Save as text (Ctrl-F3) its words.
+   Both use a Save box: drag the icon to a directory display.
+ - Drop a web page (HTML), text, picture, URI or URL file on Strada's
+   window or its icon bar icon to show it.
+ - View source (F8) opens the page's HTML in your text editor.
    Every toolbar button says what it does if you rest the pointer on it.
  - Choices (the menu, or Choices... on the icon bar menu): home page,
    search engine, text size, pictures, JavaScript, pop-up windows,
@@ -52,9 +60,17 @@ In this build:
  - The padlock left of the address: closed for a secure (https)
    connection, open for http (don't type passwords there), a warning for
    a certificate that isn't trusted.
- - Keys: Ctrl+L address, Ctrl+T new tab, Ctrl+W close tab, Ctrl+Page
-   Down/Up next/previous tab, Alt+Left/Right back/forward, F5 reload,
-   Escape stop, Ctrl+D bookmark, Ctrl+F find, Ctrl+P print.
+ - Keys (the RISC OS Style Guide's, then NetSurf's):
+     F1 this help         F2 type an address    Ctrl-F2 close tab
+     F3 save page         Ctrl-F3 save as text  F4 find in page
+     F5 reload            Ctrl-F5 reload all    F6 Hotlist
+     Ctrl-F6 bookmark     F7 History            F8 view source
+     F11 full screen      Escape stop           Print Scrn print
+     Ctrl-T new tab       Shift-Ctrl-T reopen the last tab closed
+     Ctrl-Page Down/Up next/previous tab        Ctrl-+ Ctrl-- Ctrl-0 zoom
+   Also Ctrl-L, Ctrl-S, Ctrl-F, Ctrl-R, Ctrl-D, Ctrl-P, Ctrl-W as other
+   browsers have them. Back and forward are the arrow buttons (Menu on
+   them lists the pages).
  - Pages are drawn by the processor (no OpenGL).
  - Each of the three tasks loads the whole program, so it needs a few
    hundred MB of free memory.
