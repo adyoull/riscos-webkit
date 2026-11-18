@@ -420,6 +420,13 @@ parts; the keys are in `main.c` (`startup`), the menu in `BrowserWindow.c`.
   page..., View source | Bookmarks, History, Hotlist | Choices..., Help,
   Close tab. Quit is on the icon bar menu only (chapter 6). Items that open
   a dialogue box end in "...".
+- **From 0.0.0.28:** the Save link box shows the URI file icon (riscos-gtk
+  takes a Save box's icon from the name's extension, and a URI file has
+  none, so `RISCOS_GTK_DEFAULT_FILETYPE` is set to `f91` while that box is
+  open and put back after). Names offered in Save boxes stop at the last
+  whole word instead of mid-word. A link dragged out of a page is still
+  saved by riscos-gtk as a Text file "TextFile" holding the address (asked
+  of riscos-gtk: a URI file instead).
 - **From 0.0.0.26:** (0.0.0.26 made the menu button's menu a Wimp menu with
   the keys on the right; the owner found that odd for a toolbar's menu, so
   0.0.0.27 has the popover again.) **Save link as URI file...** on a link's menu: an AcornURI file
