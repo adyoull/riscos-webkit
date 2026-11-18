@@ -46,6 +46,8 @@
 typedef struct {
     mbedtls_ssl_context ssl;
     int fd;
+    char host[256];   /* for resuming: the name the session is kept under */
+    int verified;     /* certificates checked in the handshake (0: resumed) */
     int shaken;
     int ended;        /* the server closed (close_notify or the socket) */
     int failed;       /* an error already reported */
@@ -77,6 +79,69 @@ static const int s_suites[] = {
     MBEDTLS_TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
     0
 };
+
+/* Session resumption. A page makes many connections to the same few
+   servers (www.bbc.co.uk: 32); each full handshake checked the server's
+   certificates again (ECDSA P-384 signatures: on a Pi 4, profiled, two
+   fifths of the network task's working time loading that page was Mbed
+   TLS's big-number arithmetic). The server's session (TLS 1.3: the ticket
+   it sends after the handshake; TLS 1.2: its session) is kept by host name
+   and offered on the next connection to it; a server that takes it skips
+   the certificates. It never skips checking them for a server not already
+   checked under that name. Kept in this program only, for its life. */
+#define MAX_RESUMABLE 48
+typedef struct {
+    char host[256];
+    mbedtls_ssl_session session;
+    unsigned used;    /* 0: empty; else when last kept (s_resumeClock) */
+} Resumable;
+static Resumable s_resumable[MAX_RESUMABLE];
+static unsigned s_resumeClock;
+
+static void keep_session(Session *s)
+{
+    Resumable *slot = NULL;
+    if (!s->host[0])
+        return;
+    for (int i = 0; i < MAX_RESUMABLE; i++)
+        if (s_resumable[i].used && !strcmp(s_resumable[i].host, s->host)) {
+            slot = &s_resumable[i];
+            break;
+        }
+    if (!slot) {
+        slot = &s_resumable[0];
+        for (int i = 1; i < MAX_RESUMABLE; i++)
+            if (s_resumable[i].used < slot->used)
+                slot = &s_resumable[i];
+    }
+    if (slot->used)
+        mbedtls_ssl_session_free(&slot->session);
+    mbedtls_ssl_session_init(&slot->session);
+    slot->used = 0;
+    if (mbedtls_ssl_get_session(&s->ssl, &slot->session)) {
+        mbedtls_ssl_session_free(&slot->session);
+        return;
+    }
+    snprintf(slot->host, sizeof slot->host, "%s", s->host);
+    slot->used = ++s_resumeClock;
+}
+
+static const mbedtls_ssl_session *kept_session(const char *host)
+{
+    for (int i = 0; i < MAX_RESUMABLE; i++)
+        if (s_resumable[i].used && !strcmp(s_resumable[i].host, host))
+            return &s_resumable[i].session;
+    return NULL;
+}
+
+/* Counts the certificates Mbed TLS checks (it does the checking): none in
+   a handshake means the session was resumed. */
+static int note_verify(void *data, mbedtls_x509_crt *crt, int depth, uint32_t *flags)
+{
+    (void)crt; (void)depth; (void)flags;
+    ((Session *)data)->verified++;
+    return 0;
+}
 
 static void reason(char *message, const char *what, int code)
 {
@@ -137,6 +202,10 @@ static int ready(char *message)
     mbedtls_ssl_conf_authmode(&s_config, MBEDTLS_SSL_VERIFY_REQUIRED);
     mbedtls_ssl_conf_min_tls_version(&s_config, MBEDTLS_SSL_VERSION_TLS1_2);
     mbedtls_ssl_conf_ciphersuites(&s_config, s_suites);
+#if defined(MBEDTLS_SSL_SESSION_TICKETS) && defined(MBEDTLS_SSL_PROTO_TLS1_3)
+    /* TLS 1.3 tickets come after the handshake: be told, to keep them */
+    mbedtls_ssl_conf_tls13_enable_signal_new_session_tickets(&s_config, MBEDTLS_SSL_TLS1_3_SIGNAL_NEW_SESSION_TICKETS_ENABLED);
+#endif
     s_ready = 1;
     return 1;
 }
@@ -186,6 +255,14 @@ TlsMbedStatus tls_mbed_open(int fd, const char *hostname, int *session, char *me
     r = mbedtls_ssl_setup(&s->ssl, &s_config);
     if (!r)
         r = mbedtls_ssl_set_hostname(&s->ssl, hostname); /* SNI, and the name the certificate must be for */
+    if (!r && hostname && *hostname) {
+        const mbedtls_ssl_session *kept = kept_session(hostname);
+        snprintf(s->host, sizeof s->host, "%s", hostname);
+        if (kept)
+            mbedtls_ssl_set_session(&s->ssl, kept); /* (a server that won't resume does a full handshake) */
+    }
+    if (!r)
+        mbedtls_ssl_set_verify(&s->ssl, note_verify, s);
     if (r) {
         reason(message, "TLS", r);
         mbedtls_ssl_free(&s->ssl);
@@ -210,7 +287,11 @@ static TlsMbedStatus shake(Session *s, char *message)
     if (!r) {
         s->shaken = 1;
         if (getenv("WEBKIT_TLS_LOG"))
-            fprintf(stderr, "TLS: %s, %s\n", mbedtls_ssl_get_version(&s->ssl), mbedtls_ssl_get_ciphersuite(&s->ssl));
+            fprintf(stderr, "TLS: %s, %s, %s, %s\n", s->host, mbedtls_ssl_get_version(&s->ssl), mbedtls_ssl_get_ciphersuite(&s->ssl),
+                s->verified ? "certificates checked" : "resumed");
+        /* TLS 1.2: the session can be kept now (TLS 1.3: when its ticket comes) */
+        if (mbedtls_ssl_get_version_number(&s->ssl) == MBEDTLS_SSL_VERSION_TLS1_2)
+            keep_session(s);
         return TLS_MBED_OK;
     }
     if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE)
@@ -251,8 +332,10 @@ TlsMbedStatus tls_mbed_receive(int session, void *buffer, size_t size, int peek,
             s->have = r;
         } else if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE)
             return TLS_MBED_WOULD_BLOCK;
-        else if (r == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET)
-            continue; /* TLS 1.3 sends tickets after the handshake */
+        else if (r == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) {
+            keep_session(s); /* TLS 1.3 sends tickets after the handshake */
+            continue;
+        }
         else if (r == 0 || r == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY || r == MBEDTLS_ERR_SSL_CONN_EOF)
             s->ended = 1;
         else {

@@ -58,6 +58,16 @@ if [ "${WEBRTC:-0}" = 1 ]; then
   RTC_OPTS="-DENABLE_MEDIA_STREAM=ON -DENABLE_WEB_RTC=ON -DUSE_LIBDATACHANNEL=ON -DUSE_GSTREAMER_WEBRTC=OFF -DLIBDATACHANNEL_INCLUDE_DIR=$P/include/libdatachannel"
   RTC_LIBS="-ldatachannel -ljuice -lusrsctp -lsrtp2 -lmbedtls -lmbedx509 -lmbedcrypto"
 fi
+# NEON=1: compiled for NEON (GCC may then use it for loops: integers; not
+# floating point, which NEON doesn't do to IEEE rules) and scheduled for
+# the Pi 4's Cortex-A72 (-mtune: runs anywhere, best there), in a build
+# folder of its own. Strada needs a NEON processor already (its picture and
+# compression libraries are built for NEON outright).
+CPU=
+if [ "${NEON:-0}" = 1 ]; then
+  B=$B-neon
+  CPU="-mfpu=neon -mtune=cortex-a72"
+fi
 SRC=$S/webkitgtk-$WEBKIT_VERSION
 step=${1:-all}
 [ -f "$P/lib/libsoup-3.0.a" ] || { echo "run build/build-deps.sh first" >&2; exit 1; }
@@ -118,7 +128,7 @@ cmake -G Ninja -S "$SRC" -B "$B" \
   $ENGINE \
   -DENABLE_WEBASSEMBLY=OFF -DENABLE_SAMPLING_PROFILER=OFF -DUSE_SYSTEM_MALLOC=ON \
   -DENABLE_API_TESTS=OFF -DDEVELOPER_MODE=OFF \
-  -DCMAKE_C_FLAGS="$THUMB $GC $INC $MAP" -DCMAKE_CXX_FLAGS="$THUMB $GC $INC $MAP" \
+  -DCMAKE_C_FLAGS="$THUMB $CPU $GC $INC $MAP" -DCMAKE_CXX_FLAGS="$THUMB $CPU $GC $INC $MAP" \
   -DCMAKE_EXE_LINKER_FLAGS="-L$UL_LIB -L$P/lib $P/lib/icudata-stub.o -Wl,--gc-sections -Wl,-u,eglGetProcAddress -Wl,-u,riscos_mesa_gpu -Wl,-u,WebKitResourcesGResourceBundle_get_resource" \
   -DCMAKE_CXX_STANDARD_LIBRARIES="$STATIC_LIBS" -DCMAKE_C_STANDARD_LIBRARIES="$STATIC_LIBS" \
   > "$B/../webkit-configure.log" 2>&1 || {

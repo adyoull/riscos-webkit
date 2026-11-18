@@ -1,0 +1,84 @@
+diff -ruN a/pixman/pixman-gradient-walker.c b/pixman/pixman-gradient-walker.c
+--- a/pixman/pixman-gradient-walker.c	2022-02-01 20:51:25.000000000 +0000
++++ b/pixman/pixman-gradient-walker.c	2026-11-18 15:54:37.779839610 +0000
+@@ -178,7 +178,10 @@
+     if (walker->need_reset || x < walker->left_x || x >= walker->right_x)
+ 	gradient_walker_reset (walker, x);
+ 
+-    y = x * (1.0f / 65536.0f);
++    /* RISC OS (riscos-webkit): through 32 bits when it fits (always, in
++       practice): converting a 64-bit integer to float is a libgcc call on
++       ARMv7, for every pixel */
++    y = (x == (int32_t) x ? (float) (int32_t) x : (float) x) * (1.0f / 65536.0f);
+ 
+     f.a = walker->a_s * y + walker->a_b;
+     f.r = f.a * (walker->r_s * y + walker->r_b);
+@@ -198,7 +201,10 @@
+     if (walker->need_reset || x < walker->left_x || x >= walker->right_x)
+ 	gradient_walker_reset (walker, x);
+ 
+-    y = x * (1.0f / 65536.0f);
++    /* RISC OS (riscos-webkit): through 32 bits when it fits (always, in
++       practice): converting a 64-bit integer to float is a libgcc call on
++       ARMv7, for every pixel */
++    y = (x == (int32_t) x ? (float) (int32_t) x : (float) x) * (1.0f / 65536.0f);
+ 
+     /* Instead of [0...1] for ARGB, we want [0...255],
+      * multiply alpha with 255 and the color channels
+diff -ruN a/pixman/pixman-linear-gradient.c b/pixman/pixman-linear-gradient.c
+--- a/pixman/pixman-linear-gradient.c	2022-02-01 20:51:25.000000000 +0000
++++ b/pixman/pixman-linear-gradient.c	2026-11-18 16:01:19.055030198 +0000
+@@ -167,18 +167,45 @@
+ 	}
+ 	else
+ 	{
+-	    int i;
++	    /* RISC OS (riscos-webkit): the step as an integer with 32 bits
++	       of fraction, added up, instead of inc * i converted from double
++	       to a 64-bit integer for every pixel: ARMv7's floating point
++	       unit has no such conversion, so each was a call to libgcc
++	       (__fixdfdi), a fifth of the time a gradient took on a Pi 4.
++	       Rounded towards zero as that conversion is: the same positions
++	       (unless inc * i is within 2^-16 of a whole number). Steps that
++	       add up past 2^30 over the row (not a gradient anyone sees) go
++	       the old way. */
++	    if (inc * width > -1073741824.0 && inc * width < 1073741824.0)
++	    {
++		int64_t step = (int64_t) (inc * 4294967296.0);
++		int64_t sum = 0;
+ 
+-	    i = 0;
+-	    while (buffer < end)
++		while (buffer < end)
++		{
++		    if (!mask || *mask++)
++		    {
++			write_pixel (&walker, t + next_inc, buffer);
++		    }
++		    sum += step;
++		    next_inc = sum >= 0 ? sum >> 32 : -((-sum) >> 32);
++		    buffer += (Bpp / 4);
++		}
++	    }
++	    else
+ 	    {
+-		if (!mask || *mask++)
++		int i = 0;
++
++		while (buffer < end)
+ 		{
+-		    write_pixel (&walker, t + next_inc, buffer);
++		    if (!mask || *mask++)
++		    {
++			write_pixel (&walker, t + next_inc, buffer);
++		    }
++		    i++;
++		    next_inc = inc * i;
++		    buffer += (Bpp / 4);
+ 		}
+-		i++;
+-		next_inc = inc * i;
+-		buffer += (Bpp / 4);
+ 	    }
+ 	}
+     }

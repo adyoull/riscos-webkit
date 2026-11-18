@@ -185,6 +185,26 @@ in ARMEABISupport's "UnixLib stacks". `*Set UnixLib$MMap armeabi` before
 starting Strada gives the old way, to compare. When a task's area is
 full, further memory comes from ARMEABISupport as before.
 
+## Where the time went on a Pi 4, and what was done (from 0.0.0.30)
+
+Profiled with UnixLib's sampler (`*Set UnixLib$Profile <prefix>`,
+`tools/prof.py`) on the owner's Pi 4 under RISC OS on Linux, 0.0.0.28:
+www.bbc.co.uk loaded and scrolled, and the GPU test page (painting).
+
+| Where | Share (task's own working time) | Done |
+|---|---|---|
+| pixman's high-quality downscale (`separable_convolution`), on every paint of a shrunk picture | 9% of the web task (bbc.co.uk) | The shrunk copy is made once and kept with the picture (`CairoOperations.cpp`, `downscaledCopy`; decoded pictures only: `markSurfaceDecodedImage` in `ScalableImageDecoder.cpp`); later paints are 1:1 NEON copies. Same pixels. |
+| Reading the monotonic clock (three SWIs, three 64-bit divisions a read) | 13% of the browser task, ~20% of the network task, 3-4% of the web task | riscos-unixlib-web W32: Linux's `clock_gettime` under RISC OS on Linux, no divisions natively. 3.90 us -> 1.70 us a read on the Pi. |
+| Mbed TLS's big-number arithmetic: a full handshake (certificate signatures, P-384) for every connection | ~40% of the network task | Session resumption (`tls-mbed.c`: TLS 1.3 tickets, TLS 1.2 sessions, kept by host name); a resumed connection skips the certificates. `WEBKIT_TLS_LOG` says "resumed" or "certificates checked". Mbed TLS already used ARM's `umaal` assembler. |
+| pixman gradients: a double -> 64-bit integer and a 64-bit integer -> float conversion per pixel, both libgcc calls on ARMv7 | ~10% of the web task (GPU test page) | `patches/pixman-riscos-gradient.diff`: integer step with 32 bits of fraction; 32-bit conversion. 2000 random gradients identical to the original on the host; pixman's tests pass. |
+| libwebp decoding in plain C | ~1.5% of the web task | libwebp built with NEON (`build-deps.sh libwebp`). |
+
+Also: JPEG (libjpeg-turbo), PNG (libpng), zlib (zlib-ng) and pixman's
+fills, copies and compositing already used NEON. Left: riscos-gtk's
+per-redraw red/blue swap (12% of the browser task painting; riscos-gtk's
+code), cairo's path rasteriser and WebKit's own C++. `NEON=1` builds WebKit
+itself for NEON and the Cortex-A72 (`build-webkit.sh`, own build folder).
+
 ## Speed
 
 - **The tasks don't sleep while they're talking.** riscos-gtk's main loop

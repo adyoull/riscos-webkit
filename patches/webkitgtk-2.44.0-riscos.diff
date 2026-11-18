@@ -4629,6 +4629,172 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/PlatformDisplay
      const char* address = g_getenv("AT_SPI_BUS_ADDRESS");
      if (address && *address) {
          m_accessibilityBusAddress = String::fromUTF8(address);
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/cairo/CairoOperations.cpp webkitgtk-2.44.0/Source/WebCore/platform/graphics/cairo/CairoOperations.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/cairo/CairoOperations.cpp	2024-03-16 06:45:50.456671200 +0000
++++ webkitgtk-2.44.0/Source/WebCore/platform/graphics/cairo/CairoOperations.cpp	2026-11-18 15:33:54.012085364 +0000
+@@ -50,6 +50,9 @@
+ #include "ShadowBlur.h"
+ #include <algorithm>
+ #include <cairo.h>
++#if OS(RISCOS)
++#include <wtf/Lock.h>
++#endif
+ 
+ namespace WebCore {
+ namespace Cairo {
+@@ -867,6 +870,86 @@
+     drawPatternToCairoContext(platformContext.cr(), surface, size, tileRect, patternTransform, phase, spacing, toCairoOperator(options.compositeOperator(), options.blendMode()), options.interpolationQuality(), destRect);
+ }
+ 
++#if OS(RISCOS)
++// riscos: a picture drawn smaller than it is (a news site's photographs,
++// almost always) was shrunk by pixman's separable convolution filter
++// (CAIRO_FILTER_GOOD) every time it was painted: on every scroll and every
++// repaint. Profiled on a Pi 4 loading and scrolling www.bbc.co.uk, that was
++// the web task's largest single cost (9%), and pixman has no NEON for it.
++// So the shrunk copy is made once (of a decoded picture only, whose pixels
++// won't change: markSurfaceDecodedImage; not a canvas or other drawing), with the same filter (the same pixels),
++// kept with the picture (cairo user data on its surface: it goes when the
++// picture goes), and later paints copy it 1:1, which pixman does with NEON.
++// A different size makes a new copy in its place.
++struct DownscaledCopy {
++    int width;
++    int height;
++    cairo_surface_t* surface;
++};
++static cairo_user_data_key_t s_downscaledCopyKey;
++static Lock s_downscaledCopyLock;
++
++static void destroyDownscaledCopy(void* data)
++{
++    auto* copy = static_cast<DownscaledCopy*>(data);
++    cairo_surface_destroy(copy->surface);
++    delete copy;
++}
++
++static RefPtr<cairo_surface_t> downscaledCopy(cairo_surface_t* surface, int width, int height)
++{
++    Locker locker { s_downscaledCopyLock };
++    if (auto* copy = static_cast<DownscaledCopy*>(cairo_surface_get_user_data(surface, &s_downscaledCopyKey))) {
++        if (copy->width == width && copy->height == height)
++            return copy->surface;
++    }
++    auto size = cairoSurfaceSize(surface);
++    cairo_format_t format = cairo_surface_get_content(surface) == CAIRO_CONTENT_COLOR ? CAIRO_FORMAT_RGB24 : CAIRO_FORMAT_ARGB32;
++    cairo_surface_t* scaled = cairo_image_surface_create(format, width, height);
++    if (cairo_surface_status(scaled) != CAIRO_STATUS_SUCCESS) {
++        cairo_surface_destroy(scaled);
++        return nullptr;
++    }
++    cairo_t* cr = cairo_create(scaled);
++    cairo_scale(cr, static_cast<double>(width) / size.width(), static_cast<double>(height) / size.height());
++    cairo_set_source_surface(cr, surface, 0, 0);
++    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
++    cairo_pattern_set_extend(cairo_get_source(cr), CAIRO_EXTEND_PAD);
++    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
++    cairo_paint(cr);
++    cairo_destroy(cr);
++    RefPtr<cairo_surface_t> result = scaled;
++    auto* copy = new DownscaledCopy { width, height, scaled }; // (owns the surface's first reference)
++    if (cairo_surface_set_user_data(surface, &s_downscaledCopyKey, copy, destroyDownscaledCopy) != CAIRO_STATUS_SUCCESS)
++        destroyDownscaledCopy(copy);
++    return result;
++}
++
++// The device size to keep a shrunk copy at, or false: only the whole of a
++// plain picture, drawn with no rotation or skew, at least a quarter smaller
++// in one direction and not larger in either.
++static bool downscaledCopySize(cairo_t* cr, cairo_surface_t* surface, const FloatRect& destRect, int& width, int& height)
++{
++    if (cairo_surface_get_type(surface) != CAIRO_SURFACE_TYPE_IMAGE || !isSurfaceDecodedImage(surface)
++        || destRect.width() <= 0 || destRect.height() <= 0)
++        return false;
++    cairo_matrix_t ctm;
++    cairo_get_matrix(cr, &ctm);
++    if (ctm.xy || ctm.yx || ctm.xx <= 0 || ctm.yy <= 0)
++        return false;
++    double deviceWidth = destRect.width() * ctm.xx;
++    double deviceHeight = destRect.height() * ctm.yy;
++    auto size = cairoSurfaceSize(surface);
++    if (deviceWidth < 1 || deviceHeight < 1 || deviceWidth > 8192 || deviceHeight > 8192
++        || deviceWidth > size.width() || deviceHeight > size.height()
++        || (size.width() < deviceWidth * 1.25 && size.height() < deviceHeight * 1.25))
++        return false;
++    width = std::max(1L, std::lround(deviceWidth));
++    height = std::max(1L, std::lround(deviceHeight));
++    return true;
++}
++#endif
++
+ void drawSurface(GraphicsContextCairo& platformContext, cairo_surface_t* surface, const FloatRect& destRect, const FloatRect& originalSrcRect, InterpolationQuality imageInterpolationQuality, float globalAlpha, const ShadowState& shadowState, OrientationSizing orientationSizing)
+ {
+     // Avoid invalid cairo matrix with small values.
+@@ -940,6 +1023,24 @@
+     cairo_matrix_t matrix = { scaleX, 0, 0, scaleY, leftPadding, topPadding };
+     cairo_pattern_set_matrix(pattern.get(), &matrix);
+ 
++#if OS(RISCOS)
++    int copyWidth, copyHeight;
++    if (patternSurface.get() == surface && !didUseWidthAsHeight
++        && (imageInterpolationQuality == InterpolationQuality::Default || imageInterpolationQuality == InterpolationQuality::Medium
++            || imageInterpolationQuality == InterpolationQuality::High)
++        && downscaledCopySize(platformContext.cr(), surface, destRect, copyWidth, copyHeight)) {
++        if (auto copy = downscaledCopy(surface, copyWidth, copyHeight)) {
++            pattern = adoptRef(cairo_pattern_create_for_surface(copy.get()));
++            // (1:1 on the device: pixman makes this a plain copy when the
++            // position is whole pixels)
++            cairo_pattern_set_filter(pattern.get(), CAIRO_FILTER_BILINEAR);
++            cairo_pattern_set_extend(pattern.get(), CAIRO_EXTEND_PAD);
++            cairo_matrix_t copyMatrix = { copyWidth / destRect.width(), 0, 0, copyHeight / destRect.height(), 0, 0 };
++            cairo_pattern_set_matrix(pattern.get(), &copyMatrix);
++        }
++    }
++#endif
++
+     ShadowBlur shadow({ shadowState.blur, shadowState.blur }, shadowState.offset, shadowState.color, shadowState.ignoreTransforms);
+     if (shadow.type() != ShadowBlur::NoShadow) {
+         shadow.drawShadowLayer(State::getCTM(platformContext), State::getClipBounds(platformContext), destRect,
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/cairo/CairoUtilities.cpp webkitgtk-2.44.0/Source/WebCore/platform/graphics/cairo/CairoUtilities.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/cairo/CairoUtilities.cpp	2024-03-16 06:45:50.456671200 +0000
++++ webkitgtk-2.44.0/Source/WebCore/platform/graphics/cairo/CairoUtilities.cpp	2026-11-18 15:33:54.009951120 +0000
+@@ -427,6 +427,20 @@
+     return reinterpret_cast<uintptr_t>(cairo_surface_get_user_data(surface, &s_surfaceUniqueIDKey));
+ }
+ 
++#if OS(RISCOS)
++static cairo_user_data_key_t s_decodedImageKey;
++
++void markSurfaceDecodedImage(cairo_surface_t* surface)
++{
++    cairo_surface_set_user_data(surface, &s_decodedImageKey, reinterpret_cast<void*>(1), nullptr);
++}
++
++bool isSurfaceDecodedImage(cairo_surface_t* surface)
++{
++    return cairo_surface_get_user_data(surface, &s_decodedImageKey);
++}
++#endif
++
+ } // namespace WebCore
+ 
+ #endif // USE(CAIRO)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/cairo/CairoUtilities.h webkitgtk-2.44.0/Source/WebCore/platform/graphics/cairo/CairoUtilities.h
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/cairo/CairoUtilities.h	2024-03-16 06:45:50.456671200 +0000
++++ webkitgtk-2.44.0/Source/WebCore/platform/graphics/cairo/CairoUtilities.h	2026-11-18 15:33:54.009400495 +0000
+@@ -106,6 +106,13 @@
+ void attachSurfaceUniqueID(cairo_surface_t*);
+ uintptr_t getSurfaceUniqueID(cairo_surface_t*);
+ 
++#if OS(RISCOS)
++// riscos: a fully decoded picture's surface, whose pixels won't change
++// (CairoOperations keeps a shrunk copy of such a picture)
++void markSurfaceDecodedImage(cairo_surface_t*);
++bool isSurfaceDecodedImage(cairo_surface_t*);
++#endif
++
+ } // namespace WebCore
+ 
+ #endif // USE(CAIRO)
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/egl/GLContext.cpp webkitgtk-2.44.0/Source/WebCore/platform/graphics/egl/GLContext.cpp
 --- orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/egl/GLContext.cpp	2024-03-16 06:45:50.472671300 +0000
 +++ webkitgtk-2.44.0/Source/WebCore/platform/graphics/egl/GLContext.cpp	2026-11-17 16:22:06.820521937 +0000
@@ -5507,6 +5673,36 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/riscos/Platform
 +#endif // PLATFORM(GTK)
 +
 +#endif // OS(RISCOS) && USE(EGL)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/image-decoders/ScalableImageDecoder.cpp webkitgtk-2.44.0/Source/WebCore/platform/image-decoders/ScalableImageDecoder.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/image-decoders/ScalableImageDecoder.cpp	2024-03-16 06:45:50.520671400 +0000
++++ webkitgtk-2.44.0/Source/WebCore/platform/image-decoders/ScalableImageDecoder.cpp	2026-11-18 15:33:54.011164735 +0000
+@@ -25,6 +25,9 @@
+ 
+ #include "NotImplemented.h"
+ #include "SharedBuffer.h"
++#if OS(RISCOS) && USE(CAIRO)
++#include "CairoUtilities.h"
++#endif
+ 
+ #if !PLATFORM(COCOA)
+ #include "BMPImageDecoder.h"
+@@ -258,7 +261,16 @@
+ 
+     // Return the buffer contents as a native image. For some ports, the data
+     // is already in a native container, and this just increments its refcount.
++#if OS(RISCOS) && USE(CAIRO)
++    // riscos: a whole frame won't change again (CairoOperations may keep a
++    // shrunk copy of it); a partly decoded one will
++    auto image = buffer->backingStore()->image();
++    if (image && buffer->isComplete())
++        markSurfaceDecodedImage(image.get());
++    return image;
++#else
+     return buffer->backingStore()->image();
++#endif
+ }
+ 
+ }
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/RealtimeMediaSource.cpp webkitgtk-2.44.0/Source/WebCore/platform/mediastream/RealtimeMediaSource.cpp
 --- orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/RealtimeMediaSource.cpp	2024-03-16 06:45:50.540671000 +0000
 +++ webkitgtk-2.44.0/Source/WebCore/platform/mediastream/RealtimeMediaSource.cpp	2026-11-11 19:44:40.119214139 +0000

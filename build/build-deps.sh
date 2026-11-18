@@ -116,9 +116,15 @@ b_sqlite3 () {
 
 b_libwebp () {
   d=$(unpack libwebp)
-  autotools "$d" --enable-libwebpdemux --enable-libwebpmux \
+  # With its NEON routines (decoding, upsampling, loop filter: plain C
+  # before, seen in a Pi 4 profile of www.bbc.co.uk, which serves WebP):
+  # -mfpu=neon makes libwebp assume NEON (dsp/dsp.h: __ARM_NEON__), as the
+  # other picture libraries here; every machine Strada runs on has it.
+  RO_CFLAGS="$RO_CFLAGS -mfpu=neon" autotools "$d" --enable-libwebpdemux --enable-libwebpmux \
     --disable-gl --disable-sdl --disable-png --disable-jpeg --disable-tiff \
-    --disable-gif --disable-wic --disable-neon-rtcd
+    --disable-gif --disable-wic --enable-neon --disable-neon-rtcd
+  arm-riscos-gnueabihf-nm "$P/lib/libwebp.a" | grep -q "_NEON\|Neon" \
+    || { echo "libwebp: no NEON routines in the library" >&2; exit 1; }
 }
 
 b_libgpg_error () {
@@ -229,6 +235,11 @@ b_pixman () {
   # sysroot (its copy is kept as libpixman-1.a.sdk).
   d=$(unpack pixman)
   (cd "$d" && patch -p1 -s < "$HERE/patches/pixman-riscos-neon.diff")
+  # and gradients without 64-bit integer <-> double conversions per pixel
+  # (libgcc calls on ARMv7: __fixdfdi, __floatdisf; ~10% of the web task
+  # drawing the GPU test page on a Pi 4). The same pixels (2000 random
+  # gradients compared on the host) and pixman's tests pass.
+  (cd "$d" && patch -p1 -s < "$HERE/patches/pixman-riscos-gradient.diff")
   [ -f "$P/lib/libpixman-1.a.sdk" ] || cp "$P/lib/libpixman-1.a" "$P/lib/libpixman-1.a.sdk"
   autotools "$d" --disable-gtk --disable-libpng --disable-openmp \
     --enable-arm-simd --enable-arm-neon --disable-arm-iwmmxt --disable-arm-a64-neon
