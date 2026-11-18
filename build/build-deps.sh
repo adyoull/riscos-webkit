@@ -114,6 +114,31 @@ b_sqlite3 () {
     --enable-threadsafe --disable-load-extension TCLSH_CMD=tclsh
 }
 
+b_gtk () {
+  # GTK and GDK from the riscos-gtk devkit $GTK_SDK (3.24.52-23 and later:
+  # the function keys with Shift/Ctrl and Print, links dragged out saved as
+  # URI files, Ctrl-U, the NEON copy to the screen, the Wimp message
+  # filter) into the merged sysroot, which may have been made from an
+  # older one (rc11: GTK 3.24.41). Only GTK and GDK: everything under them
+  # is the same version in both, and ours are built for NEON or patched
+  # (pixman, libjpeg, libpng, zlib-ng, HarfBuzz with ICU, libwebp). The old
+  # files are kept with .old.
+  S=$GTK_SDK/sysroot/riscos-gtk
+  [ -f "$S/lib/libgtk-3.a" ] || { echo "no riscos-gtk devkit in $GTK_SDK" >&2; exit 1; }
+  for f in libgtk-3.a libgdk-3.a libgailutil-3.a; do
+    [ -f "$P/lib/$f.old" ] || cp "$P/lib/$f" "$P/lib/$f.old"
+    cp "$S/lib/$f" "$P/lib/$f"
+  done
+  for d in gtk-3.0 gail-3.0; do
+    [ -d "$P/include/$d.old" ] || cp -a "$P/include/$d" "$P/include/$d.old"
+    rm -rf "$P/include/$d"; cp -a "$S/include/$d" "$P/include/$d"
+  done
+  for f in gtk+-3.0 gdk-3.0 gail-3.0 gdk-riscos-3.0 gtk+-riscos-3.0 gtk+-unix-print-3.0; do
+    [ -f "$S/lib/pkgconfig/$f.pc" ] && sed "s|^prefix=.*|prefix=$PREFIX|" "$S/lib/pkgconfig/$f.pc" > "$P/lib/pkgconfig/$f.pc"
+  done
+  grep -q "^Version: 3.24.52" "$P/lib/pkgconfig/gtk+-3.0.pc" || { echo "gtk: the .pc files weren't replaced" >&2; exit 1; }
+}
+
 b_libwebp () {
   d=$(unpack libwebp)
   # With its NEON routines (decoding, upsampling, loop filter: plain C

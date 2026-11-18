@@ -185,6 +185,58 @@ in ARMEABISupport's "UnixLib stacks". `*Set UnixLib$MMap armeabi` before
 starting Strada gives the old way, to compare. When a task's area is
 full, further memory comes from ARMEABISupport as before.
 
+## Tabs and the web content task (from 0.0.0.31)
+
+Every tab shares one web content task (`related-view`; no process swap
+on navigation), since each task is a copy of the whole program. Two
+tabs loading the same site at once (the addresses Strada is started
+with, or a tab reopened beside one showing the same site) met a race in
+WebKit: before a page loads, the browser task tells the network task
+that the web task may use the site's cookies and waits for its reply,
+but for a site the web task already had it didn't wait, though the first
+request could still be on its way. On a Pi 4 the second tab's load then
+reached the network task first; the network task took it as forged and
+had the web task ended (`NetworkConnectionToWebProcess`'s
+`scheduleResourceLoad` check), so the shown tab was reloaded in a new
+task and the hidden one was left empty, with no address.
+`NetworkProcessProxy::addAllowedFirstPartyForCookies` now always sends
+the request and waits for its reply on RISC OS: the network task handles
+them in order.
+
+`*Set WEBKIT_PROCESS_LOG 1` before starting logs which task each page
+and navigation uses and why a task ends (`process:` lines: the browser's
+in the Log, the network task's in its scrap log).
+
+Closing a tab with its × now does what Ctrl-F2 does
+(`webkit_web_view_try_close`: the page may ask first, and Reopen closed tab
+remembers it). Ctrl-Shift-T arrives as Ctrl-T's accelerator (riscos-gtk's
+key event has no Shift in it), so New tab reads Shift from the keyboard
+(OS_Byte 129, INKEY(-1)) and reopens the last tab closed when it's held.
+
+Still open: a web task ended that way doesn't always go away (its scrap
+log stays open, and its memory, about 150 MB, stays used until it's
+quit in the Task Manager).
+
+## Video on the Pi's hardware decoders
+
+`<video>` and `<audio>` play through reelcore, which decodes H.264 on the
+VideoCore and HEVC on the Pi 4's HEVC block (ReelHWAccel, linked from
+the riscos-ffmpeg devkit as `-lvcdec -lhevcdec`), and anything else on
+the ARM. The Log's "Media stats" line at the end of each video says
+which: decoder 1 VideoCore, 3 HEVC block, 0 ARM, 2 ARM after the
+hardware failed part way. RISC OS doesn't free a hardware decoder when a
+task is ended other than by a normal exit, and one left open breaks
+hardware decoding in every program until a restart, so the web task
+closes them (`reelcore_hw_close_all`) when a signal stops it: the ending
+signals always, the fault signals only where JavaScriptCore has no
+handler of its own (`MediaPlayerPrivateReel.cpp`). Media Source
+Extensions (YouTube's player) and `blob:` addresses aren't played yet.
+Known: a video opened on its own (its address in the address bar, WebKit's
+media document) is laid out tiny (a 1280x720 video drawn at 89x50; the
+Log's "Media painted" line with `WEBKIT_POLL_STATS` set), though it plays.
+`WEBKIT_POLL_STATS` also logs each video's size, length and sound
+("Media opened").
+
 ## Where the time went on a Pi 4, and what was done (from 0.0.0.30)
 
 Profiled with UnixLib's sampler (`*Set UnixLib$Profile <prefix>`,
@@ -204,6 +256,17 @@ fills, copies and compositing already used NEON. Left: riscos-gtk's
 per-redraw red/blue swap (12% of the browser task painting; riscos-gtk's
 code), cairo's path rasteriser and WebKit's own C++. `NEON=1` builds WebKit
 itself for NEON and the Cortex-A72 (`build-webkit.sh`, own build folder).
+
+**From 0.0.0.31:** GTK and GDK come from riscos-gtk's static devkit
+3.24.52-23 (`GTK_SDK` in `env.sh`; `build-deps.sh gtk` copies its
+libgtk-3.a, libgdk-3.a, libgailutil-3.a, headers and .pc files into the
+sysroot, keeping the old ones as `.old`; everything under GTK is the same
+version as before). Its redraw swaps red and blue with NEON (the Log says
+"R/B swapped with NEON"), function keys with Shift and Ctrl and Print Scrn
+reach Strada, and a link dragged to a Filer window is saved as a URI file.
+The packages are built with `NEON=1` (WebKit compiled for NEON and tuned
+for the Cortex-A72; `bin/MiniBrowser` of the static package is relinked
+with the new GTK too).
 
 ## Speed
 
@@ -648,6 +711,12 @@ links" in the Task Manager), not the browser:
   the browser's task does (Message_TaskCloseDown).
 - **A copy already running:** Starter runs `Start` straight away, no
   window, and the address goes to the running copy.
+- **How the running copy gets it (from 0.0.0.31):** riscos-gtk 3.24.52-23
+  hands a second copy's command line to the running one as files to open,
+  so an address arrives as a file name in RISC OS's spelling, "/" and "."
+  swapped (`https:..www/bbc/co/uk.`). `openFilesFromIconBar` in `main.c`
+  turns http: and https: names back into the address and opens it in a
+  tab of its own (`browser_window_open_in_new_tab`), which is shown.
 - **If anything in Starter fails** it runs `Start` directly, so the
   browser still starts.
 
@@ -713,7 +782,8 @@ build/package-minibrowser.sh  # build/out/!Strada and Strada-<build number>.zip 
 
 Settings in `build/env.sh`: `RCD_DIR` (riscos-crossdev with its
 toolchain), `UNIXLIB_WEB` (riscos-unixlib-web, `make lib` done),
-`GTK_SDK`, `MESA_DEVKIT`. After changing WebKit's sources in
+`GTK_SDK` (riscos-gtk's static devkit, unpacked; `build-deps.sh gtk` after
+changing it), `MESA_DEVKIT`. After changing WebKit's sources in
 `build/work/webkit`, `build/build-webkit.sh build` rebuilds (in
 `build/work/webkit-jit-build`; `webkit-build` with `JIT=0`); regenerate the patch with
 `cd build/work/webkit && diff -ruN orig/webkitgtk-2.44.0 webkitgtk-2.44.0`.

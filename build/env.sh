@@ -17,7 +17,9 @@ HERE=$(cd "$(dirname "$0")/.." && pwd)
 RCD_DIR=${RCD_DIR:-/build/crossdev}
 UNIXLIB_WEB=${UNIXLIB_WEB:-/build/riscos-unixlib-web}
 MESA_DEVKIT=${MESA_DEVKIT:-/build/mesadevkit21/riscos-mesa-devkit-20.3.5-21}
-GTK_SDK=${GTK_SDK:-/build/gtksdk/riscos-gtk-sdk-3.24.41-riscos1.0-rc11}
+# (from 0.0.0.31: the devkit riscos-gtk made for Strada, GTK/dist/gtklibs-3.24.52-23;
+#  was rc11, /build/gtksdk/riscos-gtk-sdk-3.24.41-riscos1.0-rc11)
+GTK_SDK=${GTK_SDK:-/build/gtk-23/riscos-gtk-sdk-3.24.52-23}
 SYSROOT=${SYSROOT:-$HERE/build/sysroot}
 PREFIX=/riscos-gtk
 P=$SYSROOT$PREFIX
