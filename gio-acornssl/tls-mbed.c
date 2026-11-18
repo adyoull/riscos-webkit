@@ -296,6 +296,10 @@ static TlsMbedStatus shake(Session *s, char *message)
     }
     if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE)
         return TLS_MBED_HANDSHAKING;
+    if (r == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) {
+        keep_session(s); /* not expected before the end, but harmless */
+        return TLS_MBED_HANDSHAKING;
+    }
     s->failed = 1;
     if (r == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED) {
         /* why, in Mbed TLS's words ("The certificate has expired", ...) */
@@ -370,7 +374,14 @@ TlsMbedStatus tls_mbed_send(int session, const void *buffer, size_t size, size_t
         return status;
     /* (If this says "would block", Mbed TLS wants the same bytes offered
        again, which is what GIO's callers do.) */
-    r = mbedtls_ssl_write(&s->ssl, buffer, size);
+    /* A TLS 1.3 server may send a session ticket at any time, also while
+       Mbed TLS is writing (a resumed connection usually gets a new one
+       straight after the handshake): keep it and write again. */
+    do {
+        r = mbedtls_ssl_write(&s->ssl, buffer, size);
+        if (r == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET)
+            keep_session(s);
+    } while (r == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET);
     if (r >= 0) {
         *done = r;
         return TLS_MBED_OK;

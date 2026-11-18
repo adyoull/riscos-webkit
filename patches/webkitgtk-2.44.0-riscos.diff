@@ -3572,7 +3572,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/Modules/mediastream/libdatachanne
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/PlatformGTK.cmake webkitgtk-2.44.0/Source/WebCore/PlatformGTK.cmake
 --- orig/webkitgtk-2.44.0/Source/WebCore/PlatformGTK.cmake	2024-03-16 06:45:49.944672000 +0000
 +++ webkitgtk-2.44.0/Source/WebCore/PlatformGTK.cmake	2026-11-08 12:00:00.000000000 +0000
-@@ -181,3 +181,61 @@
+@@ -181,3 +181,62 @@
          ${LIBDRM_LIBRARIES}
      )
  endif ()
@@ -3585,6 +3585,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/PlatformGTK.cmake webkitgtk-2.44.
 +    )
 +    list(APPEND WebCore_SOURCES
 +        platform/graphics/reel/MediaPlayerPrivateReel.cpp
++        platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
 +        platform/mediastream/riscos/VideoFrameRISCOS.cpp
 +    )
 +    # getUserMedia's cameras (Linux's, natively on RISC OS for Linux; a test
@@ -4554,12 +4555,15 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/audio/riscos/FFTFrameRIS
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/MediaPlayer.cpp webkitgtk-2.44.0/Source/WebCore/platform/graphics/MediaPlayer.cpp
 --- orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/MediaPlayer.cpp	2024-03-16 06:45:50.432671300 +0000
 +++ webkitgtk-2.44.0/Source/WebCore/platform/graphics/MediaPlayer.cpp	2026-11-08 12:00:00.000000000 +0000
-@@ -99,6 +99,13 @@
+@@ -99,6 +99,16 @@
  #include "MediaPlayerPrivateHolePunch.h"
  #endif
  
 +#if USE(REEL)
 +#include "MediaPlayerPrivateReel.h" // riscos
++#if ENABLE(MEDIA_SOURCE)
++#include "MediaPlayerPrivateReelMSE.h" // riscos
++#endif
 +#if ENABLE(MEDIA_STREAM)
 +#include "MediaPlayerPrivateMediaStreamRISCOS.h" // riscos
 +#endif
@@ -4568,13 +4572,17 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/MediaPlayer.cpp
  namespace WebCore {
  
  // a null player to make MediaPlayer logic simpler
-@@ -325,6 +332,15 @@
+@@ -325,6 +335,19 @@
      MediaPlayerPrivateHolePunch::registerMediaEngine(addMediaEngine);
  #endif
  
 +#if USE(REEL)
 +    // riscos: reelcore (riscos-ffmpeg) plays media, in place of GStreamer
 +    MediaPlayerPrivateReel::registerMediaEngine(addMediaEngine);
++#if ENABLE(MEDIA_SOURCE)
++    // riscos: Media Source Extensions (YouTube) through reelcore too
++    MediaPlayerPrivateReelMSE::registerMediaEngine(addMediaEngine);
++#endif
 +#if ENABLE(MEDIA_STREAM)
 +    // riscos: a camera preview or a call (srcObject)
 +    MediaPlayerPrivateMediaStreamRISCOS::registerMediaEngine(addMediaEngine);
@@ -5077,7 +5085,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    raise(signalNumber);
 +}
 +
-+static void closeHardwareDecodersOnExit()
++void reelInstallHardwareDecoderCleanup()
 +{
 +    static bool done;
 +    if (done)
@@ -5100,7 +5108,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/reel/MediaPlaye
 +
 +void MediaPlayerPrivateReel::open(const String& urlString)
 +{
-+    closeHardwareDecodersOnExit();
++    reelInstallHardwareDecoderCleanup();
 +    URL url { urlString };
 +    CString location;
 +    if (url.protocolIsFile())
@@ -5454,7 +5462,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/reel/MediaPlaye
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h webkitgtk-2.44.0/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h
 --- orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h	1970-01-01 01:00:00.000000000 +0100
 +++ webkitgtk-2.44.0/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h	2026-11-08 12:00:00.000000000 +0000
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,140 @@
 +/*
 + * MediaPlayerPrivateReel: <video> and <audio> on RISC OS, played by
 + * reelcore (riscos-ffmpeg's player core: FFmpeg, the Pi's VideoCore for
@@ -5588,9 +5596,1631 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    mutable long long m_lastBytesRead { 0 };
 +};
 +
++// Closes the Pi's hardware video decoders if the task is stopped by a
++// signal (MediaPlayerPrivateReel.cpp); once is enough, more is harmless
++void reelInstallHardwareDecoderCleanup();
++
 +} // namespace WebCore
 +
 +#endif // ENABLE(VIDEO) && USE(REEL)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp webkitgtk-2.44.0/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp	2026-11-08 12:00:00.000000000 +0000
+@@ -0,0 +1,1436 @@
++/*
++ * Copyright (C) 2026 Andrew Youll
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
++ * IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
++ * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++ * DISCLAIMED. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT,
++ * INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES.
++ */
++
++#include "config.h"
++#include "MediaPlayerPrivateReelMSE.h"
++
++#if ENABLE(VIDEO) && ENABLE(MEDIA_SOURCE) && USE(REEL)
++
++#include "AudioTrackPrivate.h"
++#include "ContentType.h"
++#include "GraphicsContext.h"
++#include "MediaCapabilitiesDecodingInfo.h"
++#include "MediaDecodingConfiguration.h"
++#include "MediaDescription.h"
++#include "MediaPlayer.h"
++#include "MediaPlayerPrivateReel.h"
++#include "MediaSample.h"
++#include "MediaSourcePrivate.h"
++#include "MediaSourcePrivateClient.h"
++#include "NativeImage.h"
++#include "SharedBuffer.h"
++#include "SourceBufferPrivate.h"
++#include "SourceBufferPrivateClient.h"
++#include "VideoTrackPrivate.h"
++#include <reelcore.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <wtf/Lock.h>
++#include <wtf/MainThread.h>
++#include <wtf/NativePromise.h>
++#include <wtf/NeverDestroyed.h>
++#include <wtf/text/CString.h>
++
++extern "C" {
++#include <libavcodec/avcodec.h>
++#include <libavformat/avformat.h>
++#include <libavutil/dict.h>
++#include <libavutil/mem.h>
++}
++
++namespace WebCore {
++
++static bool mseLogOn()
++{
++    static int on = -1;
++    if (on < 0)
++        on = getenv("WEBKIT_POLL_STATS") || getenv("WEBKIT_MSE_LOG") ? 1 : 0;
++    return on;
++}
++#define MSE_LOG(...) do { if (mseLogOn()) { fprintf(stderr, "MSE: " __VA_ARGS__); fputc('\n', stderr); } } while (0)
++
++// How much a stream may hold that reelcore hasn't read yet before WebKit is
++// told to wait (reelcore reads ahead itself, a few seconds' worth)
++static constexpr size_t feedHighWater = 3 * 1024 * 1024;
++static constexpr size_t feedLowWater = 1024 * 1024;
++
++// ---------------------------------------------------------------------------
++// A sample cut out of an MP4 fragment
++
++class MediaSampleReel final : public MediaSample {
++public:
++    static Ref<MediaSampleReel> create(Vector<uint8_t>&& data, const MediaTime& pts, const MediaTime& dts, const MediaTime& duration, TrackID trackID, bool sync, FloatSize size)
++    {
++        return adoptRef(*new MediaSampleReel(WTFMove(data), pts, dts, duration, trackID, sync, size));
++    }
++
++    MediaTime presentationTime() const final { return m_pts; }
++    MediaTime decodeTime() const final { return m_dts; }
++    MediaTime duration() const final { return m_duration; }
++    TrackID trackID() const final { return m_trackID; }
++    size_t sizeInBytes() const final { return m_data.size() + sizeof(*this); }
++    FloatSize presentationSize() const final { return m_size; }
++    void offsetTimestampsBy(const MediaTime& offset) final
++    {
++        m_pts += offset;
++        m_dts += offset;
++    }
++    void setTimestamps(const MediaTime& pts, const MediaTime& dts) final
++    {
++        m_pts = pts;
++        m_dts = dts;
++    }
++    Ref<MediaSample> createNonDisplayingCopy() const final
++    {
++        auto copy = create(Vector<uint8_t> { m_data }, m_pts, m_dts, m_duration, m_trackID, m_sync, m_size);
++        copy->m_nonDisplaying = true;
++        return copy;
++    }
++    SampleFlags flags() const final
++    {
++        unsigned flags = None;
++        if (m_sync)
++            flags |= IsSync;
++        if (m_nonDisplaying)
++            flags |= IsNonDisplaying;
++        return SampleFlags(flags);
++    }
++    PlatformSample platformSample() const final { return { PlatformSample::None, { nullptr } }; }
++    PlatformSample::Type platformSampleType() const final { return PlatformSample::None; }
++
++    const Vector<uint8_t>& data() const { return m_data; }
++
++private:
++    MediaSampleReel(Vector<uint8_t>&& data, const MediaTime& pts, const MediaTime& dts, const MediaTime& duration, TrackID trackID, bool sync, FloatSize size)
++        : m_data(WTFMove(data))
++        , m_pts(pts)
++        , m_dts(dts)
++        , m_duration(duration)
++        , m_trackID(trackID)
++        , m_sync(sync)
++        , m_size(size)
++    {
++    }
++
++    Vector<uint8_t> m_data;
++    MediaTime m_pts;
++    MediaTime m_dts;
++    MediaTime m_duration;
++    TrackID m_trackID;
++    bool m_sync;
++    bool m_nonDisplaying { false };
++    FloatSize m_size;
++};
++
++class MediaDescriptionReel final : public MediaDescription {
++public:
++    static Ref<MediaDescriptionReel> create(String&& codec, bool video) { return adoptRef(*new MediaDescriptionReel(WTFMove(codec), video)); }
++    bool isVideo() const final { return m_video; }
++    bool isAudio() const final { return !m_video; }
++    bool isText() const final { return false; }
++private:
++    MediaDescriptionReel(String&& codec, bool video)
++        : MediaDescription(WTFMove(codec))
++        , m_video(video)
++    {
++    }
++    bool m_video;
++};
++
++class VideoTrackPrivateReel final : public VideoTrackPrivate {
++public:
++    static Ref<VideoTrackPrivateReel> create(TrackID id) { return adoptRef(*new VideoTrackPrivateReel(id)); }
++    TrackID id() const final { return m_id; }
++private:
++    explicit VideoTrackPrivateReel(TrackID id)
++        : m_id(id)
++    {
++    }
++    TrackID m_id;
++};
++
++class AudioTrackPrivateReel final : public AudioTrackPrivate {
++public:
++    static Ref<AudioTrackPrivateReel> create(TrackID id) { return adoptRef(*new AudioTrackPrivateReel(id)); }
++    TrackID id() const final { return m_id; }
++private:
++    explicit AudioTrackPrivateReel(TrackID id)
++        : m_id(id)
++    {
++    }
++    TrackID m_id;
++};
++
++// ---------------------------------------------------------------------------
++// libavformat over bytes in memory (seekable: the whole piece is there)
++
++struct MemoryInput {
++    const uint8_t* data { nullptr };
++    size_t size { 0 };
++    size_t position { 0 };
++};
++
++static int memoryRead(void* opaque, uint8_t* buffer, int size)
++{
++    auto* input = static_cast<MemoryInput*>(opaque);
++    size_t left = input->size - input->position;
++    if (!left)
++        return AVERROR_EOF;
++    size_t count = std::min<size_t>(left, size);
++    memcpy(buffer, input->data + input->position, count);
++    input->position += count;
++    return count;
++}
++
++static int64_t memorySeek(void* opaque, int64_t offset, int whence)
++{
++    auto* input = static_cast<MemoryInput*>(opaque);
++    if (whence & AVSEEK_SIZE)
++        return input->size;
++    int64_t position;
++    switch (whence & ~AVSEEK_FORCE) {
++    case SEEK_SET: position = offset; break;
++    case SEEK_CUR: position = input->position + offset; break;
++    case SEEK_END: position = input->size + offset; break;
++    default: return -1;
++    }
++    if (position < 0 || position > static_cast<int64_t>(input->size))
++        return -1;
++    input->position = position;
++    return position;
++}
++
++static AVFormatContext* openMP4(MemoryInput& input)
++{
++    AVFormatContext* format = avformat_alloc_context();
++    if (!format)
++        return nullptr;
++    auto* ioBuffer = static_cast<unsigned char*>(av_malloc(32768));
++    format->pb = avio_alloc_context(ioBuffer, 32768, 0, &input, memoryRead, nullptr, memorySeek);
++    format->flags |= AVFMT_FLAG_CUSTOM_IO;
++    AVDictionary* options = nullptr;
++    // Each fragment's own times (tfdt), as MSE wants them; edit lists left to the page
++    av_dict_set(&options, "use_tfdt", "1", 0);
++    av_dict_set(&options, "ignore_editlist", "1", 0);
++    AVIOContext* io = format->pb;
++    int result = avformat_open_input(&format, nullptr, av_find_input_format("mov"), &options);
++    av_dict_free(&options);
++    if (result < 0) {
++        // avformat_open_input frees the context, not custom I/O
++        av_freep(&io->buffer);
++        avio_context_free(&io);
++        return nullptr;
++    }
++    return format;
++}
++
++static void closeMP4(AVFormatContext* format)
++{
++    if (!format)
++        return;
++    AVIOContext* io = format->pb;
++    avformat_close_input(&format);
++    if (io) {
++        av_freep(&io->buffer);
++        avio_context_free(&io);
++    }
++}
++
++// The NAL units in an avcC record (SPS and PPS) as length-prefixed units
++// with 4-byte lengths, put in front of each key frame so that a new
++// initialisation segment (YouTube switching quality) reaches the decoder
++static Vector<uint8_t> parameterSetsFromAvcC(const uint8_t* avcC, int size)
++{
++    Vector<uint8_t> out;
++    if (!avcC || size < 7 || avcC[0] != 1 || (avcC[4] & 3) != 3)
++        return out;
++    int position = 5;
++    for (int kind = 0; kind < 2; kind++) {
++        if (position >= size)
++            return { };
++        int count = kind ? avcC[position] : (avcC[position] & 0x1F);
++        position++;
++        for (int i = 0; i < count; i++) {
++            if (position + 2 > size)
++                return { };
++            int length = (avcC[position] << 8) | avcC[position + 1];
++            position += 2;
++            if (position + length > size)
++                return { };
++            out.append(static_cast<uint8_t>(length >> 24));
++            out.append(static_cast<uint8_t>(length >> 16));
++            out.append(static_cast<uint8_t>(length >> 8));
++            out.append(static_cast<uint8_t>(length));
++            out.append(avcC + position, length);
++            position += length;
++        }
++    }
++    return out;
++}
++
++// ---------------------------------------------------------------------------
++// The stream reelcore reads for one SourceBuffer: Matroska, written from the
++// samples WebKit enqueues (main thread), read by reelcore's reader thread.
++
++struct FeedTrack {
++    TrackID trackID { 0 };
++    AVCodecParameters* parameters { nullptr };
++};
++
++class ReelFeed : public ThreadSafeRefCounted<ReelFeed> {
++public:
++    static Ref<ReelFeed> create(const Vector<FeedTrack>& tracks, Function<void()>&& wantMore) { return adoptRef(*new ReelFeed(tracks, WTFMove(wantMore))); }
++
++    ~ReelFeed()
++    {
++        if (m_mux) {
++            AVIOContext* io = m_mux->pb;
++            avformat_free_context(m_mux);
++            if (io) {
++                av_freep(&io->buffer);
++                avio_context_free(&io);
++            }
++        }
++    }
++
++    bool write(const MediaSampleReel& sample, const Vector<uint8_t>& prefix)
++    {
++        if (!m_mux || m_failed || m_trailerWritten)
++            return false;
++        int index = -1;
++        for (size_t i = 0; i < m_trackIDs.size(); i++) {
++            if (m_trackIDs[i] == sample.trackID())
++                index = i;
++        }
++        if (index < 0)
++            return false;
++        if (!m_headerWritten) {
++            AVDictionary* options = nullptr;
++            av_dict_set(&options, "live", "1", 0);
++            av_dict_set(&options, "cluster_time_limit", "200", 0);
++            av_dict_set(&options, "cluster_size_limit", "262144", 0);
++            int result = avformat_write_header(m_mux, &options);
++            av_dict_free(&options);
++            if (result < 0) {
++                MSE_LOG("couldn't start a stream for reelcore (%d)", result);
++                m_failed = true;
++                return false;
++            }
++            m_headerWritten = true;
++        }
++        AVPacket* packet = av_packet_alloc();
++        size_t size = prefix.size() + sample.data().size();
++        if (av_new_packet(packet, size) < 0) {
++            av_packet_free(&packet);
++            return false;
++        }
++        if (prefix.size())
++            memcpy(packet->data, prefix.data(), prefix.size());
++        memcpy(packet->data + prefix.size(), sample.data().data(), sample.data().size());
++        // Milliseconds (Matroska's own unit); dts kept rising
++        int64_t pts = llround(sample.presentationTime().toDouble() * 1000);
++        int64_t dts = llround(sample.decodeTime().toDouble() * 1000);
++        if (m_lastDts[index] != AV_NOPTS_VALUE && dts <= m_lastDts[index])
++            dts = m_lastDts[index] + 1;
++        if (pts < dts)
++            pts = dts;
++        m_lastDts[index] = dts;
++        packet->pts = pts;
++        packet->dts = dts;
++        packet->duration = llround(sample.duration().toDouble() * 1000);
++        packet->stream_index = index;
++        if (sample.isSync())
++            packet->flags |= AV_PKT_FLAG_KEY;
++        int result = m_trackIDs.size() > 1 ? av_interleaved_write_frame(m_mux, packet) : av_write_frame(m_mux, packet);
++        av_packet_free(&packet);
++        avio_flush(m_mux->pb);
++        if (result < 0) {
++            MSE_LOG("a sample at %.3f s wasn't written (%d)", sample.presentationTime().toDouble(), result);
++            return false;
++        }
++        m_samples++;
++        return true;
++    }
++
++    // The last samples are in: Matroska's last cluster is written out (it
++    // is held back until a cluster is full otherwise), then reads end
++    void setEnded()
++    {
++        if (m_mux && m_headerWritten && !m_trailerWritten && !m_failed) {
++            m_trailerWritten = true;
++            av_write_trailer(m_mux);
++            avio_flush(m_mux->pb);
++        }
++        Locker locker { m_lock };
++        m_ended = true;
++    }
++
++    size_t queued()
++    {
++        Locker locker { m_lock };
++        return m_queue.size() - m_readPosition;
++    }
++    unsigned samples() const { return m_samples; }
++    bool hasData() { return m_samples > 0; }
++
++    void askWhenRoom()
++    {
++        m_wantMore.store(true);
++    }
++
++    // reelcore's reader thread
++    int read(uint8_t* buffer, int size)
++    {
++        size_t left;
++        {
++            Locker locker { m_lock };
++            left = m_queue.size() - m_readPosition;
++            if (!left)
++                return m_ended ? 0 : REELCORE_IO_AGAIN;
++            size_t count = std::min<size_t>(left, size);
++            memcpy(buffer, m_queue.data() + m_readPosition, count);
++            m_readPosition += count;
++            left -= count;
++            if (m_readPosition > 1024 * 1024 && m_readPosition * 2 > m_queue.size()) {
++                m_queue.remove(0, m_readPosition);
++                m_readPosition = 0;
++            }
++            size = count;
++        }
++        if (left < feedLowWater && m_wantMore.exchange(false)) {
++            callOnMainThread([feed = Ref { *this }] {
++                feed->m_wantMoreFunction();
++            });
++        }
++        return size;
++    }
++
++    static int readCallback(void* opaque, uint8_t* buffer, int size) { return static_cast<ReelFeed*>(opaque)->read(buffer, size); }
++
++private:
++    ReelFeed(const Vector<FeedTrack>& tracks, Function<void()>&& wantMore)
++        : m_wantMoreFunction(WTFMove(wantMore))
++    {
++        if (avformat_alloc_output_context2(&m_mux, nullptr, "matroska", nullptr) < 0 || !m_mux)
++            return;
++        auto* ioBuffer = static_cast<unsigned char*>(av_malloc(65536));
++        m_mux->pb = avio_alloc_context(ioBuffer, 65536, 1, this, nullptr, writeCallback, nullptr);
++        m_mux->flags |= AVFMT_FLAG_FLUSH_PACKETS;
++        for (auto& track : tracks) {
++            AVStream* stream = avformat_new_stream(m_mux, nullptr);
++            if (!stream || avcodec_parameters_copy(stream->codecpar, track.parameters) < 0) {
++                m_failed = true;
++                return;
++            }
++            stream->codecpar->codec_tag = 0;
++            stream->time_base = { 1, 1000 };
++            m_trackIDs.append(track.trackID);
++            m_lastDts.append(AV_NOPTS_VALUE);
++        }
++    }
++
++    static int writeCallback(void* opaque, uint8_t* buffer, int size)
++    {
++        auto* feed = static_cast<ReelFeed*>(opaque);
++        Locker locker { feed->m_lock };
++        feed->m_queue.append(buffer, size);
++        return size;
++    }
++
++    AVFormatContext* m_mux { nullptr };
++    Vector<TrackID> m_trackIDs;
++    Vector<int64_t> m_lastDts;
++    bool m_headerWritten { false };
++    bool m_trailerWritten { false };
++    bool m_failed { false };
++    unsigned m_samples { 0 };
++
++    Lock m_lock;
++    Vector<uint8_t> m_queue WTF_GUARDED_BY_LOCK(m_lock);
++    size_t m_readPosition WTF_GUARDED_BY_LOCK(m_lock) { 0 };
++    bool m_ended WTF_GUARDED_BY_LOCK(m_lock) { false };
++    std::atomic<bool> m_wantMore { false };
++    Function<void()> m_wantMoreFunction;
++};
++
++// ---------------------------------------------------------------------------
++
++class MediaSourcePrivateReel final : public MediaSourcePrivate {
++public:
++    static Ref<MediaSourcePrivateReel> create(MediaPlayerPrivateReelMSE& player, MediaSourcePrivateClient& client)
++    {
++        auto source = adoptRef(*new MediaSourcePrivateReel(player, client));
++        client.setPrivateAndOpen(source.copyRef());
++        return source;
++    }
++
++    constexpr MediaPlatformType platformType() const final { return MediaPlatformType::GStreamer; }
++
++    MediaPlayerPrivateReelMSE* player() const { return m_player.get(); }
++    Vector<RefPtr<SourceBufferPrivateReel>> reelSourceBuffers() const;
++    MediaTime currentMediaTime() const final { return m_player ? m_player->currentMediaTime() : MediaTime::invalidTime(); }
++
++private:
++    MediaSourcePrivateReel(MediaPlayerPrivateReelMSE& player, MediaSourcePrivateClient& client)
++        : MediaSourcePrivate(client)
++        , m_player(player)
++    {
++    }
++
++    AddStatus addSourceBuffer(const ContentType&, bool, RefPtr<SourceBufferPrivate>&) final;
++    void durationChanged(const MediaTime& duration) final
++    {
++        MediaSourcePrivate::durationChanged(duration);
++        if (m_player)
++            m_player->durationChanged();
++    }
++    void markEndOfStream(EndOfStreamStatus status) final
++    {
++        MediaSourcePrivate::markEndOfStream(status);
++        if (m_player && status == EndOfStreamStatus::NoError) {
++            m_player->setNetworkState(MediaPlayer::NetworkState::Loaded);
++            m_player->markEndOfStream();
++        }
++    }
++    MediaPlayer::ReadyState mediaPlayerReadyState() const final { return m_player ? m_player->readyState() : MediaPlayer::ReadyState::HaveNothing; }
++    void setMediaPlayerReadyState(MediaPlayer::ReadyState state) final
++    {
++        if (m_player)
++            m_player->setReadyState(state);
++    }
++    void notifyActiveSourceBuffersChanged() final
++    {
++        if (m_player)
++            m_player->activeSourceBuffersChanged();
++    }
++
++    WeakPtr<MediaPlayerPrivateReelMSE> m_player;
++};
++
++class SourceBufferPrivateReel final : public SourceBufferPrivate {
++public:
++    static Ref<SourceBufferPrivateReel> create(MediaSourcePrivateReel& parent) { return adoptRef(*new SourceBufferPrivateReel(parent)); }
++    ~SourceBufferPrivateReel()
++    {
++        for (auto& track : m_tracks)
++            avcodec_parameters_free(&track.parameters);
++    }
++
++    constexpr MediaPlatformType platformType() const final { return MediaPlatformType::GStreamer; }
++
++    bool hasInitializationSegment() const { return m_hasInit; }
++    bool hasVideoTrack() const { return m_videoTrack; }
++    bool hasAudioTrack() const { return m_audioTrack; }
++    RefPtr<ReelFeed> feed() const { return m_feed; }
++    void startFeed()
++    {
++        Vector<FeedTrack> tracks;
++        for (auto& track : m_tracks)
++            tracks.append({ track.trackID, track.parameters });
++        m_feed = ReelFeed::create(tracks, [weak = ThreadSafeWeakPtr { *this }] {
++            if (RefPtr sourceBuffer = weak.get())
++                sourceBuffer->readyForMoreSamples();
++        });
++    }
++    void endFeed()
++    {
++        if (m_feed)
++            m_feed->setEnded();
++    }
++
++private:
++    explicit SourceBufferPrivateReel(MediaSourcePrivateReel& parent)
++        : SourceBufferPrivate(parent)
++        , m_mediaSourceReel(parent)
++    {
++    }
++
++    MediaPlayerPrivateReelMSE* player() const
++    {
++        RefPtr mediaSource = m_mediaSourceReel.get();
++        return mediaSource ? mediaSource->player() : nullptr;
++    }
++
++    Ref<MediaPromise> appendInternal(Ref<SharedBuffer>&& data) final
++    {
++        m_input.appendVector(data->extractData());
++        if (!parseBoxes()) {
++            m_input.clear();
++            return MediaPromise::createAndReject(PlatformMediaError::ParsingError);
++        }
++        return MediaPromise::createAndResolve();
++    }
++
++    void resetParserStateInternal() final
++    {
++        m_input.clear();
++        m_pendingInit.clear();
++    }
++
++    bool canSwitchToType(const ContentType& type) final
++    {
++        MediaEngineSupportParameters parameters;
++        parameters.isMediaSource = true;
++        parameters.type = type;
++        return MediaPlayerPrivateReelMSE::supportsType(parameters) != MediaPlayer::SupportsType::IsNotSupported;
++    }
++
++    void flush(TrackID) final
++    {
++        if (auto* reel = player())
++            reel->sourceBufferFlushed(*this);
++    }
++
++    void enqueueSample(Ref<MediaSample>&& sample, TrackID trackID) final
++    {
++        if (!m_feed)
++            startFeed();
++        auto& reelSample = static_cast<MediaSampleReel&>(sample.get());
++        Vector<uint8_t> prefix;
++        if (reelSample.isSync()) {
++            for (auto& track : m_tracks) {
++                if (track.trackID == trackID && track.isH264)
++                    prefix = m_parameterSets;
++            }
++        }
++        if (m_feed->write(reelSample, prefix)) {
++            if (auto* reel = player())
++                reel->samplesEnqueued();
++        }
++    }
++
++    void allSamplesInTrackEnqueued(TrackID) final
++    {
++        endFeed();
++    }
++
++    bool isReadyForMoreSamples(TrackID) final
++    {
++        return !m_feed || m_feed->queued() < feedHighWater;
++    }
++
++    void notifyClientWhenReadyForMoreSamples(TrackID trackID) final
++    {
++        if (!m_waitingTracks.contains(trackID))
++            m_waitingTracks.append(trackID);
++        if (m_feed)
++            m_feed->askWhenRoom();
++    }
++
++    void readyForMoreSamples()
++    {
++        auto tracks = std::exchange(m_waitingTracks, { });
++        for (auto trackID : tracks)
++            provideMediaData(trackID);
++    }
++
++#if !RELEASE_LOG_DISABLED
++    const Logger& sourceBufferLogger() const final;
++    const void* sourceBufferLogIdentifier() final { return nullptr; }
++#endif
++
++    // ISO BMFF top-level boxes: ftyp+moov is an initialisation segment,
++    // moof+mdat a fragment; styp, sidx, emsg, prft and free are passed over.
++    bool parseBoxes()
++    {
++        size_t position = 0;
++        while (m_input.size() - position >= 8) {
++            const uint8_t* box = m_input.data() + position;
++            uint64_t size = (uint64_t(box[0]) << 24) | (box[1] << 16) | (box[2] << 8) | box[3];
++            unsigned header = 8;
++            if (size == 1) {
++                if (m_input.size() - position < 16)
++                    break;
++                size = 0;
++                for (int i = 8; i < 16; i++)
++                    size = (size << 8) | box[i];
++                header = 16;
++            } else if (!size)
++                return false; // "to the end": not in MSE segments
++            if (size < header || size > 512 * 1024 * 1024)
++                return false;
++            if (m_input.size() - position < size)
++                break;
++            char type[5] { char(box[4]), char(box[5]), char(box[6]), char(box[7]), 0 };
++            if (!strcmp(type, "ftyp")) {
++                m_pendingInit.clear();
++                m_pendingInit.append(box, size);
++            } else if (!strcmp(type, "moov")) {
++                m_pendingInit.append(box, size);
++                if (!initializationSegment())
++                    return false;
++                m_pendingInit.clear();
++            } else if (!strcmp(type, "moof")) {
++                m_fragment.clear();
++                m_fragment.append(box, size);
++            } else if (!strcmp(type, "mdat")) {
++                if (m_fragment.isEmpty())
++                    return false;
++                m_fragment.append(box, size);
++                if (!mediaSegment())
++                    return false;
++                m_fragment.clear();
++            } else if (!m_pendingInit.isEmpty())
++                m_pendingInit.append(box, size);
++            position += size;
++        }
++        m_input.remove(0, position);
++        return true;
++    }
++
++    bool initializationSegment()
++    {
++        m_init = m_pendingInit;
++        MemoryInput input { m_init.data(), m_init.size(), 0 };
++        AVFormatContext* format = openMP4(input);
++        if (!format) {
++            MSE_LOG("an initialisation segment that couldn't be read (%zu bytes)", m_init.size());
++            return false;
++        }
++        bool first = !m_hasInit;
++        m_hasInit = true;
++
++        InitializationSegment segment;
++        segment.duration = format->duration > 0 ? MediaTime::createWithDouble(format->duration / double(AV_TIME_BASE)) : MediaTime::invalidTime();
++        Vector<Track> tracks;
++        for (unsigned i = 0; i < format->nb_streams; i++) {
++            AVStream* stream = format->streams[i];
++            AVCodecParameters* parameters = stream->codecpar;
++            TrackID trackID = stream->id;
++            Track track;
++            track.trackID = trackID;
++            track.parameters = avcodec_parameters_alloc();
++            avcodec_parameters_copy(track.parameters, parameters);
++            if (parameters->codec_type == AVMEDIA_TYPE_VIDEO) {
++                track.isH264 = parameters->codec_id == AV_CODEC_ID_H264;
++                track.width = parameters->width;
++                track.height = parameters->height;
++                if (track.isH264)
++                    m_parameterSets = parameterSetsFromAvcC(parameters->extradata, parameters->extradata_size);
++                m_videoTrack = true;
++                SourceBufferPrivateClient::InitializationSegment::VideoTrackInformation info;
++                info.track = VideoTrackPrivateReel::create(trackID);
++                info.description = MediaDescriptionReel::create(String::fromLatin1(avcodec_get_name(parameters->codec_id)), true);
++                segment.videoTracks.append(info);
++                if (auto* reel = player())
++                    reel->initializationSegmentReceived(parameters->width, parameters->height);
++            } else if (parameters->codec_type == AVMEDIA_TYPE_AUDIO) {
++                m_audioTrack = true;
++                SourceBufferPrivateClient::InitializationSegment::AudioTrackInformation info;
++                info.track = AudioTrackPrivateReel::create(trackID);
++                info.description = MediaDescriptionReel::create(String::fromLatin1(avcodec_get_name(parameters->codec_id)), false);
++                segment.audioTracks.append(info);
++            } else {
++                avcodec_parameters_free(&track.parameters);
++                continue;
++            }
++            tracks.append(track);
++        }
++        // The stream's tracks (and their decoder settings) are the first
++        // initialisation segment's; later ones change only the parameter
++        // sets put in front of key frames
++        if (first)
++            m_tracks = WTFMove(tracks);
++        else {
++            for (auto& track : tracks)
++                avcodec_parameters_free(&track.parameters);
++        }
++        MSE_LOG("initialisation segment: %u track(s)%s, %.1f s", format->nb_streams, first ? "" : " (again)", segment.duration.isValid() ? segment.duration.toDouble() : 0.0);
++        closeMP4(format);
++        didReceiveInitializationSegment(WTFMove(segment));
++        return true;
++    }
++
++    bool mediaSegment()
++    {
++        if (m_init.isEmpty())
++            return false;
++        Vector<uint8_t> whole;
++        whole.reserveInitialCapacity(m_init.size() + m_fragment.size());
++        whole.appendVector(m_init);
++        whole.appendVector(m_fragment);
++        MemoryInput input { whole.data(), whole.size(), 0 };
++        AVFormatContext* format = openMP4(input);
++        if (!format)
++            return false;
++
++        struct Pending {
++            AVPacket* packet;
++            unsigned stream;
++        };
++        Vector<Pending> packets;
++        for (;;) {
++            AVPacket* packet = av_packet_alloc();
++            if (av_read_frame(format, packet) < 0) {
++                av_packet_free(&packet);
++                break;
++            }
++            packets.append({ packet, static_cast<unsigned>(packet->stream_index) });
++        }
++        for (size_t i = 0; i < packets.size(); i++) {
++            AVPacket* packet = packets[i].packet;
++            AVStream* stream = format->streams[packets[i].stream];
++            AVRational base = stream->time_base;
++            int64_t pts = packet->pts != AV_NOPTS_VALUE ? packet->pts : packet->dts;
++            int64_t dts = packet->dts != AV_NOPTS_VALUE ? packet->dts : pts;
++            int64_t duration = packet->duration;
++            if (duration <= 0) {
++                // the next packet of the same stream, else the one before's
++                for (size_t j = i + 1; j < packets.size() && duration <= 0; j++) {
++                    if (packets[j].stream == packets[i].stream)
++                        duration = packets[j].packet->dts - dts;
++                }
++                if (duration <= 0)
++                    duration = m_lastDuration;
++            }
++            m_lastDuration = duration;
++            FloatSize size;
++            if (stream->codecpar->codec_type == AVMEDIA_TYPE_VIDEO)
++                size = FloatSize(stream->codecpar->width, stream->codecpar->height);
++            Vector<uint8_t> data(packet->data, packet->size);
++            auto sample = MediaSampleReel::create(WTFMove(data),
++                MediaTime(pts * base.num, base.den), MediaTime(dts * base.num, base.den), MediaTime(duration * base.num, base.den),
++                stream->id, packet->flags & AV_PKT_FLAG_KEY, size);
++            didReceiveSample(WTFMove(sample));
++        }
++        for (auto& pending : packets)
++            av_packet_free(&pending.packet);
++        closeMP4(format);
++        return true;
++    }
++
++    struct Track {
++        TrackID trackID { 0 };
++        AVCodecParameters* parameters { nullptr };
++        bool isH264 { false };
++        int width { 0 };
++        int height { 0 };
++    };
++
++    ThreadSafeWeakPtr<MediaSourcePrivateReel> m_mediaSourceReel;
++    Vector<uint8_t> m_input;
++    Vector<uint8_t> m_pendingInit;
++    Vector<uint8_t> m_init;
++    Vector<uint8_t> m_fragment;
++    Vector<uint8_t> m_parameterSets;
++    bool m_hasInit { false };
++    Vector<Track> m_tracks;
++    bool m_videoTrack { false };
++    bool m_audioTrack { false };
++    int64_t m_lastDuration { 0 };
++    RefPtr<ReelFeed> m_feed;
++    Vector<TrackID> m_waitingTracks;
++};
++
++#if !RELEASE_LOG_DISABLED
++const Logger& SourceBufferPrivateReel::sourceBufferLogger() const
++{
++    static NeverDestroyed<Ref<Logger>> logger(Logger::create(this));
++    return logger.get();
++}
++#endif
++
++MediaSourcePrivate::AddStatus MediaSourcePrivateReel::addSourceBuffer(const ContentType& type, bool, RefPtr<SourceBufferPrivate>& outPrivate)
++{
++    MediaEngineSupportParameters parameters;
++    parameters.isMediaSource = true;
++    parameters.type = type;
++    if (MediaPlayerPrivateReelMSE::supportsType(parameters) == MediaPlayer::SupportsType::IsNotSupported)
++        return AddStatus::NotSupported;
++    m_sourceBuffers.append(SourceBufferPrivateReel::create(*this));
++    outPrivate = m_sourceBuffers.last();
++    outPrivate->setMediaSourceDuration(duration());
++    MSE_LOG("SourceBuffer for %s", type.raw().utf8().data());
++    return AddStatus::Ok;
++}
++
++Vector<RefPtr<SourceBufferPrivateReel>> MediaSourcePrivateReel::reelSourceBuffers() const
++{
++    Vector<RefPtr<SourceBufferPrivateReel>> list;
++    for (auto& sourceBuffer : m_sourceBuffers)
++        list.append(static_cast<SourceBufferPrivateReel*>(sourceBuffer.get()));
++    return list;
++}
++
++// ---------------------------------------------------------------------------
++// The player
++
++static constexpr Seconds minimumTick { 5_ms };
++static constexpr Seconds playingTick { 20_ms };
++static constexpr Seconds idleTick { 100_ms };
++
++class MediaPlayerFactoryReelMSE final : public MediaPlayerFactory {
++private:
++    // riscos: GStreamer's MSE identifier, unused in this build (no GStreamer)
++    MediaPlayerEnums::MediaEngineIdentifier identifier() const final { return MediaPlayerEnums::MediaEngineIdentifier::GStreamerMSE; }
++    Ref<MediaPlayerPrivateInterface> createMediaEnginePlayer(MediaPlayer* player) const final { return adoptRef(*new MediaPlayerPrivateReelMSE(player)); }
++    void getSupportedTypes(HashSet<String>& types) const final { MediaPlayerPrivateReelMSE::getSupportedTypes(types); }
++    MediaPlayer::SupportsType supportsTypeAndCodecs(const MediaEngineSupportParameters& parameters) const final { return MediaPlayerPrivateReelMSE::supportsType(parameters); }
++};
++
++void MediaPlayerPrivateReelMSE::registerMediaEngine(MediaEngineRegistrar registrar)
++{
++    registrar(makeUnique<MediaPlayerFactoryReelMSE>());
++}
++
++static const HashSet<String>& mseTypes()
++{
++    static NeverDestroyed cache = HashSet<String> { "video/mp4"_s, "audio/mp4"_s };
++    return cache;
++}
++
++void MediaPlayerPrivateReelMSE::getSupportedTypes(HashSet<String>& types)
++{
++    types = mseTypes();
++}
++
++// H.264 (the VideoCore decodes it, up to 1920x1088) and AAC, in fragmented
++// MP4: what YouTube and most sites send when VP9/AV1 and WebM aren't offered
++MediaPlayer::SupportsType MediaPlayerPrivateReelMSE::supportsType(const MediaEngineSupportParameters& parameters)
++{
++    if (!parameters.isMediaSource)
++        return MediaPlayer::SupportsType::IsNotSupported;
++    auto containerType = parameters.type.containerType().convertToASCIILowercase();
++    // A HashSet can't be asked about a null string (YouTube asks about "")
++    if (containerType.isEmpty() || !mseTypes().contains(containerType))
++        return MediaPlayer::SupportsType::IsNotSupported;
++    auto number = [&](ASCIILiteral name) {
++        auto value = parameters.type.parameter(String(name));
++        return value.isEmpty() ? 0.0 : value.toDouble();
++    };
++    if (number("width"_s) > 1920 || number("height"_s) > 1088 || number("framerate"_s) > 60)
++        return MediaPlayer::SupportsType::IsNotSupported;
++    auto codecs = parameters.type.codecs();
++    if (codecs.isEmpty())
++        return MediaPlayer::SupportsType::MayBeSupported;
++    for (auto& codec : codecs) {
++        bool video = codec.startsWith("avc1"_s) || codec.startsWith("avc3"_s);
++        bool audio = codec.startsWith("mp4a.40"_s) || codec == "mp4a"_s;
++        if (!video && !audio)
++            return MediaPlayer::SupportsType::IsNotSupported;
++        if (video && containerType == "audio/mp4"_s)
++            return MediaPlayer::SupportsType::IsNotSupported;
++    }
++    return MediaPlayer::SupportsType::IsSupported;
++}
++
++void createMediaPlayerDecodingConfigurationReel(MediaDecodingConfiguration&& configuration, Function<void(MediaCapabilitiesDecodingInfo&&)>&& callback)
++{
++    bool isMediaSource = configuration.type == MediaDecodingType::MediaSource;
++    auto check = [&](const String& contentType) {
++        MediaEngineSupportParameters parameters;
++        parameters.isMediaSource = isMediaSource;
++        parameters.type = ContentType(contentType);
++        if (isMediaSource)
++            return MediaPlayerPrivateReelMSE::supportsType(parameters) != MediaPlayer::SupportsType::IsNotSupported;
++        return MediaPlayer::supportsType(parameters) != MediaPlayer::SupportsType::IsNotSupported;
++    };
++    bool supported = configuration.type != MediaDecodingType::WebRTC;
++    bool hardware = false;
++    if (supported && configuration.video) {
++        auto& video = *configuration.video;
++        supported = check(video.contentType) && (!isMediaSource || (video.width <= 1920 && video.height <= 1088 && video.framerate <= 60));
++        hardware = video.contentType.contains("avc1"_s) || video.contentType.contains("avc3"_s);
++    }
++    if (supported && configuration.audio)
++        supported = check(configuration.audio->contentType);
++    MediaCapabilitiesDecodingInfo info;
++    info.supported = supported;
++    info.smooth = supported && (hardware || !configuration.video);
++    info.powerEfficient = info.smooth;
++    info.supportedConfiguration = WTFMove(configuration);
++    callback(WTFMove(info));
++}
++
++MediaPlayerPrivateReelMSE::MediaPlayerPrivateReelMSE(MediaPlayer* player)
++    : m_player(player)
++    , m_timer(RunLoop::main(), this, &MediaPlayerPrivateReelMSE::tick)
++{
++}
++
++MediaPlayerPrivateReelMSE::~MediaPlayerPrivateReelMSE()
++{
++    MSE_LOG("player closed at %.3f s", m_lastTime.toDouble());
++    m_timer.stop();
++    closeCore();
++    if (m_frame)
++        cairo_surface_destroy(m_frame);
++}
++
++void MediaPlayerPrivateReelMSE::load(const String&)
++{
++    setNetworkState(MediaPlayer::NetworkState::FormatError);
++}
++
++#if ENABLE(MEDIA_STREAM)
++void MediaPlayerPrivateReelMSE::load(MediaStreamPrivate&)
++{
++    setNetworkState(MediaPlayer::NetworkState::FormatError);
++}
++#endif
++
++void MediaPlayerPrivateReelMSE::load(const URL&, const ContentType&, MediaSourcePrivateClient& client)
++{
++    reelInstallHardwareDecoderCleanup();
++    m_mediaSourcePrivate = MediaSourcePrivateReel::create(*this, client);
++    setNetworkState(MediaPlayer::NetworkState::Loading);
++    MSE_LOG("MediaSource opened");
++}
++
++void MediaPlayerPrivateReelMSE::cancelLoad()
++{
++    MSE_LOG("load cancelled at %.3f s", m_lastTime.toDouble());
++    m_timer.stop();
++    closeCore();
++}
++
++Vector<RefPtr<SourceBufferPrivateReel>> MediaPlayerPrivateReelMSE::sourceBuffers() const
++{
++    return m_mediaSourcePrivate ? m_mediaSourcePrivate->reelSourceBuffers() : Vector<RefPtr<SourceBufferPrivateReel>> { };
++}
++
++void MediaPlayerPrivateReelMSE::setReadyState(MediaPlayer::ReadyState state)
++{
++    if (m_readyState == state)
++        return;
++    MSE_LOG("ready state %d (was %d) at %.3f s", static_cast<int>(state), static_cast<int>(m_readyState), m_lastTime.toDouble());
++    m_readyState = state;
++    if (auto player = m_player.get())
++        player->readyStateChanged();
++}
++
++void MediaPlayerPrivateReelMSE::setNetworkState(MediaPlayer::NetworkState state)
++{
++    if (m_networkState == state)
++        return;
++    MSE_LOG("network state %d (was %d)", static_cast<int>(state), static_cast<int>(m_networkState));
++    m_networkState = state;
++    if (auto player = m_player.get())
++        player->networkStateChanged();
++}
++
++void MediaPlayerPrivateReelMSE::durationChanged()
++{
++    MSE_LOG("duration %.3f s", durationMediaTime().toDouble());
++    if (auto player = m_player.get())
++        player->durationChanged();
++}
++
++void MediaPlayerPrivateReelMSE::activeSourceBuffersChanged()
++{
++    if (auto player = m_player.get())
++        player->activeSourceBuffersChanged();
++}
++
++void MediaPlayerPrivateReelMSE::initializationSegmentReceived(int width, int height)
++{
++    if (m_naturalSize.isEmpty() && width > 0 && height > 0) {
++        m_naturalSize = IntSize(width, height);
++        if (auto player = m_player.get()) {
++            player->sizeChanged();
++            player->characteristicChanged();
++        }
++    }
++}
++
++// WebKit flushes a track before enqueuing again from somewhere else (a
++// seek, or samples replaced while they were queued): reelcore reads its
++// streams only forward, so they are started again, from there.
++void MediaPlayerPrivateReelMSE::sourceBufferFlushed(SourceBufferPrivateReel& sourceBuffer)
++{
++    auto feed = sourceBuffer.feed();
++    if (!m_core && (!feed || !feed->hasData()))
++        return; // already fresh
++    if (!m_core) {
++        sourceBuffer.startFeed();
++        return;
++    }
++    restartFeeds(m_seeking ? m_seekTime : currentMediaTime());
++}
++
++void MediaPlayerPrivateReelMSE::restartFeeds(const MediaTime& time)
++{
++    MSE_LOG("starting the streams again at %.3f s%s", time.toDouble(), m_seeking ? " (seek)" : "");
++    closeCore();
++    m_restartTime = time;
++    m_lastTime = time;
++    for (auto& sourceBuffer : sourceBuffers()) {
++        if (sourceBuffer && sourceBuffer->hasInitializationSegment())
++            sourceBuffer->startFeed();
++    }
++}
++
++void MediaPlayerPrivateReelMSE::samplesEnqueued()
++{
++    if (!m_core && !m_timer.isActive())
++        m_timer.startOneShot(minimumTick);
++}
++
++void MediaPlayerPrivateReelMSE::markEndOfStream()
++{
++    MSE_LOG("end of stream marked");
++    if (!m_timer.isActive())
++        m_timer.startOneShot(minimumTick);
++}
++
++// Once every SourceBuffer has its initialisation segment and one has
++// samples queued: reelcore opens the streams (a stream with nothing yet is
++// waited for: REELCORE_IO_AGAIN)
++void MediaPlayerPrivateReelMSE::openCore()
++{
++    auto list = sourceBuffers();
++    if (list.isEmpty())
++        return;
++    RefPtr<ReelFeed> video, audio;
++    bool anyData = false;
++    for (auto& sourceBuffer : list) {
++        if (!sourceBuffer || !sourceBuffer->hasInitializationSegment())
++            return;
++        auto feed = sourceBuffer->feed();
++        if (!feed)
++            continue;
++        anyData |= feed->hasData();
++        if (sourceBuffer->hasVideoTrack() && !video)
++            video = feed;
++        else if (sourceBuffer->hasAudioTrack() && !audio)
++            audio = feed;
++    }
++    if (!anyData)
++        return;
++    if (!video) {
++        video = audio;
++        audio = nullptr;
++    }
++    if (!video)
++        return;
++
++    ReelCoreIO videoIO { video.get(), ReelFeed::readCallback, nullptr, "matroska", "MSE video" };
++    ReelCoreIO audioIO { audio.get(), ReelFeed::readCallback, nullptr, "matroska", "MSE sound" };
++    m_core = reelcore_open_io(&videoIO, audio ? &audioIO : nullptr, REELCORE_ASYNC | REELCORE_PAUSED);
++    if (!m_core) {
++        WTFLogAlways("reelcore: couldn't open the MSE streams: %s", reelcore_last_error() ? reelcore_last_error() : "");
++        setNetworkState(MediaPlayer::NetworkState::DecodeError);
++        return;
++    }
++    MSE_LOG("reelcore opened (video %u samples, sound %u)", video->samples(), audio ? audio->samples() : 0);
++}
++
++void MediaPlayerPrivateReelMSE::closeCore()
++{
++    if (!m_core)
++        return;
++    ReelCoreStats stats { };
++    reelcore_stats(m_core, &stats);
++    m_decodedBefore += stats.decoded;
++    m_droppedBefore += stats.decoded > stats.shown ? stats.decoded - stats.shown : 0;
++    if (mseLogOn())
++        fprintf(stderr, "Media stats: %u pictures decoded, %u shown, %u late; sound_stalled %d; decoder %d\n", stats.decoded, stats.shown, stats.late, stats.sound_stalled, stats.decoder);
++    reelcore_close(m_core);
++    m_core = nullptr;
++}
++
++void MediaPlayerPrivateReelMSE::coreReady()
++{
++    m_startTime = reelcore_start_time(m_core);
++    int width = reelcore_width(m_core), height = reelcore_height(m_core);
++    if (width > 0 && height > 0 && IntSize(width, height) != m_naturalSize) {
++        m_naturalSize = IntSize(width, height);
++        if (auto player = m_player.get())
++            player->sizeChanged();
++    }
++    applyVolume();
++    if (m_rate != 1)
++        reelcore_set_speed(m_core, m_rate);
++    // reelcore counts from the stream's first time; the stream starts at
++    // the key frame before where it should play from
++    double skip = m_restartTime.toDouble() - m_startTime;
++    if (skip > 0.04)
++        reelcore_seek(m_core, skip);
++    MSE_LOG("playing from %.3f s (stream starts %.3f s)", m_restartTime.toDouble(), m_startTime);
++    if (!m_paused)
++        reelcore_pause(m_core, 0);
++    if (m_seeking)
++        finishSeek();
++}
++
++void MediaPlayerPrivateReelMSE::finishSeek()
++{
++    m_seeking = false;
++    m_seekEnqueued = false;
++    m_lastTime = m_seekTime;
++    if (auto player = m_player.get()) {
++        player->seeked(m_seekTime);
++        player->timeChanged();
++    }
++}
++
++void MediaPlayerPrivateReelMSE::scheduleTick()
++{
++    m_timer.startOneShot(m_core && !m_paused ? playingTick : idleTick);
++}
++
++void MediaPlayerPrivateReelMSE::tick()
++{
++    Ref protectedThis { *this };
++    auto player = m_player.get();
++    if (!m_core && (!m_seeking || m_seekEnqueued))
++        openCore();
++    if (!m_core) {
++        if (m_mediaSourcePrivate)
++            scheduleTick();
++        return;
++    }
++    int result = reelcore_update(m_core);
++    switch (result) {
++    case REELCORE_FAILED:
++        WTFLogAlways("reelcore: MSE playback failed: %s", reelcore_last_error() ? reelcore_last_error() : "");
++        MSE_LOG("reelcore failed: %s", reelcore_last_error() ? reelcore_last_error() : "");
++        closeCore();
++        setNetworkState(MediaPlayer::NetworkState::DecodeError);
++        return;
++    case REELCORE_READY:
++        coreReady();
++        break;
++    case REELCORE_NEW_FRAME:
++        m_frameStale = true;
++        if (player)
++            player->repaint();
++        break;
++    case REELCORE_END:
++        if (!m_ended) {
++            m_ended = true;
++            m_lastTime = durationMediaTime();
++            if (player)
++                player->timeChanged();
++        }
++        break;
++    default:
++        break;
++    }
++    if (reelcore_ready(m_core) == 1 && !m_seeking) {
++        m_lastTime = MediaTime::createWithDouble(m_startTime + std::max(0.0, reelcore_position(m_core)));
++        auto now = MonotonicTime::now();
++        if (player && !m_paused && now - m_lastTimeChanged > 250_ms) {
++            m_lastTimeChanged = now;
++            player->timeChanged();
++        }
++        static MonotonicTime lastReport;
++        if (mseLogOn() && now - lastReport > 5_s) {
++            lastReport = now;
++            ReelCoreStats stats { };
++            reelcore_stats(m_core, &stats);
++            size_t queued = 0;
++            for (auto& sourceBuffer : sourceBuffers()) {
++                if (sourceBuffer && sourceBuffer->feed())
++                    queued += sourceBuffer->feed()->queued();
++            }
++            auto& ranges = m_mediaSourcePrivate ? m_mediaSourcePrivate->buffered() : PlatformTimeRanges::emptyRanges();
++            MSE_LOG("at %.2f s%s: buffered to %.2f s (%u ranges), %zu KB queued for reelcore; %u decoded, %u shown, %u late",
++                m_lastTime.toDouble(), m_paused ? " (paused)" : "", ranges.length() ? ranges.maximumBufferedTime().toDouble() : 0.0,
++                ranges.length(), queued / 1024, stats.decoded, stats.shown, stats.late);
++        }
++    }
++    scheduleTick();
++}
++
++void MediaPlayerPrivateReelMSE::play()
++{
++    MSE_LOG("play at %.3f s", m_lastTime.toDouble());
++    m_paused = false;
++    if (m_ended) {
++        m_ended = false;
++        if (m_core)
++            restartFeeds(MediaTime::zeroTime());
++    }
++    if (m_core && reelcore_ready(m_core) == 1)
++        reelcore_pause(m_core, 0);
++    if (auto player = m_player.get())
++        player->playbackStateChanged();
++    m_timer.startOneShot(minimumTick);
++}
++
++void MediaPlayerPrivateReelMSE::pause()
++{
++    MSE_LOG("pause at %.3f s", m_lastTime.toDouble());
++    m_paused = true;
++    if (m_core && reelcore_ready(m_core) == 1)
++        reelcore_pause(m_core, 1);
++    if (auto player = m_player.get())
++        player->playbackStateChanged();
++}
++
++FloatSize MediaPlayerPrivateReelMSE::naturalSize() const
++{
++    return m_naturalSize;
++}
++
++bool MediaPlayerPrivateReelMSE::hasVideo() const
++{
++    return m_mediaSourcePrivate && m_mediaSourcePrivate->hasVideo();
++}
++
++bool MediaPlayerPrivateReelMSE::hasAudio() const
++{
++    return m_mediaSourcePrivate && m_mediaSourcePrivate->hasAudio();
++}
++
++MediaTime MediaPlayerPrivateReelMSE::durationMediaTime() const
++{
++    return m_mediaSourcePrivate ? m_mediaSourcePrivate->duration() : MediaTime::zeroTime();
++}
++
++MediaTime MediaPlayerPrivateReelMSE::currentMediaTime() const
++{
++    if (m_seeking)
++        return m_seekTime;
++    return m_lastTime;
++}
++
++bool MediaPlayerPrivateReelMSE::currentMediaTimeMayProgress() const
++{
++    return m_mediaSourcePrivate && m_mediaSourcePrivate->hasFutureTime(currentMediaTime());
++}
++
++void MediaPlayerPrivateReelMSE::seekToTarget(const SeekTarget& target)
++{
++    if (!m_mediaSourcePrivate)
++        return;
++    m_seeking = true;
++    m_seekEnqueued = false;
++    m_ended = false;
++    m_seekTime = target.time;
++    MSE_LOG("seek to %.3f s", target.time.toDouble());
++    m_mediaSourcePrivate->waitForTarget(target)->whenSettled(RunLoop::current(), [this, weakThis = WeakPtr { *this }](auto&& result) {
++        if (!weakThis || !result)
++            return;
++        m_seekTime = *result;
++        // Start the streams again now: the flushes come as the SourceBuffers
++        // enqueue from the seek's place
++        restartFeeds(m_seekTime);
++        m_mediaSourcePrivate->seekToTime(m_seekTime)->whenSettled(RunLoop::current(), [this, weakThis] {
++            if (!weakThis)
++                return;
++            m_seekEnqueued = true;
++            m_timer.startOneShot(minimumTick);
++        });
++    });
++}
++
++void MediaPlayerPrivateReelMSE::setRateDouble(double rate)
++{
++    m_rate = std::clamp(rate, 0.5, 2.0);
++    MSE_LOG("rate %.2f", rate);
++    if (m_core && reelcore_ready(m_core) == 1)
++        reelcore_set_speed(m_core, m_rate);
++}
++
++void MediaPlayerPrivateReelMSE::applyVolume()
++{
++    if (m_core && reelcore_ready(m_core) == 1)
++        reelcore_set_volume(m_core, m_muted ? 0 : m_volume);
++}
++
++void MediaPlayerPrivateReelMSE::setVolumeDouble(double volume)
++{
++    m_volume = volume;
++    applyVolume();
++}
++
++void MediaPlayerPrivateReelMSE::setMuted(bool muted)
++{
++    m_muted = muted;
++    applyVolume();
++}
++
++MediaTime MediaPlayerPrivateReelMSE::maxMediaTimeSeekable() const
++{
++    return durationMediaTime();
++}
++
++const PlatformTimeRanges& MediaPlayerPrivateReelMSE::seekable() const
++{
++    m_seekable.clear();
++    auto duration = durationMediaTime();
++    if (duration.isValid() && duration > MediaTime::zeroTime())
++        m_seekable.add(MediaTime::zeroTime(), duration);
++    return m_seekable;
++}
++
++const PlatformTimeRanges& MediaPlayerPrivateReelMSE::buffered() const
++{
++    return m_mediaSourcePrivate ? m_mediaSourcePrivate->buffered() : PlatformTimeRanges::emptyRanges();
++}
++
++unsigned MediaPlayerPrivateReelMSE::decodedFrameCount() const
++{
++    ReelCoreStats stats { };
++    if (m_core)
++        reelcore_stats(m_core, &stats);
++    return m_decodedBefore + stats.decoded;
++}
++
++unsigned MediaPlayerPrivateReelMSE::droppedFrameCount() const
++{
++    ReelCoreStats stats { };
++    if (m_core)
++        reelcore_stats(m_core, &stats);
++    return m_droppedBefore + (stats.decoded > stats.shown ? stats.decoded - stats.shown : 0);
++}
++
++std::optional<VideoPlaybackQualityMetrics> MediaPlayerPrivateReelMSE::videoPlaybackQualityMetrics()
++{
++    return VideoPlaybackQualityMetrics { decodedFrameCount(), droppedFrameCount(), 0, 0, 0 };
++}
++
++void MediaPlayerPrivateReelMSE::paint(GraphicsContext& context, const FloatRect& rect)
++{
++    if (context.paintingDisabled() || !m_core || reelcore_ready(m_core) != 1 || rect.isEmpty())
++        return;
++    FloatSize scale = context.scaleFactor();
++    IntSize size { std::max(1, static_cast<int>(rect.width() * scale.width() + 0.5f)),
++        std::max(1, static_cast<int>(rect.height() * scale.height() + 0.5f)) };
++    if (size.width() > 4096 || size.height() > 4096)
++        size = size.shrunkTo({ 4096, 4096 });
++    if (!m_frame || m_frameSize != size) {
++        if (m_frame)
++            cairo_surface_destroy(m_frame);
++        m_frame = cairo_image_surface_create(CAIRO_FORMAT_RGB24, size.width(), size.height());
++        m_frameSize = size;
++        m_frameStale = true;
++    }
++    if (cairo_surface_status(m_frame) != CAIRO_STATUS_SUCCESS)
++        return;
++    if (m_frameStale) {
++        cairo_surface_flush(m_frame);
++        int drawn = reelcore_draw_pixels(m_core, cairo_image_surface_get_data(m_frame),
++            cairo_image_surface_get_stride(m_frame), size.width(), size.height(), 1, 0);
++        cairo_surface_mark_dirty(m_frame);
++        if (drawn < 0)
++            return;
++        m_frameStale = false;
++    }
++    auto image = NativeImage::create(RefPtr<cairo_surface_t>(m_frame));
++    if (!image)
++        return;
++    context.drawNativeImage(*image, rect, FloatRect(FloatPoint(), FloatSize(size)));
++}
++
++} // namespace WebCore
++
++#endif // ENABLE(VIDEO) && ENABLE(MEDIA_SOURCE) && USE(REEL)
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.h webkitgtk-2.44.0/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.h
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.h	1970-01-01 01:00:00.000000000 +0100
++++ webkitgtk-2.44.0/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.h	2026-11-08 12:00:00.000000000 +0000
+@@ -0,0 +1,174 @@
++/*
++ * Copyright (C) 2026 Andrew Youll
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
++ * IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
++ * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++ * DISCLAIMED. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT,
++ * INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES.
++ */
++
++// riscos: Media Source Extensions (YouTube and most video sites) played by
++// reelcore (riscos-ffmpeg). The page's script hands each SourceBuffer the
++// media in pieces (fragmented MP4: an initialisation segment, then
++// moof+mdat fragments); SourceBufferPrivateReel cuts them into samples
++// with libavformat for WebKit's own buffering, and the samples WebKit
++// enqueues for playing are written, as Matroska, into a stream per
++// SourceBuffer that reelcore reads (reelcore_open_io): H.264 on the Pi's
++// VideoCore, AAC through SharedSoundBuffer.
++
++#pragma once
++
++#if ENABLE(VIDEO) && ENABLE(MEDIA_SOURCE) && USE(REEL)
++
++#include "MediaPlayerPrivate.h"
++#include "PlatformTimeRanges.h"
++#include <cairo.h>
++#include <wtf/RunLoop.h>
++#include <wtf/WeakPtr.h>
++
++struct ReelCore;
++
++namespace WebCore {
++
++class MediaSourcePrivateReel;
++class SourceBufferPrivateReel;
++
++class MediaPlayerPrivateReelMSE final
++    : public MediaPlayerPrivateInterface
++    , public CanMakeWeakPtr<MediaPlayerPrivateReelMSE>
++    , public RefCounted<MediaPlayerPrivateReelMSE> {
++    WTF_MAKE_FAST_ALLOCATED;
++public:
++    explicit MediaPlayerPrivateReelMSE(MediaPlayer*);
++    ~MediaPlayerPrivateReelMSE();
++
++    void ref() final { RefCounted::ref(); }
++    void deref() final { RefCounted::deref(); }
++
++    static void registerMediaEngine(MediaEngineRegistrar);
++    static void getSupportedTypes(HashSet<String>&);
++    static MediaPlayer::SupportsType supportsType(const MediaEngineSupportParameters&);
++
++    void load(const String&) final;
++    void load(const URL&, const ContentType&, MediaSourcePrivateClient&) final;
++#if ENABLE(MEDIA_STREAM)
++    void load(MediaStreamPrivate&) final;
++#endif
++    void cancelLoad() final;
++    void prepareToPlay() final { }
++
++    void play() final;
++    void pause() final;
++    bool paused() const final { return m_paused; }
++
++    FloatSize naturalSize() const final;
++    bool hasVideo() const final;
++    bool hasAudio() const final;
++
++    void setPageIsVisible(bool, String&&) final { }
++
++    MediaTime durationMediaTime() const final;
++    MediaTime currentMediaTime() const final;
++    bool currentMediaTimeMayProgress() const final;
++    void seekToTarget(const SeekTarget&) final;
++    bool seeking() const final { return m_seeking; }
++
++    void setRateDouble(double) final;
++    double rate() const final { return m_rate; }
++    void setPreservesPitch(bool) final { }
++
++    void setVolumeDouble(double) final;
++    void setMuted(bool) final;
++
++    MediaPlayer::NetworkState networkState() const final { return m_networkState; }
++    MediaPlayer::ReadyState readyState() const final { return m_readyState; }
++
++    MediaTime maxMediaTimeSeekable() const final;
++    const PlatformTimeRanges& seekable() const final;
++    const PlatformTimeRanges& buffered() const final;
++    bool didLoadingProgress() const final { return false; }
++
++    void setPresentationSize(const IntSize&) final { }
++    void paint(GraphicsContext&, const FloatRect&) final;
++    DestinationColorSpace colorSpace() final { return DestinationColorSpace::SRGB(); }
++
++    bool supportsFullscreen() const final { return true; }
++
++    unsigned decodedFrameCount() const final;
++    unsigned droppedFrameCount() const final;
++    std::optional<VideoPlaybackQualityMetrics> videoPlaybackQualityMetrics() final;
++
++    // From MediaSourcePrivateReel and SourceBufferPrivateReel
++    void setReadyState(MediaPlayer::ReadyState);
++    void setNetworkState(MediaPlayer::NetworkState);
++    void durationChanged();
++    void activeSourceBuffersChanged();
++    void initializationSegmentReceived(int width, int height);
++    void sourceBufferFlushed(SourceBufferPrivateReel&);
++    void samplesEnqueued();
++    void markEndOfStream();
++
++private:
++    void openCore();
++    void closeCore();
++    void restartFeeds(const MediaTime&);
++    void tick();
++    void scheduleTick();
++    void coreReady();
++    void finishSeek();
++    void applyVolume();
++    Vector<RefPtr<SourceBufferPrivateReel>> sourceBuffers() const;
++
++    ThreadSafeWeakPtr<MediaPlayer> m_player;
++    RefPtr<MediaSourcePrivateReel> m_mediaSourcePrivate;
++    ReelCore* m_core { nullptr };
++    RunLoop::Timer m_timer;
++
++    MediaPlayer::NetworkState m_networkState { MediaPlayer::NetworkState::Empty };
++    MediaPlayer::ReadyState m_readyState { MediaPlayer::ReadyState::HaveNothing };
++    bool m_paused { true };
++    bool m_seeking { false };
++    bool m_seekEnqueued { false };
++    bool m_ended { false };
++    bool m_muted { false };
++    double m_volume { 1 };
++    double m_rate { 1 };
++    IntSize m_naturalSize;
++
++    // Times: the stream reelcore reads starts at m_restartTime (a seek's
++    // target, or where it was when the feeds were started again);
++    // reelcore counts from its first time, m_startTime.
++    MediaTime m_restartTime { MediaTime::zeroTime() };
++    MediaTime m_seekTime;
++    MediaTime m_lastTime { MediaTime::zeroTime() };
++    double m_startTime { 0 };
++    MonotonicTime m_lastTimeChanged;
++    MonotonicTime m_openWait;
++    unsigned m_decodedBefore { 0 };
++    unsigned m_droppedBefore { 0 };
++
++    cairo_surface_t* m_frame { nullptr };
++    IntSize m_frameSize;
++    bool m_frameStale { true };
++
++    mutable PlatformTimeRanges m_seekable;
++};
++
++// MediaCapabilities.decodingInfo() for reelcore (files and MSE)
++struct MediaCapabilitiesDecodingInfo;
++struct MediaDecodingConfiguration;
++void createMediaPlayerDecodingConfigurationReel(MediaDecodingConfiguration&&, Function<void(MediaCapabilitiesDecodingInfo&&)>&&);
++
++} // namespace WebCore
++
++#endif // ENABLE(VIDEO) && ENABLE(MEDIA_SOURCE) && USE(REEL)
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h webkitgtk-2.44.0/Source/WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h
 --- orig/webkitgtk-2.44.0/Source/WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h	1970-01-01 01:00:00.000000000 +0100
 +++ webkitgtk-2.44.0/Source/WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h	2026-11-08 12:00:00.000000000 +0000
@@ -5750,6 +7380,31 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/image-decoders/ScalableI
  }
  
  }
+diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediacapabilities/MediaEngineConfigurationFactory.cpp webkitgtk-2.44.0/Source/WebCore/platform/mediacapabilities/MediaEngineConfigurationFactory.cpp
+--- orig/webkitgtk-2.44.0/Source/WebCore/platform/mediacapabilities/MediaEngineConfigurationFactory.cpp	2024-03-16 06:45:50.536671200 +0000
++++ webkitgtk-2.44.0/Source/WebCore/platform/mediacapabilities/MediaEngineConfigurationFactory.cpp	2026-11-08 12:00:00.000000000 +0000
+@@ -45,6 +45,10 @@
+ #include "MediaEngineConfigurationFactoryGStreamer.h"
+ #endif
+ 
++#if USE(REEL) && ENABLE(MEDIA_SOURCE)
++#include "MediaPlayerPrivateReelMSE.h" // riscos
++#endif
++
+ namespace WebCore {
+ 
+ static bool& mockEnabled()
+@@ -63,6 +67,10 @@
+ #if USE(GSTREAMER)
+     factories.append({ &createMediaPlayerDecodingConfigurationGStreamer, &createMediaPlayerEncodingConfigurationGStreamer });
+ #endif
++#if USE(REEL) && ENABLE(MEDIA_SOURCE)
++    // riscos: what reelcore plays (MediaCapabilities.decodingInfo)
++    factories.append({ &createMediaPlayerDecodingConfigurationReel, nullptr });
++#endif
+     return factories;
+ }
+ 
 diff -ruN orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/RealtimeMediaSource.cpp webkitgtk-2.44.0/Source/WebCore/platform/mediastream/RealtimeMediaSource.cpp
 --- orig/webkitgtk-2.44.0/Source/WebCore/platform/mediastream/RealtimeMediaSource.cpp	2024-03-16 06:45:50.540671000 +0000
 +++ webkitgtk-2.44.0/Source/WebCore/platform/mediastream/RealtimeMediaSource.cpp	2026-11-08 12:00:00.000000000 +0000
@@ -17174,11 +18829,15 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
      g_option_context_add_group(context, gst_init_get_option_group());
  #endif
  
-@@ -997,6 +1497,39 @@
+@@ -997,6 +1497,43 @@
      webkit_settings_set_enable_developer_extras(webkitSettings, TRUE);
      webkit_settings_set_enable_webgl(webkitSettings, TRUE);
      webkit_settings_set_enable_media_stream(webkitSettings, TRUE);
 +#ifdef __riscos__
++    /* riscos: *Set WEBKIT_CONSOLE_LOG 1: the pages' console messages (and
++       uncaught JavaScript errors) go to the web task's log */
++    if (getenv("WEBKIT_CONSOLE_LOG"))
++        webkit_settings_set_enable_write_console_messages_to_stdout(webkitSettings, TRUE);
 +    /* riscos: with *Set MiniBrowser$GPU on (pages that ask for layers) or
 +       always (every page), and a GPU (RISC3D has a driver), WebKit's
 +       compositor uses it. Otherwise pages are painted by the processor
@@ -17214,7 +18873,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
      if (!addSettingsGroupToContext(context, webkitSettings))
          g_clear_object(&webkitSettings);
  
-@@ -1024,7 +1557,14 @@
+@@ -1024,7 +1561,14 @@
          return 0;
      }
  

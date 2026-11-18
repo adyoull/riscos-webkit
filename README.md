@@ -185,6 +185,18 @@ in ARMEABISupport's "UnixLib stacks". `*Set UnixLib$MMap armeabi` before
 starting Strada gives the old way, to compare. When a task's area is
 full, further memory comes from ARMEABISupport as before.
 
+**From 0.0.0.32: no 100 MB area left behind per task.** Each run used to
+leave three empty ARMEABISupport "mmap#0" areas of 100 MB (one per task:
+fontconfig's caches and SQLite map files, and ARMEABISupport keeps an
+area once a program has mapped anything through it). They hold no
+memory but use up address space: after about 18 runs the tasks' heap
+areas could only be 32 MB, and pages such as YouTube stopped the web
+task (an allocation failing while it parsed a style sheet) or came up
+unstyled. riscos-unixlib-web 5.0.3.10-web15 (W33) maps UnixLib's files
+in its own area, which goes when the program ends. `*Set UnixLib$MMapLog
+1` before starting reports anything that still goes to ARMEABISupport.
+A restart clears areas left by earlier builds.
+
 ## Tabs and the web content task (from 0.0.0.31)
 
 Every tab shares one web content task (`related-view`; no process swap
@@ -229,13 +241,51 @@ task is ended other than by a normal exit, and one left open breaks
 hardware decoding in every program until a restart, so the web task
 closes them (`reelcore_hw_close_all`) when a signal stops it: the ending
 signals always, the fault signals only where JavaScriptCore has no
-handler of its own (`MediaPlayerPrivateReel.cpp`). Media Source
-Extensions (YouTube's player) and `blob:` addresses aren't played yet.
+handler of its own (`MediaPlayerPrivateReel.cpp`).
 Known: a video opened on its own (its address in the address bar, WebKit's
 media document) is laid out tiny (a 1280x720 video drawn at 89x50; the
 Log's "Media painted" line with `WEBKIT_POLL_STATS` set), though it plays.
 `WEBKIT_POLL_STATS` also logs each video's size, length and sound
 ("Media opened").
+
+## Media Source Extensions (from 0.0.0.32)
+
+YouTube's player, and most video sites, don't give `<video>` a file:
+their script fetches the video in pieces and hands them to a
+`SourceBuffer` (MSE). `MediaPlayerPrivateReelMSE.cpp` plays that with the
+same reelcore:
+
+- **In:** each SourceBuffer gets fragmented MP4 (an initialisation
+  segment, `ftyp`+`moov`, then `moof`+`mdat` fragments).
+  `SourceBufferPrivateReel` cuts the appended bytes into top-level boxes
+  and has libavformat ("mov", `use_tfdt`, `ignore_editlist`) read each
+  fragment, with the initialisation segment in front, from memory into
+  samples. WebKit's own `SourceBufferPrivate` does the buffering,
+  removing, `buffered` ranges and quality switches.
+- **Out:** the samples WebKit enqueues for playing are written as live
+  Matroska (millisecond times, a cluster every 200 ms) into a queue per
+  track (`ReelFeed`, 3 MB high water), which reelcore reads as an
+  ordinary stream (`reelcore_open_io`): H.264 on the VideoCore, AAC
+  through SharedSoundBuffer, the same as a file. An H.264 key frame
+  carries its SPS and PPS, so a change of quality part way plays on.
+  At the end of the stream the last cluster is written out.
+- **Seeking and flushes:** reelcore is closed and opened on new queues
+  starting at the target's key frame (WebKit enqueues from there), and
+  told to seek to the target.
+- **What's offered** (`isTypeSupported`, `MediaCapabilities`):
+  `video/mp4` and `audio/mp4` with avc1/avc3 and mp4a.40, up to
+  1920x1088 and 60 fps. VP9, AV1 and WebM are refused, so YouTube sends
+  H.264 and AAC. `WEBKIT_MSE_LOG` (or `WEBKIT_POLL_STATS`) logs what the
+  page asks for and each open, seek and flush ("MSE: ..."), and every
+  5 s where it is, how far is buffered and how much is queued.
+- **On the Pi (0.0.0.32):** YouTube's player opens MediaSource, gets
+  480p H.264 + AAC, and Big Buck Bunny plays on the VideoCore (decoder 1,
+  about 24 frames a second, sound). Not yet right: the first seconds are
+  decoded slowly (the picture falls behind the sound), and after "Reject
+  all" on YouTube's cookie question the page reloads and its player says
+  "Something went wrong" before it asks for MediaSource. Being looked at.
+- `*Set WEBKIT_CONSOLE_LOG 1`: pages' console messages and uncaught
+  JavaScript errors go to the web task's log.
 
 ## Where the time went on a Pi 4, and what was done (from 0.0.0.30)
 
@@ -247,7 +297,7 @@ www.bbc.co.uk loaded and scrolled, and the GPU test page (painting).
 |---|---|---|
 | pixman's high-quality downscale (`separable_convolution`), on every paint of a shrunk picture | 9% of the web task (bbc.co.uk) | The shrunk copy is made once and kept with the picture (`CairoOperations.cpp`, `downscaledCopy`; decoded pictures only: `markSurfaceDecodedImage` in `ScalableImageDecoder.cpp`); later paints are 1:1 NEON copies. Same pixels. |
 | Reading the monotonic clock (three SWIs, three 64-bit divisions a read) | 13% of the browser task, ~20% of the network task, 3-4% of the web task | riscos-unixlib-web W32: Linux's `clock_gettime` under RISC OS on Linux, no divisions natively. 3.90 us -> 1.70 us a read on the Pi. |
-| Mbed TLS's big-number arithmetic: a full handshake (certificate signatures, P-384) for every connection | ~40% of the network task | Session resumption (`tls-mbed.c`: TLS 1.3 tickets, TLS 1.2 sessions, kept by host name); a resumed connection skips the certificates. `WEBKIT_TLS_LOG` says "resumed" or "certificates checked". Mbed TLS already used ARM's `umaal` assembler. |
+| Mbed TLS's big-number arithmetic: a full handshake (certificate signatures, P-384) for every connection | ~40% of the network task | Session resumption (`tls-mbed.c`: TLS 1.3 tickets, TLS 1.2 sessions, kept by host name); a resumed connection skips the certificates. `WEBKIT_TLS_LOG` says "resumed" or "certificates checked". From 0.0.0.32 a ticket that arrives while Strada is sending is kept and the send tried again (in 0.0.0.30-31 that send failed, "TLS write: ... NewSessionTicket": Octane's scripts and style sheet never loaded). Mbed TLS already used ARM's `umaal` assembler. |
 | pixman gradients: a double -> 64-bit integer and a 64-bit integer -> float conversion per pixel, both libgcc calls on ARMv7 | ~10% of the web task (GPU test page) | `patches/pixman-riscos-gradient.diff`: integer step with 32 bits of fraction; 32-bit conversion. 2000 random gradients identical to the original on the host; pixman's tests pass. |
 | libwebp decoding in plain C | ~1.5% of the web task | libwebp built with NEON (`build-deps.sh libwebp`). |
 
@@ -562,7 +612,7 @@ work for the handshake. So from 0.0.0.18 the network task does TLS itself:
   some (the BBC's) still pick AES-256-GCM. NEON AES and GHASH are to come.
 - From 0.0.0.19 a handshake's next step is taken when the server's answer
   arrives on the socket, not at the next 10 ms tick.
-- Not there yet: session resumption, ALPN (so no HTTP/2 over it), and
+- Not there yet: ALPN (so no HTTP/2 over it), and
   accepting a certificate by hand.
 - `*Set MiniBrowser$TLS acornssl` before starting goes back to AcornSSL.
   `*Set WEBKIT_TLS_LOG 1` writes each connection's protocol and suite to
