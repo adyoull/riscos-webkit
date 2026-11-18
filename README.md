@@ -420,6 +420,21 @@ parts; the keys are in `main.c` (`startup`), the menu in `BrowserWindow.c`.
   page..., View source | Bookmarks, History, Hotlist | Choices..., Help,
   Close tab. Quit is on the icon bar menu only (chapter 6). Items that open
   a dialogue box end in "...".
+- **From 0.0.0.29:** the window's look follows the usual browser layout
+  (owner's example: Chrome's): tabs along the top, from the left, each
+  about 22 characters wide, on a darker strip, the chosen one the colour
+  of the toolbar under it; the toolbar moves into the tab shown
+  (`browserWindowPutToolbarInTab`; info bars go under it,
+  `browser_tab_top_position`; closing a tab gives it back to the window
+  first). Toolbar: Back, Forward, Reload/Stop, Home, the address, Bookmark,
+  Menu (Find is on the menu, F4, ^F); flat buttons with 16-pixel pictures
+  that light up under the pointer; a white address field with a blue edge
+  while typing and a thin blue line at its foot while loading; the site's
+  name in black and the rest of the address in grey. Style sheet in
+  `browserWindowApplyStyle`. **The padlock now shows:** gio-acornssl gives
+  GIO the server's certificate chain with Mbed TLS (`GioAcornsslCertificate`,
+  `tls_mbed_peer_chain`), so WebKit knows an https page's security; before,
+  peer-certificate was always NULL and no padlock appeared.
 - **From 0.0.0.28:** the Save link box shows the URI file icon (riscos-gtk
   takes a Save box's icon from the name's extension, and a URI file has
   none, so `RISCOS_GTK_DEFAULT_FILETYPE` is set to `f91` while that box is

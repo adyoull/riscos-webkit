@@ -20,8 +20,10 @@
  * no effect: checking the server's certificate (against AcornSSL's own
  * list of authorities; it asks the user, in its own window, about a
  * certificate it can't verify), choosing the TLS version and ciphers.
- * It doesn't give the certificate out, so a connection's peer-certificate
- * is NULL and peer-certificate-errors is 0 once the handshake succeeds.
+ * AcornSSL doesn't give the certificate out, so with it a connection's
+ * peer-certificate is NULL; with Mbed TLS (tls-mbed.c, the default) it is
+ * the server's chain (GioAcornsslCertificate). peer-certificate-errors is
+ * 0 once the handshake succeeds (a bad certificate fails the handshake).
  * No ALPN (HTTP/1.1 only), no client certificates, no server side, no
  * DTLS.
  *
@@ -32,6 +34,9 @@
 #include "acornssl.h"
 #include <gio/gio.h>
 #include <string.h>
+#ifdef GIO_TLS_MBED
+#include "tls-mbed.h"
+#endif
 
 /* How long a handshake may take, including the user answering AcornSSL's
    question about a certificate. */
@@ -45,6 +50,215 @@
    on bbc.co.uk (emulated, on RISC OS on Linux), longer than its servers
    wait; as many stages as fit in this time take it a turn or two. */
 #define HANDSHAKE_BURST_MS 40
+
+/* ===================================================================== */
+/* Certificates                                                           */
+/* ===================================================================== */
+
+/* A certificate as GIO sees it: its DER bytes and the certificate that
+   issued it. Made for a connection's peer-certificate (the server's
+   chain, as Mbed TLS received it), and by WebKit when a certificate is
+   passed between its tasks (g_initable_new of the backend's certificate
+   type with "certificate" or "certificate-pem"). It can't check itself
+   (verify gives GENERIC_ERROR): the TLS code checked the chain during the
+   handshake. Names and dates are read with Mbed TLS where built with it. */
+#define GIO_ACORNSSL_TYPE_CERTIFICATE (gio_acornssl_certificate_get_type())
+G_DECLARE_FINAL_TYPE(GioAcornsslCertificate, gio_acornssl_certificate, GIO_ACORNSSL, CERTIFICATE, GTlsCertificate)
+
+struct _GioAcornsslCertificate {
+    GTlsCertificate parent;
+    GByteArray* der;
+    GTlsCertificate* issuer;
+};
+
+static void gio_acornssl_certificate_initable_iface_init(GInitableIface*);
+
+G_DEFINE_TYPE_WITH_CODE(GioAcornsslCertificate, gio_acornssl_certificate, G_TYPE_TLS_CERTIFICATE,
+    G_IMPLEMENT_INTERFACE(G_TYPE_INITABLE, gio_acornssl_certificate_initable_iface_init))
+
+/* GTlsCertificate's properties (those this GLib has are taken over) */
+enum {
+    CERT_PROP_0,
+    CERT_PROP_CERTIFICATE,
+    CERT_PROP_CERTIFICATE_PEM,
+    CERT_PROP_PRIVATE_KEY,
+    CERT_PROP_PRIVATE_KEY_PEM,
+    CERT_PROP_ISSUER,
+    CERT_PROP_PKCS11_URI,
+    CERT_PROP_PRIVATE_KEY_PKCS11_URI,
+    CERT_PROP_NOT_VALID_BEFORE,
+    CERT_PROP_NOT_VALID_AFTER,
+    CERT_PROP_SUBJECT_NAME,
+    CERT_PROP_ISSUER_NAME,
+    CERT_PROP_DNS_NAMES,
+    CERT_PROP_IP_ADDRESSES,
+    CERT_PROP_PASSWORD,
+};
+
+static const char* const certificatePropertyNames[] = {
+    NULL, "certificate", "certificate-pem", "private-key", "private-key-pem", "issuer",
+    "pkcs11-uri", "private-key-pkcs11-uri", "not-valid-before", "not-valid-after",
+    "subject-name", "issuer-name", "dns-names", "ip-addresses", "password",
+};
+
+static char* certificate_pem(GByteArray* der)
+{
+    if (!der)
+        return NULL;
+    char* base64 = g_base64_encode(der->data, der->len);
+    GString* pem = g_string_new("-----BEGIN CERTIFICATE-----\n");
+    for (size_t i = 0, n = strlen(base64); i < n; i += 64) {
+        g_string_append_len(pem, base64 + i, MIN(64, n - i));
+        g_string_append_c(pem, '\n');
+    }
+    g_string_append(pem, "-----END CERTIFICATE-----\n");
+    g_free(base64);
+    return g_string_free(pem, FALSE);
+}
+
+/* The first certificate in PEM text, as DER, or NULL */
+static GByteArray* certificate_from_pem(const char* pem)
+{
+    const char* begin = pem ? strstr(pem, "-----BEGIN CERTIFICATE-----") : NULL;
+    const char* end = begin ? strstr(begin, "-----END CERTIFICATE-----") : NULL;
+    if (!end)
+        return NULL;
+    begin += strlen("-----BEGIN CERTIFICATE-----");
+    char* base64 = g_strndup(begin, end - begin);
+    gsize length = 0;
+    guchar* bytes = g_base64_decode(base64, &length);
+    g_free(base64);
+    if (!length) {
+        g_free(bytes);
+        return NULL;
+    }
+    return g_byte_array_new_take(bytes, length);
+}
+
+#ifdef GIO_TLS_MBED
+static gboolean certificate_facts(GioAcornsslCertificate* self, char* subject, char* issuer, size_t size, long long* from, long long* to)
+{
+    return self->der && tls_mbed_certificate_facts(self->der->data, self->der->len, subject, issuer, size, from, to);
+}
+#endif
+
+static void certificate_get_property(GObject* object, guint id, GValue* value, GParamSpec* pspec)
+{
+    GioAcornsslCertificate* self = GIO_ACORNSSL_CERTIFICATE(object);
+    switch (id) {
+    case CERT_PROP_CERTIFICATE: g_value_set_boxed(value, self->der); break;
+    case CERT_PROP_CERTIFICATE_PEM: g_value_take_string(value, certificate_pem(self->der)); break;
+    case CERT_PROP_ISSUER: g_value_set_object(value, self->issuer); break;
+    case CERT_PROP_NOT_VALID_BEFORE:
+    case CERT_PROP_NOT_VALID_AFTER: {
+#ifdef GIO_TLS_MBED
+        long long from, to;
+        if (certificate_facts(self, NULL, NULL, 0, &from, &to)) {
+            g_value_take_boxed(value, g_date_time_new_from_unix_utc(id == CERT_PROP_NOT_VALID_BEFORE ? from : to));
+            break;
+        }
+#endif
+        g_value_set_boxed(value, NULL);
+        break;
+    }
+    case CERT_PROP_SUBJECT_NAME:
+    case CERT_PROP_ISSUER_NAME: {
+#ifdef GIO_TLS_MBED
+        char subject[512], issuer[512];
+        if (certificate_facts(self, subject, issuer, sizeof subject, NULL, NULL)) {
+            g_value_set_string(value, id == CERT_PROP_SUBJECT_NAME ? subject : issuer);
+            break;
+        }
+#endif
+        g_value_set_string(value, NULL);
+        break;
+    }
+    case CERT_PROP_PRIVATE_KEY:
+    case CERT_PROP_DNS_NAMES:
+    case CERT_PROP_IP_ADDRESSES:
+        g_value_set_boxed(value, NULL); /* no private keys: a client's view of servers */
+        break;
+    case CERT_PROP_PRIVATE_KEY_PEM:
+    case CERT_PROP_PKCS11_URI:
+    case CERT_PROP_PRIVATE_KEY_PKCS11_URI:
+    case CERT_PROP_PASSWORD:
+        g_value_set_string(value, NULL);
+        break;
+    default: G_OBJECT_WARN_INVALID_PROPERTY_ID(object, id, pspec); break;
+    }
+}
+
+static void certificate_set_property(GObject* object, guint id, const GValue* value, GParamSpec* pspec)
+{
+    GioAcornsslCertificate* self = GIO_ACORNSSL_CERTIFICATE(object);
+    switch (id) {
+    case CERT_PROP_CERTIFICATE: {
+        GByteArray* der = g_value_get_boxed(value);
+        if (der && !self->der) {
+            self->der = g_byte_array_sized_new(der->len);
+            g_byte_array_append(self->der, der->data, der->len);
+        }
+        break;
+    }
+    case CERT_PROP_CERTIFICATE_PEM:
+        if (!self->der)
+            self->der = certificate_from_pem(g_value_get_string(value));
+        break;
+    case CERT_PROP_ISSUER: g_set_object(&self->issuer, g_value_get_object(value)); break;
+    case CERT_PROP_PRIVATE_KEY:
+    case CERT_PROP_PRIVATE_KEY_PEM:
+    case CERT_PROP_PKCS11_URI:
+    case CERT_PROP_PRIVATE_KEY_PKCS11_URI:
+    case CERT_PROP_PASSWORD:
+        break; /* (WebKit passes NULLs for these) */
+    default: G_OBJECT_WARN_INVALID_PROPERTY_ID(object, id, pspec); break;
+    }
+}
+
+static gboolean certificate_initable_init(GInitable* initable, GCancellable* cancellable, GError** error)
+{
+    if (!GIO_ACORNSSL_CERTIFICATE(initable)->der) {
+        g_set_error_literal(error, G_TLS_ERROR, G_TLS_ERROR_BAD_CERTIFICATE, "No certificate data");
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static GTlsCertificateFlags certificate_verify(GTlsCertificate* certificate, GSocketConnectable* identity, GTlsCertificate* trusted)
+{
+    return G_TLS_CERTIFICATE_GENERIC_ERROR; /* (see above) */
+}
+
+static void certificate_finalize(GObject* object)
+{
+    GioAcornsslCertificate* self = GIO_ACORNSSL_CERTIFICATE(object);
+    if (self->der)
+        g_byte_array_unref(self->der);
+    g_clear_object(&self->issuer);
+    G_OBJECT_CLASS(gio_acornssl_certificate_parent_class)->finalize(object);
+}
+
+static void gio_acornssl_certificate_class_init(GioAcornsslCertificateClass* klass)
+{
+    GObjectClass* objectClass = G_OBJECT_CLASS(klass);
+    objectClass->get_property = certificate_get_property;
+    objectClass->set_property = certificate_set_property;
+    objectClass->finalize = certificate_finalize;
+    G_TLS_CERTIFICATE_CLASS(klass)->verify = certificate_verify;
+    for (guint i = 1; i < G_N_ELEMENTS(certificatePropertyNames); i++) {
+        if (g_object_class_find_property(objectClass, certificatePropertyNames[i]))
+            g_object_class_override_property(objectClass, i, certificatePropertyNames[i]);
+    }
+}
+
+static void gio_acornssl_certificate_initable_iface_init(GInitableIface* iface)
+{
+    iface->init = certificate_initable_init;
+}
+
+static void gio_acornssl_certificate_init(GioAcornsslCertificate* self)
+{
+}
 
 /* ===================================================================== */
 /* The connection                                                         */
@@ -74,6 +288,8 @@ struct _GioAcornsslConnection {
     GTlsInteraction* interaction;
     GTlsCertificate* certificate;
     char** advertisedProtocols;
+
+    GTlsCertificate* peerCertificate; /* the server's, with its issuers (Mbed TLS only) */
 };
 
 static void gio_acornssl_connection_client_iface_init(GTlsClientConnectionInterface*);
@@ -219,6 +435,31 @@ static gboolean start_session(GioAcornsslConnection* self, GError** error)
     return TRUE;
 }
 
+/* The server's certificates, once the handshake is over, as GIO's
+   peer-certificate (the server's own, whose issuer is the next, and so
+   on). Without them WebKit takes an https page's security as unknown, and
+   the browser can't show a padlock. AcornSSL doesn't give them out. */
+static void take_peer_certificate(GioAcornsslConnection* self)
+{
+#ifdef GIO_TLS_MBED
+    const unsigned char* der[16];
+    size_t length[16];
+    int n = use_mbed() ? tls_mbed_peer_chain(self->session, der, length, G_N_ELEMENTS(der)) : 0;
+    GTlsCertificate* issuer = NULL;
+    for (int i = n - 1; i >= 0; i--) {
+        GByteArray* bytes = g_byte_array_sized_new(length[i]);
+        g_byte_array_append(bytes, der[i], length[i]);
+        GTlsCertificate* certificate = g_initable_new(GIO_ACORNSSL_TYPE_CERTIFICATE, NULL, NULL,
+            "certificate", bytes, "issuer", issuer, NULL);
+        g_byte_array_unref(bytes);
+        g_clear_object(&issuer);
+        issuer = certificate;
+    }
+    g_clear_object(&self->peerCertificate);
+    self->peerCertificate = issuer;
+#endif
+}
+
 /* One step of the handshake: TRUE and *finished when it's over; FALSE
    with error if it failed. AcornSSL takes the handshake a step further
    on each call; a 1-byte peek is the simplest call that does nothing
@@ -242,6 +483,8 @@ static gboolean handshake_step(GioAcornsslConnection* self, gboolean* finished, 
     case ACORNSSL_WOULD_BLOCK: /* nothing to read yet: over */
         self->handshakeDone = TRUE;
         *finished = TRUE;
+        take_peer_certificate(self);
+        g_object_notify(G_OBJECT(self), "peer-certificate");
         g_object_notify(G_OBJECT(self), "peer-certificate-errors");
         return TRUE;
     case ACORNSSL_HANDSHAKING:
@@ -752,7 +995,7 @@ static void connection_get_property(GObject* object, guint id, GValue* value, GP
     case PROP_DATABASE: g_value_set_object(value, self->database); break;
     case PROP_INTERACTION: g_value_set_object(value, self->interaction); break;
     case PROP_CERTIFICATE: g_value_set_object(value, self->certificate); break;
-    case PROP_PEER_CERTIFICATE: g_value_set_object(value, NULL); break; /* AcornSSL keeps it */
+    case PROP_PEER_CERTIFICATE: g_value_set_object(value, self->peerCertificate); break; /* NULL with AcornSSL: it keeps it */
     case PROP_PEER_CERTIFICATE_ERRORS: g_value_set_flags(value, 0); break; /* AcornSSL checked it */
     case PROP_ADVERTISED_PROTOCOLS: g_value_set_boxed(value, self->advertisedProtocols); break;
     case PROP_NEGOTIATED_PROTOCOL: g_value_set_string(value, NULL); break; /* no ALPN */
@@ -822,6 +1065,7 @@ static void connection_finalize(GObject* object)
     g_clear_object(&self->database);
     g_clear_object(&self->interaction);
     g_clear_object(&self->certificate);
+    g_clear_object(&self->peerCertificate);
     g_strfreev(self->advertisedProtocols);
     G_OBJECT_CLASS(gio_acornssl_connection_parent_class)->finalize(object);
 }
@@ -906,10 +1150,9 @@ static GType backend_get_client_connection_type(void)
     return GIO_ACORNSSL_TYPE_CONNECTION;
 }
 
-/* Certificate objects, servers and certificate databases aren't available
-   (AcornSSL keeps certificates to itself, and is a client only). Nothing
-   in the browser makes them; GIO's constructors for them would fail with
-   a critical warning. */
+/* Servers and certificate databases aren't available (a client only).
+   Nothing in the browser makes them; GIO's constructors for them would
+   fail with a critical warning. */
 static GType backend_get_unavailable_type(void)
 {
     return G_TYPE_INVALID;
@@ -919,11 +1162,16 @@ static void gio_acornssl_backend_class_init(GioAcornsslBackendClass* klass)
 {
 }
 
+static GType backend_get_certificate_type(void)
+{
+    return GIO_ACORNSSL_TYPE_CERTIFICATE;
+}
+
 static void gio_acornssl_backend_iface_init(GTlsBackendInterface* iface)
 {
     iface->supports_tls = backend_supports_tls;
     iface->get_client_connection_type = backend_get_client_connection_type;
-    iface->get_certificate_type = backend_get_unavailable_type;
+    iface->get_certificate_type = backend_get_certificate_type;
     iface->get_server_connection_type = backend_get_unavailable_type;
     iface->get_file_database_type = backend_get_unavailable_type;
 }

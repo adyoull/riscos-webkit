@@ -41,6 +41,10 @@ In this build:
    The toolbar's menu button has: New tab, New private window, Reopen
    closed tab; Save page..., Save as text..., Print..., Find in page...,
    View source; Bookmarks, History, Hotlist; Choices..., Help, Close tab.
+ - The toolbar, under the tabs: Back, Forward, Reload (Stop while a page
+   loads), Home, the address, Bookmark this page, and the menu. The
+   address shows the site's name in black, the rest in grey. + after the
+   tabs opens a new tab; the cross on a tab closes it.
  - Save page (F3) saves the page's HTML; Save as text (Ctrl-F3) its words.
    Both use a Save box: drag the icon to a directory display.
  - Drop a web page (HTML), text, picture, URI or URL file on Strada's

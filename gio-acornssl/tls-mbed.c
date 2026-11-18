@@ -315,3 +315,59 @@ const char *tls_mbed_cipher(int session)
     Session *s = session_of(session);
     return s && s->shaken ? mbedtls_ssl_get_ciphersuite(&s->ssl) : NULL;
 }
+
+int tls_mbed_peer_chain(int session, const unsigned char **der, size_t *length, int max)
+{
+    Session *s = session_of(session);
+    const mbedtls_x509_crt *c;
+    int n = 0;
+
+    if (!s || !s->shaken || s->failed)
+        return 0;
+    /* (kept by MBEDTLS_SSL_KEEP_PEER_CERTIFICATE, on by default) */
+    for (c = mbedtls_ssl_get_peer_cert(&s->ssl); c && n < max; c = c->next) {
+        der[n] = c->raw.p;
+        length[n] = c->raw.len;
+        n++;
+    }
+    return n;
+}
+
+/* Days from 1970-01-01 to y-m-d (proleptic Gregorian) */
+static long long days_from_civil(int y, int m, int d)
+{
+    y -= m <= 2;
+    long long era = (y >= 0 ? y : y - 399) / 400;
+    unsigned yoe = (unsigned)(y - era * 400);
+    unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + (long long)doe - 719468;
+}
+
+static long long unix_time(const mbedtls_x509_time *t)
+{
+    return days_from_civil(t->year, t->mon, t->day) * 86400LL + t->hour * 3600 + t->min * 60 + t->sec;
+}
+
+int tls_mbed_certificate_facts(const unsigned char *der, size_t length,
+                               char *subject, char *issuer, size_t nameSize,
+                               long long *notBefore, long long *notAfter)
+{
+    mbedtls_x509_crt crt;
+    int ok;
+
+    mbedtls_x509_crt_init(&crt);
+    ok = mbedtls_x509_crt_parse_der(&crt, der, length) == 0;
+    if (ok) {
+        if (subject && mbedtls_x509_dn_gets(subject, nameSize, &crt.subject) < 0)
+            subject[0] = 0;
+        if (issuer && mbedtls_x509_dn_gets(issuer, nameSize, &crt.issuer) < 0)
+            issuer[0] = 0;
+        if (notBefore)
+            *notBefore = unix_time(&crt.valid_from);
+        if (notAfter)
+            *notAfter = unix_time(&crt.valid_to);
+    }
+    mbedtls_x509_crt_free(&crt);
+    return ok;
+}

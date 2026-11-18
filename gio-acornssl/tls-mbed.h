@@ -28,5 +28,15 @@ TlsMbedStatus tls_mbed_send(int session, const void* buffer, size_t size, size_t
 void tls_mbed_close(int session);
 /* The cipher suite's name once the handshake is over, or NULL */
 const char* tls_mbed_cipher(int session);
+/* Once the handshake is over: the certificates the server sent (its own
+   first, then the ones that vouch for it), as DER, at most max of them;
+   the number. The bytes are the session's: copy them before closing it. */
+int tls_mbed_peer_chain(int session, const unsigned char** der, size_t* length, int max);
+/* Facts about one certificate (DER), for GTlsCertificate's properties:
+   the subject's and issuer's names ("CN=..., O=...") and the dates it is
+   good from and to (Unix time). 0 if it can't be read. */
+int tls_mbed_certificate_facts(const unsigned char* der, size_t length,
+                               char* subject, char* issuer, size_t nameSize,
+                               long long* notBefore, long long* notAfter);
 
 #endif

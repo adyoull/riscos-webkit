@@ -149,9 +149,76 @@ static void test_async(void)
     g_object_unref(client);
 }
 
+/* The backend's certificate type, as WebKit uses it to pass a page's
+   certificate between its tasks (Shared/glib/ArgumentCodersGLib.cpp,
+   CertificateInfoSoup.cpp). CERT_DIR has ca.der, leaf.der and leaf.pem,
+   made by run.sh with openssl. */
+static GByteArray* read_file(const char* dir, const char* name)
+{
+    char* path = g_build_filename(dir, name, NULL);
+    gchar* data = NULL;
+    gsize length = 0;
+    gboolean ok = g_file_get_contents(path, &data, &length, NULL);
+    g_free(path);
+    return ok ? g_byte_array_new_take((guint8*)data, length) : NULL;
+}
+
+static gboolean same_bytes(GByteArray* a, GByteArray* b)
+{
+    return a && b && a->len == b->len && !memcmp(a->data, b->data, a->len);
+}
+
+static void test_certificates(const char* dir)
+{
+    GType type = g_tls_backend_get_certificate_type(g_tls_backend_get_default());
+    check(g_str_equal(g_type_name(type), "GioAcornsslCertificate"), "certificates: the backend has a certificate type");
+    GByteArray* caDer = read_file(dir, "ca.der");
+    GByteArray* leafDer = read_file(dir, "leaf.der");
+    GByteArray* leafPemFile = read_file(dir, "leaf.pem");
+    check(caDer && leafDer && leafPemFile, "certificates: test certificates made");
+    if (!caDer || !leafDer || !leafPemFile)
+        return;
+
+    /* as ArgumentCodersGLib.cpp decodes a chain: root first, each the next one's issuer */
+    GError* error = NULL;
+    GTlsCertificate* ca = g_initable_new(type, NULL, &error, "certificate", caDer, "issuer", NULL,
+        "private-key", NULL, "private-key-pkcs11-uri", NULL, NULL);
+    GTlsCertificate* leaf = g_initable_new(type, NULL, &error, "certificate", leafDer, "issuer", ca,
+        "private-key", NULL, "private-key-pkcs11-uri", NULL, NULL);
+    check(ca && leaf && !error, "certificates: made from DER, as WebKit makes them");
+    GByteArray* got = NULL;
+    g_object_get(leaf, "certificate", &got, NULL);
+    check(same_bytes(got, leafDer), "certificates: \"certificate\" gives the same DER back");
+    if (got)
+        g_byte_array_unref(got);
+    check(g_tls_certificate_get_issuer(leaf) == ca, "certificates: the issuer is kept");
+
+    /* as CertificateInfoSoup.cpp: PEM out, and a certificate made from it */
+    char* pem = NULL;
+    g_object_get(leaf, "certificate-pem", &pem, NULL);
+    char* filePem = g_strndup((const char*)leafPemFile->data, leafPemFile->len);
+    check(pem && g_str_equal(pem, filePem), "certificates: \"certificate-pem\" is openssl's PEM");
+    GTlsCertificate* again = g_initable_new(type, NULL, NULL, "certificate-pem", pem, NULL);
+    check(again && g_tls_certificate_is_same(again, leaf), "certificates: made again from the PEM, the same certificate");
+    check(again && !g_tls_certificate_is_same(again, ca), "certificates: not the same as another");
+    g_free(pem);
+    g_free(filePem);
+
+    GTlsCertificate* empty = g_initable_new(type, NULL, &error, NULL);
+    check(!empty && error, "certificates: none made from nothing");
+    g_clear_error(&error);
+
+    g_clear_object(&again);
+    g_object_unref(leaf);
+    g_object_unref(ca);
+    g_byte_array_unref(caDer);
+    g_byte_array_unref(leafDer);
+    g_byte_array_unref(leafPemFile);
+}
+
 int main(int argc, char** argv)
 {
-    if (argc != 2)
+    if (argc != 3)
         return 2;
     port = atoi(argv[1]);
     gio_acornssl_register();
@@ -162,6 +229,7 @@ int main(int argc, char** argv)
 
     test_blocking();
     test_async();
+    test_certificates(argv[2]);
     printf("%s\n", failures ? "SOME FAILED" : "ALL PASSED");
     return failures ? 1 : 0;
 }
