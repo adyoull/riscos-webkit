@@ -96,3 +96,25 @@ Built with riscos-crossdev's optional toolchain gcc16-1.13-test1 (GCC 16.2.0, bi
 - CPUTimePOSIX.cpp: UnixLib has no CLOCK_THREAD_CPUTIME_ID: falls back to CLOCK_MONOTONIC (JSC's watchdog and the shell's JSCTEST_timeout aborted).
 - Through jscload, with the regexp JIT: PdfJS 3851 (crashed before), TypeScript 4418, EarleyBoyer 5119, Splay 1957 + 770.
 - Seen: jsc runs ended from the Task Manager left their image file open (two handles on Oct.jsc252 after three ended runs; closed with BASIC CLOSE#); not found who opens it (not the loader, not jsc's code read here).
+
+### Full Octane, both through jscload, back to back (Pi 4, 2026-11-19 19:13-19:20, owner's apps closed except Edit and small tools)
+| | 2.52 + GCC 16 (build f: regexp JIT on) | 2.44 + GCC 10 (0.0.0.34 tree) |
+|---|---|---|
+| Richards | 4321 | 4083 |
+| DeltaBlue | 3321 | 3247 |
+| Crypto | 4152 | 3874 |
+| RayTrace | 4625 | 4895 |
+| EarleyBoyer | 4515 | 4972 |
+| RegExp | 513 | 600 |
+| Splay / Latency | 1744 / 652 | 1482 / 838 |
+| NavierStokes | 3327 | 3710 |
+| PdfJS | 3553 | 2845 |
+| Mandreel / Latency | 4243 / 4807 | 3546 / 3823 |
+| Gameboy | 7302 | 6647 |
+| CodeLoad | 3925 | 3698 |
+| Box2D | 7260 | 6417 |
+| zlib | 9410 | 9151 |
+| TypeScript | 4013 | 3336 |
+| **Octane (geometric mean of 17)** | **3448** | **3297** |
+
+2.52 is 4.6% ahead overall; behind on RayTrace, EarleyBoyer, RegExp, SplayLatency, NavierStokes (next places to look). Every benchmark finished on both (2.44's earlier hangs were NativeSupport's patching).
