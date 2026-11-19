@@ -11631,7 +11631,7 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/ConnectionUnix.c
 +        }
 +        s_riscosAckArea = area;
 +        s_riscosAckAreaNumber = number;
-+        atexit(riscosAckRelease);
++        __unixlib_at_any_exit(riscosAckRelease); // riscos-unixlib-web W35: also after a crash
 +        return area->table;
 +    }();
 +    return table;
@@ -18563,7 +18563,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
      if (uriArguments) {
          int i;
  
-@@ -970,10 +1231,244 @@
+@@ -970,10 +1231,248 @@
  
      gtk_widget_grab_focus(firstTab);
      gtk_widget_show(GTK_WIDGET(mainWindow));
@@ -18605,6 +18605,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
 +#include <swis.h>
 +#include <unicode/udata.h>
 +
++#include <unixlib/local.h>
 +#define ICU_AREA_NAME "WebKit ICU data"
 +#define ICU_AREA_MAGIC 0x55434957u /* "WICU" */
 +struct icu_area {
@@ -18715,8 +18716,11 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
 +        } else
 +            icu_note("ICU data: no shared area (OS_DynamicArea 0 failed)", 0);
 +    }
++    /* riscos-unixlib-web W35: also when the task dies of a fatal signal
++       (atexit's functions aren't called then), so a crash doesn't leave
++       the area counted as used for good */
 +    if (icu_area)
-+        atexit(icu_area_release);
++        __unixlib_at_any_exit(icu_area_release);
 +    if (!data) {
 +        /* no shared area (or an old one of another size): a copy of our own */
 +        void *own = malloc(size);
@@ -18808,7 +18812,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
  #if ENABLE_DEVELOPER_MODE
      g_setenv("WEBKIT_INJECTED_BUNDLE_PATH", WEBKIT_INJECTED_BUNDLE_PATH, FALSE);
  #endif
-@@ -982,6 +1477,11 @@
+@@ -982,6 +1481,11 @@
      gtk_init();
  #else
      gtk_init(&argc, &argv);
@@ -18820,7 +18824,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
  #endif
  
      GOptionContext *context = g_option_context_new(NULL);
-@@ -989,7 +1489,7 @@
+@@ -989,7 +1493,7 @@
  #if !GTK_CHECK_VERSION(3, 98, 0)
      g_option_context_add_group(context, gtk_get_option_group(TRUE));
  #endif
@@ -18829,7 +18833,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
      g_option_context_add_group(context, gst_init_get_option_group());
  #endif
  
-@@ -997,6 +1497,43 @@
+@@ -997,6 +1501,43 @@
      webkit_settings_set_enable_developer_extras(webkitSettings, TRUE);
      webkit_settings_set_enable_webgl(webkitSettings, TRUE);
      webkit_settings_set_enable_media_stream(webkitSettings, TRUE);
@@ -18873,7 +18877,7 @@ diff -ruN orig/webkitgtk-2.44.0/Tools/MiniBrowser/gtk/main.c webkitgtk-2.44.0/To
      if (!addSettingsGroupToContext(context, webkitSettings))
          g_clear_object(&webkitSettings);
  
-@@ -1024,7 +1561,14 @@
+@@ -1024,7 +1565,14 @@
          return 0;
      }
  

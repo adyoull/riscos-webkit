@@ -197,6 +197,29 @@ in its own area, which goes when the program ends. `*Set UnixLib$MMapLog
 1` before starting reports anything that still goes to ARMEABISupport.
 A restart clears areas left by earlier builds.
 
+**From 0.0.0.33: no memory lost per run.** riscos-unixlib-web
+5.0.3.10-web16 gives the memory of UnixLib's own areas back at exit
+(W36): on RISC OS on Linux removing an area that still held pages didn't
+return them, so every Strada run lost about 50 MB (on the Pi free memory
+fell from 784 MB to 2 MB over a morning of testing). Mappings bigger than
+the 96 MB area, or that don't fit any more (Octane's zlib test asks for
+128 MB), go in further areas of Strada's own rather than ARMEABISupport's
+(W34), so no "mmap#N" area is left behind either. The ICU data area and
+the IPC table are released however a task ends, crash included
+(`__unixlib_at_any_exit`, W35): a crashed task used to leave them counted
+as used. Pi: free memory the same before and after a run with Octane.
+Only a task killed from outside (no exit at all) can still leave
+anything.
+
+**Octane on the Pi 4 (0.0.0.33):** 3248, 3182, 3155 (Iris on the same Pi:
+3186). Engine settings tried: `JSC_useConcurrentJIT true` 1749 (the
+compiler thread hardly gets a turn: keep it off), `JSC_useConcurrentGC
+false` 3182 (no difference). A profile of the web task during Octane: 61%
+in JIT-made code, 10% JavaScriptCore's runtime, 8% compiling (DFG and
+baseline, on the JavaScript thread), 5.5% slow paths, 4% GC, under 1%
+malloc and the Wimp; `%` and `/` through fmod (no hardware divide in the
+JIT) about 4%.
+
 ## Tabs and the web content task (from 0.0.0.31)
 
 Every tab shares one web content task (`related-view`; no process swap
