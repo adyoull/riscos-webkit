@@ -230,6 +230,53 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/jit/PCToCodeOriginMap.h we
  
  class LinkBuffer;
  class PCToCodeOriginMapBuilder;
+diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/jsc.cpp webkitgtk-2.52.6/Source/JavaScriptCore/jsc.cpp
+--- orig/webkitgtk-2.52.6/Source/JavaScriptCore/jsc.cpp
++++ webkitgtk-2.52.6/Source/JavaScriptCore/jsc.cpp
+@@ -3471,6 +3471,43 @@
+ 
+ int jscmain(int argc, char** argv);
+ 
++#if OS(RISCOS)
++// riscos: the JIT's cache flushes (OS_SynchroniseCodeAreas through
++// _kernel_swi, ARMv7Assembler cacheFlush) go to Linux's cacheflush on
++// RISC OS on Linux, as Strada's MiniBrowser does (0.0.0.22). Through the
++// SWI, NativeSupport looks at each range for privileged instructions to
++// patch, and its trap words (&E7F1xxxx) turned up in jsc's registers at
++// scattered crashes. Linked with -Wl,--wrap=_kernel_swi (shell/CMakeLists.txt).
++// Natively IXSupport isn't there: the first try fails and every call goes
++// to the SWI as before. Other SWIs pass straight through.
++#include <kernel.h>
++#include <string.h>
++extern "C" {
++_kernel_oserror* __real__kernel_swi(int, _kernel_swi_regs*, _kernel_swi_regs*);
++_kernel_oserror* __wrap__kernel_swi(int number, _kernel_swi_regs* in, _kernel_swi_regs* out);
++_kernel_oserror* __wrap__kernel_swi(int number, _kernel_swi_regs* in, _kernel_swi_regs* out)
++{
++    static int useLinux = -1; // not known yet
++    if ((number & ~0x20000) == 0x6E && in && in->r[0] == 1 && useLinux) {
++        _kernel_swi_regs regs;
++        memset(&regs, 0, sizeof regs);
++        regs.r[0] = in->r[1];
++        regs.r[1] = in->r[2] + 4; // the SWI's end is inclusive (a word); Linux's isn't
++        regs.r[7] = 0xF0002;
++        int done = !__real__kernel_swi(0x59EC0 /* IXSupport_LinuxSyscall */, &regs, &regs) && !regs.r[0];
++        if (useLinux < 0)
++            useLinux = done;
++        if (done) {
++            if (out && out != in)
++                *out = *in;
++            return nullptr;
++        }
++    }
++    return __real__kernel_swi(number, in, out);
++}
++}
++#endif
++
+ #if OS(DARWIN) || OS(LINUX)
+ static size_t memoryLimit;
+ 
 diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/offlineasm/arm.rb webkitgtk-2.52.6/Source/JavaScriptCore/offlineasm/arm.rb
 --- orig/webkitgtk-2.52.6/Source/JavaScriptCore/offlineasm/arm.rb
 +++ webkitgtk-2.52.6/Source/JavaScriptCore/offlineasm/arm.rb
@@ -400,7 +447,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/MathCommon.cpp web
 diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/Options.cpp webkitgtk-2.52.6/Source/JavaScriptCore/runtime/Options.cpp
 --- orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/Options.cpp
 +++ webkitgtk-2.52.6/Source/JavaScriptCore/runtime/Options.cpp
-@@ -596,9 +596,36 @@
+@@ -596,9 +596,43 @@
      Options::worklistFTLLoadWeight() = 20;
  #endif
  
@@ -423,6 +470,13 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/Options.cpp webkit
 +    // collections come every ~32 MB as in 2.44: EarleyBoyer 5181, under
 +    // 200 MB. JSC_maxEdenSizeForRateLimitingMultiplier still overrides.
 +    Options::maxEdenSizeForRateLimitingMultiplier() = 0;
++
++    // riscos: the regexp JIT on, as in 2.44 (2.52 turns it off on 32-bit,
++    // OptionsList.h). With YarrJIT's 32-bit prologue fixed (r4, YarrJIT.cpp)
++    // a differential test of ~17,500 generated patterns gives the same
++    // results with it on and off, and Octane RegExp goes from 141 to 558
++    // on a Pi 4. JSC_useRegExpJIT false still turns it off.
++    Options::useRegExpJIT() = true;
 +#endif
 +
 +#if (OS(LINUX) || OS(RISCOS)) && CPU(ARM) // riscos: Linux's tuning for 32-bit ARM
@@ -438,6 +492,21 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/Options.cpp webkit
      Options::maximumFunctionForClosureCallInlineCandidateBytecodeCostForDFG() = 68;
      Options::maximumInliningCallerBytecodeCost() = 9912;
      Options::maximumInliningDepth() = 8;
+diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/shell/CMakeLists.txt webkitgtk-2.52.6/Source/JavaScriptCore/shell/CMakeLists.txt
+--- orig/webkitgtk-2.52.6/Source/JavaScriptCore/shell/CMakeLists.txt
++++ webkitgtk-2.52.6/Source/JavaScriptCore/shell/CMakeLists.txt
+@@ -26,6 +26,11 @@
+ 
+ WEBKIT_EXECUTABLE_DECLARE(jsc)
+ 
++# riscos: JIT cache flushes to Linux on RISC OS on Linux (jsc.cpp).
++if (CMAKE_SYSTEM_NAME STREQUAL "RISCOS" OR RISCOS)
++    target_link_options(jsc PRIVATE -Wl,--wrap=_kernel_swi)
++endif ()
++
+ if (DEVELOPER_MODE)
+     set(testapi_SOURCES
+         ../API/tests/CompareAndSwapTest.cpp
 diff -ruN orig/webkitgtk-2.52.6/Source/ThirdParty/xdgmime/src/xdgmime.h webkitgtk-2.52.6/Source/ThirdParty/xdgmime/src/xdgmime.h
 --- orig/webkitgtk-2.52.6/Source/ThirdParty/xdgmime/src/xdgmime.h
 +++ webkitgtk-2.52.6/Source/ThirdParty/xdgmime/src/xdgmime.h
@@ -620,6 +689,23 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/Threading.cpp webkitgtk-2.52.6/So
  namespace WTF {
  
  // During suspend, suspend or resume should not be executed from the other threads.
+diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/posix/CPUTimePOSIX.cpp webkitgtk-2.52.6/Source/WTF/wtf/posix/CPUTimePOSIX.cpp
+--- orig/webkitgtk-2.52.6/Source/WTF/wtf/posix/CPUTimePOSIX.cpp
++++ webkitgtk-2.52.6/Source/WTF/wtf/posix/CPUTimePOSIX.cpp
+@@ -49,6 +49,13 @@
+ {
+     struct timespec ts { };
+     int ret = clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
++#if OS(RISCOS)
++    // riscos: UnixLib has no CPU-time clocks (EINVAL), which aborted the
++    // jsc shell's timeout and would abort JSC's watchdog. Elapsed time
++    // instead: an upper bound of the thread's CPU time.
++    if (ret)
++        ret = clock_gettime(CLOCK_MONOTONIC, &ts);
++#endif
+     RELEASE_ASSERT(!ret);
+     return Seconds(ts.tv_sec) + Seconds::fromNanoseconds(ts.tv_nsec);
+ }
 diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/posix/FileHandlePOSIX.cpp webkitgtk-2.52.6/Source/WTF/wtf/posix/FileHandlePOSIX.cpp
 --- orig/webkitgtk-2.52.6/Source/WTF/wtf/posix/FileHandlePOSIX.cpp
 +++ webkitgtk-2.52.6/Source/WTF/wtf/posix/FileHandlePOSIX.cpp

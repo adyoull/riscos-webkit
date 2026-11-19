@@ -52,3 +52,13 @@ ELF2AIF=${ELF2AIF:-$UNIXLIB_WEB/tools/elf2aif/elf2aif}
 [ -x "$ELF2AIF" ] || make -C "$UNIXLIB_WEB/tools/elf2aif" >/dev/null
 "$ELF2AIF" -e "$WORK/$OUT.elf" "$WORK/$OUT,ff8" >/dev/null
 ls -l "$WORK/$OUT,ff8"
+# jscload: on RISC OS on Linux, NativeSupport patches a program FileSwitch
+# starts as if it were ARM code, which corrupts Thumb-2 code (4,672 sites
+# in jsc 2.52 under NativeSupport 0.49: scattered crashes). jscload reads
+# the image named by <JSC$Image> and enters it, as Strada's loader does:
+#   *Set JSC$Image <path>.jsc-jit   then   *<path>.jscload <jsc arguments>
+L=tests/riscos/octane/loader
+arm-riscos-gnueabihf-as -o "$WORK/jscload.o" "$L/jscload.s"
+arm-riscos-gnueabihf-ld -Ttext=0x8000 -o "$WORK/jscload.elf" "$WORK/jscload.o"
+arm-riscos-gnueabihf-objcopy -O binary -j .text "$WORK/jscload.elf" "$WORK/jscload,ff8"
+ls -l "$WORK/jscload,ff8"
