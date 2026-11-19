@@ -1,0 +1,123 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>NSB kernels</title>
+<style>body{background:#fff;color:#000;font:20px monospace;margin:20px}</style></head>
+<body><pre id="out">running...</pre>
+<script>
+// NavierStokes-style kernels, timed separately, to find which kind of
+// operation is slow. ms per call, averaged over 400 ms.
+var W = 128, H = 128, RS = W + 2, SIZE = RS * (H + 2);
+function mkArr(v) { var a = new Array(SIZE); for (var i = 0; i < SIZE; i++) a[i] = v + i * 1e-6; return a; }
+function mkF64(v) { var a = new Float64Array(SIZE); for (var i = 0; i < SIZE; i++) a[i] = v + i * 1e-6; return a; }
+
+// lin_solve's inner loop (Gauss-Seidel, ++index style)
+function stencil(x, x0, a, c, iters) {
+  var invC = 1 / c;
+  for (var k = 0; k < iters; k++) {
+    for (var j = 1; j <= H; j++) {
+      var lastRow = (j - 1) * RS, currentRow = j * RS, nextRow = (j + 1) * RS;
+      var lastX = x[currentRow];
+      ++currentRow;
+      for (var i = 1; i <= W; i++)
+        lastX = x[currentRow] = (x0[currentRow] + a * (lastX + x[++currentRow] + x[++lastRow] + x[++nextRow])) * invC;
+    }
+  }
+}
+// advect's: double -> int with |0, bilinear reads
+function advect(d, d0, u, v, dt) {
+  var Wdt0 = dt * W, Hdt0 = dt * H, Wp5 = W + 0.5, Hp5 = H + 0.5;
+  for (var j = 1; j <= H; j++) {
+    var pos = j * RS;
+    for (var i = 1; i <= W; i++) {
+      var x = i - Wdt0 * u[++pos], y = j - Hdt0 * v[pos];
+      if (x < 0.5) x = 0.5; else if (x > Wp5) x = Wp5;
+      var i0 = x | 0, i1 = i0 + 1;
+      if (y < 0.5) y = 0.5; else if (y > Hp5) y = Hp5;
+      var j0 = y | 0, j1 = j0 + 1;
+      var s1 = x - i0, s0 = 1 - s1, t1 = y - j0, t0 = 1 - t1;
+      var row1 = j0 * RS, row2 = j1 * RS;
+      d[pos] = s0 * (t0 * d0[i0 + row1] + t1 * d0[i0 + row2]) + s1 * (t0 * d0[i1 + row1] + t1 * d0[i1 + row2]);
+    }
+  }
+}
+function toInt(a, n) { var s = 0; for (var r = 0; r < n; r++) for (var i = 0; i < SIZE; i++) s = (s + ((a[i] * 37.5) | 0)) | 0; return s; }
+function floorInt(a, n) { var s = 0; for (var r = 0; r < n; r++) for (var i = 0; i < SIZE; i++) s = (s + Math.floor(a[i] * 37.5)) | 0; return s; }
+function scale(a, n) { for (var r = 0; r < n; r++) for (var i = 0; i < SIZE; i++) a[i] = a[i] * 0.999 + 0.0001; }
+function intLoop(n) { var s = 0; for (var i = 0; i < n; i++) s = (s + i * 3) | 0; return s; }
+function sum(a, n) { var s = 0; for (var r = 0; r < n; r++) for (var i = 0; i < SIZE; i++) s += a[i]; return s; }
+
+// The same, NavierStokes' way: inner functions of a constructor reading
+// width, height, rowSize and iterations from its scope (set in reset()).
+function Field() {
+  var width, height, rowSize, size, iterations = 20;
+  var x, x0, d, d0, u, v;
+  function lin_solve(x, x0, a, c) {
+    var invC = 1 / c;
+    for (var k = 0; k < iterations; k++) {
+      for (var j = 1; j <= height; j++) {
+        var lastRow = (j - 1) * rowSize, currentRow = j * rowSize, nextRow = (j + 1) * rowSize;
+        var lastX = x[currentRow];
+        ++currentRow;
+        for (var i = 1; i <= width; i++)
+          lastX = x[currentRow] = (x0[currentRow] + a * (lastX + x[++currentRow] + x[++lastRow] + x[++nextRow])) * invC;
+      }
+    }
+  }
+  function advectC(d, d0, u, v, dt) {
+    var Wdt0 = dt * width, Hdt0 = dt * height, Wp5 = width + 0.5, Hp5 = height + 0.5;
+    for (var j = 1; j <= height; j++) {
+      var pos = j * rowSize;
+      for (var i = 1; i <= width; i++) {
+        var x = i - Wdt0 * u[++pos], y = j - Hdt0 * v[pos];
+        if (x < 0.5) x = 0.5; else if (x > Wp5) x = Wp5;
+        var i0 = x | 0, i1 = i0 + 1;
+        if (y < 0.5) y = 0.5; else if (y > Hp5) y = Hp5;
+        var j0 = y | 0, j1 = j0 + 1;
+        var s1 = x - i0, s0 = 1 - s1, t1 = y - j0, t0 = 1 - t1;
+        var row1 = j0 * rowSize, row2 = j1 * rowSize;
+        d[pos] = s0 * (t0 * d0[i0 + row1] + t1 * d0[i0 + row2]) + s1 * (t0 * d0[i1 + row1] + t1 * d0[i1 + row2]);
+      }
+    }
+  }
+  function reset() {
+    rowSize = width + 2; size = (width + 2) * (height + 2);
+    x = new Array(size); x0 = new Array(size); d = new Array(size); d0 = new Array(size); u = new Array(size); v = new Array(size);
+    for (var i = 0; i < size; i++) x[i] = x0[i] = d[i] = d0[i] = u[i] = v[i] = 0;
+    for (var i = 0; i < size; i++) { x[i] = 1 + i * 1e-6; x0[i] = 2 + i * 1e-6; d0[i] = 1 + i * 1e-6; u[i] = 0.3; v[i] = 0.2; }
+  }
+  this.setResolution = function (w, h) { width = w; height = h; reset(); };
+  this.solve = function () { lin_solve(x, x0, 1, 4); };
+  this.advect = function () { for (var r = 0; r < 20; r++) advectC(d, d0, u, v, 0.1); };
+}
+
+var tests = [
+  ["stencil closure  ", function () { var f = new Field(); f.setResolution(128, 128); return function () { f.solve(); }; }],
+  ["advect closure   ", function () { var f = new Field(); f.setResolution(128, 128); return function () { f.advect(); }; }],
+  ["stencil Array    ", function () { var x = mkArr(1), x0 = mkArr(2); return function () { stencil(x, x0, 1, 4, 20); }; }],
+  ["stencil F64Array ", function () { var x = mkF64(1), x0 = mkF64(2); return function () { stencil(x, x0, 1, 4, 20); }; }],
+  ["stencil denormal ", function () { var x = mkArr(0), x0 = mkArr(0); for (var i = 0; i < SIZE; i++) { x[i] = 1e-310; x0[i] = 2e-310; } return function () { stencil(x, x0, 1, 4, 20); }; }],
+  ["advect Array x20 ", function () { var d = mkArr(0), d0 = mkArr(1), u = mkArr(0.3), v = mkArr(0.2); return function () { for (var r = 0; r < 20; r++) advect(d, d0, u, v, 0.1); }; }],
+  ["sum Array x50    ", function () { var a = mkArr(1); return function () { sum(a, 50); }; }],
+  ["scale Array x50  ", function () { var a = mkArr(1); return function () { scale(a, 50); }; }],
+  ["x|0 x50          ", function () { var a = mkArr(1); return function () { toInt(a, 50); }; }],
+  ["Math.floor x50   ", function () { var a = mkArr(1); return function () { floorInt(a, 50); }; }],
+  ["int loop 5M      ", function () { return function () { intLoop(5000000); }; }]
+];
+var lines = [navigator.userAgent, ""];
+var t = 0;
+function next() {
+  if (t >= tests.length) { lines.push("", "done"); document.getElementById("out").textContent = lines.join("\n"); document.title = "NSB done"; return; }
+  // Calls for at least 400 ms (twice: the first warms up), then ms per call:
+  // Iris's clock ticks in centiseconds.
+  var f = tests[t][1](), per = 0;
+  for (var pass = 0; pass < 2; pass++) {
+    var n = 0, t0 = Date.now(), dt;
+    do { f(); n++; dt = Date.now() - t0; } while (dt < 400);
+    per = dt / n;
+  }
+  lines.push(tests[t][0] + per.toFixed(2) + " ms");
+  document.getElementById("out").textContent = lines.join("\n");
+  t++;
+  setTimeout(next, 50);
+}
+setTimeout(next, 500);
+</script></body></html>

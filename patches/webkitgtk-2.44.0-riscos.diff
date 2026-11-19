@@ -11,6 +11,15 @@ diff -ruN orig/webkitgtk-2.44.0/Source/JavaScriptCore/assembler/ARMv7Assembler.h
  #include <stdint.h>
  
  namespace JSC {
+@@ -695,7 +698,7 @@
+         OP_CLZ          = 0xFAB0,
+         OP_SMULL_T1     = 0xFB80,
+         OP_UMULL_T1     = 0xFBA0,
+-#if HAVE(ARM_IDIV_INSTRUCTIONS)
++#if HAVE(ARM_IDIV_INSTRUCTIONS) || OS(RISCOS) // riscos: used only if isARMv7IDIVSupportedAtRunTime()
+         OP_SDIV_T1      = 0xFB90,
+         OP_UDIV_T1      = 0xFBB0,
+ #endif
 @@ -1494,7 +1497,7 @@
          m_formatter.twoWordOp5i6Imm4Reg4EncodedImm(OP_MOV_imm_T3, imm.m_value.imm4, rd, imm);
      }
@@ -20,6 +29,24 @@ diff -ruN orig/webkitgtk-2.44.0/Source/JavaScriptCore/assembler/ARMv7Assembler.h
      static void revertJumpTo_movT3movtcmpT2(void* instructionStart, RegisterID left, RegisterID right, uintptr_t imm)
      {
          uint16_t* address = static_cast<uint16_t*>(instructionStart);
+@@ -1705,7 +1708,7 @@
+         m_formatter.twoWordOp12Reg4FourFours(OP_SBC_reg_T2, rn, FourFours(shift.hi4(), rd, shift.lo4(), rm));
+     }
+ 
+-#if HAVE(ARM_IDIV_INSTRUCTIONS)
++#if HAVE(ARM_IDIV_INSTRUCTIONS) || OS(RISCOS) // riscos: used only if isARMv7IDIVSupportedAtRunTime()
+     template<int datasize>
+     ALWAYS_INLINE void sdiv(RegisterID rd, RegisterID rn, RegisterID rm)
+     {
+@@ -2162,7 +2165,7 @@
+         m_formatter.twoWordOp12Reg40Imm3Reg4Imm20Imm5(OP_UBFX_T1, rd, rn, (lsb & 0x1c) << 10, (lsb & 0x3) << 6, (width - 1) & 0x1f);
+     }
+ 
+-#if HAVE(ARM_IDIV_INSTRUCTIONS)
++#if HAVE(ARM_IDIV_INSTRUCTIONS) || OS(RISCOS) // riscos: used only if isARMv7IDIVSupportedAtRunTime()
+     ALWAYS_INLINE void udiv(RegisterID rd, RegisterID rn, RegisterID rm)
+     {
+         ASSERT(!BadReg(rd));
 @@ -2754,7 +2757,7 @@
          ASSERT(!(bitwise_cast<uintptr_t>(instructionStart) & 1));
          ASSERT(!(bitwise_cast<uintptr_t>(to) & 1));
@@ -58,6 +85,70 @@ diff -ruN orig/webkitgtk-2.44.0/Source/JavaScriptCore/assembler/ARMv7Assembler.h
  #else
  #error "The cacheFlush support is missing on this platform."
  #endif
+diff -ruN orig/webkitgtk-2.44.0/Source/JavaScriptCore/assembler/CPU.cpp webkitgtk-2.44.0/Source/JavaScriptCore/assembler/CPU.cpp
+--- orig/webkitgtk-2.44.0/Source/JavaScriptCore/assembler/CPU.cpp	2024-03-16 06:45:47.480676700 +0000
++++ webkitgtk-2.44.0/Source/JavaScriptCore/assembler/CPU.cpp	2026-11-08 12:00:00.000000000 +0000
+@@ -35,6 +35,12 @@
+ #include "MacroAssembler.h"
+ #endif
+ 
++#if OS(RISCOS)
++#include "CPUInlines.h"
++#include <kernel.h> // (not swis.h: its _C, _Z, _N... macros)
++#include <stdlib.h>
++#endif
++
+ namespace JSC {
+ 
+ #if PLATFORM(MAC) || PLATFORM(MACCATALYST)
+@@ -146,4 +152,24 @@
+ }
+ #endif
+ 
++#if OS(RISCOS)
++// OS_PlatformFeatures 34 (read CPU features), flag 54: "UDIV, SDIV
++// instructions are supported" (R0 = 1 yes, 0 no, -1 unknown).  That is
++// for ARM code; every CPU with them in ARM code (ARMv7VE, ARMv8 AArch32)
++// has the Thumb-2 forms the JIT writes too.  JSC_noIDIV (any value) turns
++// it off, for comparisons.
++bool isARMv7IDIVSupportedAtRunTime()
++{
++    static int supported = -1;
++    if (supported < 0) {
++        _kernel_swi_regs regs { };
++        regs.r[0] = 34;
++        regs.r[1] = 54;
++        supported = !_kernel_swi(0x6D /* OS_PlatformFeatures */, &regs, &regs)
++            && regs.r[0] == 1 && !getenv("JSC_noIDIV");
++    }
++    return supported;
++}
++#endif
++
+ } // namespace JSC
+diff -ruN orig/webkitgtk-2.44.0/Source/JavaScriptCore/assembler/CPUInlines.h webkitgtk-2.44.0/Source/JavaScriptCore/assembler/CPUInlines.h
+--- orig/webkitgtk-2.44.0/Source/JavaScriptCore/assembler/CPUInlines.h	2024-03-16 06:45:47.480676700 +0000
++++ webkitgtk-2.44.0/Source/JavaScriptCore/assembler/CPUInlines.h	2026-11-08 12:00:00.000000000 +0000
+@@ -30,9 +30,19 @@
+ 
+ namespace JSC {
+ 
++#if OS(RISCOS)
++// riscos: the build is for plain ARMv7 (the Cortex-A9 in an ARMX6 has no
++// integer divide), so ask the OS whether this CPU has SDIV/UDIV.
++bool isARMv7IDIVSupportedAtRunTime();
++#endif
++
+ inline bool optimizeForARMv7IDIVSupported()
+ {
++#if OS(RISCOS)
++    return isARMv7IDIVSupportedAtRunTime() && Options::useArchitectureSpecificOptimizations();
++#else
+     return isARMv7IDIVSupported() && Options::useArchitectureSpecificOptimizations();
++#endif
+ }
+ 
+ inline bool optimizeForARM64()
 diff -ruN orig/webkitgtk-2.44.0/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h webkitgtk-2.44.0/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h
 --- orig/webkitgtk-2.44.0/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h	2024-03-16 06:45:47.484676800 +0000
 +++ webkitgtk-2.44.0/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h	2026-11-08 12:00:00.000000000 +0000
@@ -70,6 +161,42 @@ diff -ruN orig/webkitgtk-2.44.0/Source/JavaScriptCore/assembler/MacroAssemblerAR
          ARMv7Assembler::revertJumpTo_movT3movtcmpT2(instructionStart.dataLocation(), rd, dataTempRegister, reinterpret_cast<uintptr_t>(initialValue));
  #else
          UNUSED_PARAM(rd);
+diff -ruN orig/webkitgtk-2.44.0/Source/JavaScriptCore/dfg/DFGSpeculativeJIT.cpp webkitgtk-2.44.0/Source/JavaScriptCore/dfg/DFGSpeculativeJIT.cpp
+--- orig/webkitgtk-2.44.0/Source/JavaScriptCore/dfg/DFGSpeculativeJIT.cpp	2024-03-16 06:45:47.580676600 +0000
++++ webkitgtk-2.44.0/Source/JavaScriptCore/dfg/DFGSpeculativeJIT.cpp	2026-11-08 12:00:00.000000000 +0000
+@@ -6934,7 +6934,10 @@
+         
+         done.link(this);
+         strictInt32Result(eax.gpr(), node);
+-#elif HAVE(ARM_IDIV_INSTRUCTIONS) || CPU(ARM64)
++#elif HAVE(ARM_IDIV_INSTRUCTIONS) || CPU(ARM64) || OS(RISCOS)
++#if OS(RISCOS) // only chosen by fixupArithDivInt32 when the CPU has SDIV
++        RELEASE_ASSERT(isARMv7IDIVSupportedAtRunTime());
++#endif
+         SpeculateInt32Operand op1(this, node->child1());
+         SpeculateInt32Operand op2(this, node->child2());
+         GPRReg op1GPR = op1.gpr();
+@@ -7253,7 +7256,10 @@
+         done.link(this);
+         strictInt32Result(edx.gpr(), node);
+ 
+-#elif HAVE(ARM_IDIV_INSTRUCTIONS) || CPU(ARM64)
++#elif HAVE(ARM_IDIV_INSTRUCTIONS) || CPU(ARM64) || OS(RISCOS)
++#if OS(RISCOS) // only chosen by fixupArithDivInt32 when the CPU has SDIV
++        RELEASE_ASSERT(isARMv7IDIVSupportedAtRunTime());
++#endif
+         GPRTemporary temp(this);
+         GPRTemporary quotientThenRemainder(this);
+         GPRTemporary multiplyAnswer(this);
+@@ -7281,7 +7287,7 @@
+         // arithMode() == Arith::Unchecked?
+         // https://bugs.webkit.org/show_bug.cgi?id=126444
+         speculationCheck(ExitKind::Overflow, JSValueRegs(), 0, branchMul32(Overflow, quotientThenRemainderGPR, divisorGPR, multiplyAnswerGPR));
+-#if HAVE(ARM_IDIV_INSTRUCTIONS)
++#if HAVE(ARM_IDIV_INSTRUCTIONS) || OS(RISCOS)
+         assembler().sub(quotientThenRemainderGPR, dividendGPR, multiplyAnswerGPR);
+ #else
+         assembler().sub<32>(quotientThenRemainderGPR, dividendGPR, multiplyAnswerGPR);
 diff -ruN orig/webkitgtk-2.44.0/Source/JavaScriptCore/heap/BlockDirectory.cpp webkitgtk-2.44.0/Source/JavaScriptCore/heap/BlockDirectory.cpp
 --- orig/webkitgtk-2.44.0/Source/JavaScriptCore/heap/BlockDirectory.cpp	2024-03-16 06:45:47.612676400 +0000
 +++ webkitgtk-2.44.0/Source/JavaScriptCore/heap/BlockDirectory.cpp	2026-11-08 12:00:00.000000000 +0000
@@ -83,32 +210,6 @@ diff -ruN orig/webkitgtk-2.44.0/Source/JavaScriptCore/heap/BlockDirectory.cpp we
      size_t pageSize = WTF::pageSize();
      ASSERT(!(MarkedBlock::blockSize % pageSize));
      auto numberOfPagesInMarkedBlock = MarkedBlock::blockSize / pageSize;
-Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/__init__.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/__init__.cpython-313.pyc differ
-Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/cpp_generator.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/cpp_generator.cpython-313.pyc differ
-Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/cpp_generator_templates.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/cpp_generator_templates.cpython-313.pyc differ
-Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_cpp_alternate_backend_dispatcher_header.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_cpp_alternate_backend_dispatcher_header.cpython-313.pyc differ
-Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_cpp_backend_dispatcher_header.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_cpp_backend_dispatcher_header.cpython-313.pyc differ
-Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_cpp_backend_dispatcher_implementation.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_cpp_backend_dispatcher_implementation.cpython-313.pyc differ
-Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_cpp_frontend_dispatcher_header.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_cpp_frontend_dispatcher_header.cpython-313.pyc differ
-Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_cpp_frontend_dispatcher_implementation.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_cpp_frontend_dispatcher_implementation.cpython-313.pyc differ
-Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_cpp_protocol_types_header.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_cpp_protocol_types_header.cpython-313.pyc differ
-Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_cpp_protocol_types_implementation.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_cpp_protocol_types_implementation.cpython-313.pyc differ
-Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_js_backend_commands.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_js_backend_commands.cpython-313.pyc differ
-Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_backend_dispatcher_header.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_backend_dispatcher_header.cpython-313.pyc differ
-Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_backend_dispatcher_implementation.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_backend_dispatcher_implementation.cpython-313.pyc differ
-Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_configuration_header.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_configuration_header.cpython-313.pyc differ
-Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_configuration_implementation.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_configuration_implementation.cpython-313.pyc differ
-Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_frontend_dispatcher_implementation.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_frontend_dispatcher_implementation.cpython-313.pyc differ
-Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_header.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_header.cpython-313.pyc differ
-Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_internal_header.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_internal_header.cpython-313.pyc differ
-Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_protocol_type_conversions_header.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_protocol_type_conversions_header.cpython-313.pyc differ
-Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_protocol_type_conversions_implementation.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_protocol_type_conversions_implementation.cpython-313.pyc differ
-Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_protocol_types_implementation.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generate_objc_protocol_types_implementation.cpython-313.pyc differ
-Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generator.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generator.cpython-313.pyc differ
-Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generator_templates.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/generator_templates.cpython-313.pyc differ
-Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/models.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/models.cpython-313.pyc differ
-Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/objc_generator.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/objc_generator.cpython-313.pyc differ
-Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/objc_generator_templates.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/inspector/scripts/codegen/__pycache__/objc_generator_templates.cpython-313.pyc differ
 diff -ruN orig/webkitgtk-2.44.0/Source/JavaScriptCore/jit/ThunkGenerators.cpp webkitgtk-2.44.0/Source/JavaScriptCore/jit/ThunkGenerators.cpp
 --- orig/webkitgtk-2.44.0/Source/JavaScriptCore/jit/ThunkGenerators.cpp	2024-03-16 06:45:47.656676300 +0000
 +++ webkitgtk-2.44.0/Source/JavaScriptCore/jit/ThunkGenerators.cpp	2026-11-08 12:00:00.000000000 +0000
@@ -229,10 +330,31 @@ diff -ruN orig/webkitgtk-2.44.0/Source/JavaScriptCore/runtime/MachineContext.h w
  
  #elif OS(FUCHSIA) || OS(LINUX)
  
+diff -ruN orig/webkitgtk-2.44.0/Source/JavaScriptCore/runtime/MathCommon.cpp webkitgtk-2.44.0/Source/JavaScriptCore/runtime/MathCommon.cpp
+--- orig/webkitgtk-2.44.0/Source/JavaScriptCore/runtime/MathCommon.cpp	2024-03-16 06:45:47.720676200 +0000
++++ webkitgtk-2.44.0/Source/JavaScriptCore/runtime/MathCommon.cpp	2026-11-08 12:00:00.000000000 +0000
+@@ -459,7 +459,7 @@
+     return toUCPUStrictInt32(toInt32Internal<ToInt32Mode::AfterSensibleConversionAttempt>(number));
+ }
+ 
+-#if HAVE(ARM_IDIV_INSTRUCTIONS)
++#if HAVE(ARM_IDIV_INSTRUCTIONS) || OS(RISCOS) // riscos: whether or not the DFG uses SDIV (tiers agree; quicker than fmod)
+ static inline bool isStrictInt32(double value)
+ {
+     int32_t valueAsInt32 = static_cast<int32_t>(value);
+@@ -573,7 +573,7 @@
+ 
+ JSC_DEFINE_JIT_OPERATION(fmodDouble, double, (double x, double y))
+ {
+-#if HAVE(ARM_IDIV_INSTRUCTIONS)
++#if HAVE(ARM_IDIV_INSTRUCTIONS) || OS(RISCOS) // riscos: whether or not the DFG uses SDIV (tiers agree; quicker than fmod)
+     // fmod() does not have exact results for integer on ARMv7.
+     // When DFG/FTL use IDIV, the result of op_mod can change if we use fmod().
+     //
 diff -ruN orig/webkitgtk-2.44.0/Source/JavaScriptCore/runtime/Options.cpp webkitgtk-2.44.0/Source/JavaScriptCore/runtime/Options.cpp
 --- orig/webkitgtk-2.44.0/Source/JavaScriptCore/runtime/Options.cpp	2024-03-16 06:47:05.612925000 +0000
 +++ webkitgtk-2.44.0/Source/JavaScriptCore/runtime/Options.cpp	2026-11-08 12:00:00.000000000 +0000
-@@ -555,7 +555,18 @@
+@@ -555,9 +555,27 @@
      Options::numberOfFTLCompilerThreads() = 3;
  #endif
  
@@ -250,10 +372,17 @@ diff -ruN orig/webkitgtk-2.44.0/Source/JavaScriptCore/runtime/Options.cpp webkit
 +
 +#if (OS(LINUX) || OS(RISCOS)) && CPU(ARM) // riscos: Linux's tuning for 32-bit ARM
      Options::maximumFunctionForCallInlineCandidateBytecodeCostForDFG() = 77;
++#if OS(RISCOS)
++    // riscos: not Linux's 42403. Bigger functions (Octane's zlib, an
++    // Emscripten program) still reach the DFG: zlib 6370 -> 9189 on a Pi 4,
++    // Octane 3233 -> 3334, nothing else worse.
++    Options::maximumOptimizationCandidateBytecodeCost() = 100000;
++#else
      Options::maximumOptimizationCandidateBytecodeCost() = 42403;
++#endif
      Options::maximumFunctionForClosureCallInlineCandidateBytecodeCostForDFG() = 68;
-Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/wasm/__pycache__/generateWasm.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/wasm/__pycache__/generateWasm.cpython-313.pyc differ
-Binary files orig/webkitgtk-2.44.0/Source/JavaScriptCore/yarr/__pycache__/hasher.cpython-313.pyc and webkitgtk-2.44.0/Source/JavaScriptCore/yarr/__pycache__/hasher.cpython-313.pyc differ
+     Options::maximumInliningCallerBytecodeCost() = 9912;
+     Options::maximumInliningDepth() = 8;
 diff -ruN orig/webkitgtk-2.44.0/Source/ThirdParty/xdgmime/src/xdgmime.h webkitgtk-2.44.0/Source/ThirdParty/xdgmime/src/xdgmime.h
 --- orig/webkitgtk-2.44.0/Source/ThirdParty/xdgmime/src/xdgmime.h	2024-03-16 06:45:49.588672900 +0000
 +++ webkitgtk-2.44.0/Source/ThirdParty/xdgmime/src/xdgmime.h	2026-11-08 12:00:00.000000000 +0000
@@ -12242,10 +12371,6 @@ diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Platform/IPC/unix/UnixMessage.h we
      uint8_t* m_body { nullptr };
      bool m_bodyOwned { false };
  };
-Binary files orig/webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/__init__.cpython-313.pyc and webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/__init__.cpython-313.pyc differ
-Binary files orig/webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/messages.cpython-313.pyc and webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/messages.cpython-313.pyc differ
-Binary files orig/webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/model.cpython-313.pyc and webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/model.cpython-313.pyc differ
-Binary files orig/webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/parser.cpython-313.pyc and webkitgtk-2.44.0/Source/WebKit/Scripts/webkit/__pycache__/parser.cpython-313.pyc differ
 diff -ruN orig/webkitgtk-2.44.0/Source/WebKit/Shared/AuxiliaryProcessMain.h webkitgtk-2.44.0/Source/WebKit/Shared/AuxiliaryProcessMain.h
 --- orig/webkitgtk-2.44.0/Source/WebKit/Shared/AuxiliaryProcessMain.h	2024-03-16 06:45:50.904670700 +0000
 +++ webkitgtk-2.44.0/Source/WebKit/Shared/AuxiliaryProcessMain.h	2026-11-08 12:00:00.000000000 +0000

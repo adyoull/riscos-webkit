@@ -220,6 +220,28 @@ baseline, on the JavaScript thread), 5.5% slow paths, 4% GC, under 1%
 malloc and the Wimp; `%` and `/` through fmod (no hardware divide in the
 JIT) about 4%.
 
+**From 0.0.0.34: faster than Iris on Octane.** Pi 4: **3334** (Iris
+3186 and 3263 on the same Pi). Two changes in JavaScriptCore:
+- Functions up to a bytecode cost of 100000 reach the optimising JIT
+  (DFG), not Linux's 42403 for 32-bit ARM: zlib 6370 -> 9189 (Iris 8747,
+  8942), nothing else worse. `JSC_maximumOptimizationCandidateBytecodeCost`
+  still overrides it.
+- Hardware divide: the DFG uses SDIV for integer `/` and `%` when
+  OS_PlatformFeatures 34 says the CPU has it (flag 54: Cortex-A7/A15/A53/
+  A72...; not the ARMX6's Cortex-A9, which keeps the old way). Decided
+  when Strada starts, not built in. `*Set JSC_noIDIV 1` turns it off.
+  fmodDouble takes the exact integer route for whole numbers either way,
+  so every tier gives the same `%` result.
+
+Tried and left alone: lower tier-up thresholds (`JSC_thresholdForJIT...`,
+`...ForOptimize...`: 2948, Crypto much slower); Linux's inlining limits
+put back to WebKit's (3059, Box2D slower). Where Iris is still ahead is
+NavierStokes (7272 vs ~3600): its functions all reach the DFG early and
+stay there (`JSC_reportDFGCompileTimes true`), and the same loops written
+out (double arrays, `|0`, bilinear reads, closures) run at the same speed
+in both browsers (`tests/riscos/nsb.html`), so the difference is somewhere
+not yet found. Float64Array loops are 4x slower than Array ones in both.
+
 ## Tabs and the web content task (from 0.0.0.31)
 
 Every tab shares one web content task (`related-view`; no process swap
