@@ -233,10 +233,13 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/jit/PCToCodeOriginMap.h we
 diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/jsc.cpp webkitgtk-2.52.6/Source/JavaScriptCore/jsc.cpp
 --- orig/webkitgtk-2.52.6/Source/JavaScriptCore/jsc.cpp
 +++ webkitgtk-2.52.6/Source/JavaScriptCore/jsc.cpp
-@@ -3471,6 +3471,43 @@
+@@ -3471,6 +3471,66 @@
  
  int jscmain(int argc, char** argv);
  
++#if OS(RISCOS)
++#include <pthread.h>
++#endif
 +#if OS(RISCOS)
 +// riscos: the JIT's cache flushes (OS_SynchroniseCodeAreas through
 +// _kernel_swi, ARMv7Assembler cacheFlush) go to Linux's cacheflush on
@@ -248,12 +251,32 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/jsc.cpp webkitgtk-2.52.6/S
 +// to the SWI as before. Other SWIs pass straight through.
 +#include <kernel.h>
 +#include <string.h>
++#include <stdio.h>
++#include <stdlib.h>
 +extern "C" {
 +_kernel_oserror* __real__kernel_swi(int, _kernel_swi_regs*, _kernel_swi_regs*);
 +_kernel_oserror* __wrap__kernel_swi(int number, _kernel_swi_regs* in, _kernel_swi_regs* out);
 +_kernel_oserror* __wrap__kernel_swi(int number, _kernel_swi_regs* in, _kernel_swi_regs* out)
 +{
 +    static int useLinux = -1; // not known yet
++    // JSC$Flush (measuring): "swi" sends every flush to the SWI; "count"
++    // prints how many flushes there were and their bytes at exit.
++    static int mode = -1; // 0 normal, 1 swi, 2 count
++    static unsigned flushes, flushBytes, flushBig;
++    if (mode < 0) {
++        const char* m = getenv("JSC$Flush");
++        mode = !m ? 0 : !strcmp(m, "swi") ? 1 : !strcmp(m, "count") ? 2 : 0;
++        if (mode == 1)
++            useLinux = 0;
++        if (mode == 2)
++            atexit([] { fprintf(stderr, "FLUSH %u calls, %u bytes, %u over 4 KB\n", flushes, flushBytes, flushBig); });
++    }
++    if ((number & ~0x20000) == 0x6E && in && in->r[0] == 1) {
++        unsigned n = in->r[2] + 4 - in->r[1];
++        flushes++;
++        flushBytes += n;
++        flushBig += n > 4096;
++    }
 +    if ((number & ~0x20000) == 0x6E && in && in->r[0] == 1 && useLinux) {
 +        _kernel_swi_regs regs;
 +        memset(&regs, 0, sizeof regs);
@@ -277,6 +300,31 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/jsc.cpp webkitgtk-2.52.6/S
  #if OS(DARWIN) || OS(LINUX)
  static size_t memoryLimit;
  
+@@ -3586,6 +3646,24 @@
+ 
+ int main(int argc, char** argv)
+ {
++#if OS(RISCOS)
++    // riscos: UnixLib's profiler (*Set UnixLib$Profile <prefix>) samples at
++    // thread switches, and its ticker only runs with two threads or more:
++    // with JIT compiling on the main thread jsc has one, and its profiles
++    // came out empty. A second thread that only waits makes the ticker run
++    // (no processor time: a blocked thread isn't scheduled).
++    if (getenv("UnixLib$Profile")) {
++        static pthread_mutex_t profileMutex = PTHREAD_MUTEX_INITIALIZER;
++        static pthread_cond_t profileCondition = PTHREAD_COND_INITIALIZER;
++        pthread_t profileThread;
++        pthread_create(&profileThread, nullptr, [](void*) -> void* {
++            pthread_mutex_lock(&profileMutex);
++            for (;;)
++                pthread_cond_wait(&profileCondition, &profileMutex);
++            return nullptr;
++        }, nullptr);
++    }
++#endif
+ #if OS(DARWIN)
+ #if __has_include(<libproc.h>)
+     // Let the kernel kill us when OOM
 diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/offlineasm/arm.rb webkitgtk-2.52.6/Source/JavaScriptCore/offlineasm/arm.rb
 --- orig/webkitgtk-2.52.6/Source/JavaScriptCore/offlineasm/arm.rb
 +++ webkitgtk-2.52.6/Source/JavaScriptCore/offlineasm/arm.rb
@@ -18818,3 +18866,21 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
      g_signal_connect(application, "startup", G_CALLBACK(startup), NULL);
      g_signal_connect(application, "activate", G_CALLBACK(activate), webkitSettings);
      g_application_run(G_APPLICATION(application), 0, NULL);
+diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/heap/Heap.cpp webkitgtk-2.52.6/Source/JavaScriptCore/heap/Heap.cpp
+--- orig/webkitgtk-2.52.6/Source/JavaScriptCore/heap/Heap.cpp
++++ webkitgtk-2.52.6/Source/JavaScriptCore/heap/Heap.cpp
+@@ -130,8 +130,12 @@
+ {
+     // An Aggressive heap uses more memory to go faster.
+     // We do this for machines with enough RAM.
+-    size_t aggressiveHeapThresholdInBytes = static_cast<size_t>(Options::aggressiveHeapThresholdInMB()) * MB;
+-    if (ramSize >= aggressiveHeapThresholdInBytes)
++    // riscos: worked out in 64 bits. 16384 * MB in a 32-bit size_t is 2^34,
++    // which wraps to 0: every 32-bit machine counted as one with 16 GB or
++    // more, and grew its heap to about four times what was live (Splay:
++    // 85 MB between collections and pauses near 1 s on a Pi 4).
++    uint64_t aggressiveHeapThresholdInBytes = static_cast<uint64_t>(Options::aggressiveHeapThresholdInMB()) * MB;
++    if (static_cast<uint64_t>(ramSize) >= aggressiveHeapThresholdInBytes)
+         return GrowthMode::Aggressive;
+     return GrowthMode::Default;
+ }
