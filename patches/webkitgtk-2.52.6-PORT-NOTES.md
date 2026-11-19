@@ -118,3 +118,20 @@ Built with riscos-crossdev's optional toolchain gcc16-1.13-test1 (GCC 16.2.0, bi
 | **Octane (geometric mean of 17)** | **3448** | **3297** |
 
 2.52 is 4.6% ahead overall; behind on RayTrace, EarleyBoyer, RegExp, SplayLatency, NavierStokes (next places to look). Every benchmark finished on both (2.44's earlier hangs were NativeSupport's patching).
+
+## The benchmarks 2.52 is behind on (2026-11-19, 20:00-22:30)
+- **SplayLatency: 32-bit overflow in Heap.cpp's growthMode() (fixed).** `aggressiveHeapThresholdInMB (16384) * MB` in a 32-bit size_t is 2^34, which wraps to 0, so every 32-bit machine took the "16 GB or more" Aggressive growth: about four times the live heap between collections. JSC_logGC on Splay: 2.52 ran 85 MB edens with pauses of 860-970 ms (6 GCs); 2.44 about 57 MB and 270-360 ms (16 GCs). Worked out in 64 bits: Splay 2012 -> ~1750, SplayLatency 795 -> ~1010 (2.44: ~1740 / ~1010), a quarter of the heap. Checked first with `JSC_aggressiveHeapThresholdInMB=4095`. With Default growth the rate-limiting multiplier set to 0 above no longer applies (Aggressive only), but is kept.
+- **JIT cache flushes are not it:** `JSC$Flush=count` (jsc.cpp) gives 326 (NavierStokes) to 4,741 (RegExp) per run; `JSC$Flush=swi` (OS_SynchroniseCodeAreas, scanned by NativeSupport) is slower than Linux's cacheflush (RegExp 519 against 546-559).
+- **NavierStokes: same tiering on both.** JSC_reportDFGCompileTimes + JSC_printEachOSRExit: the same functions reach DFG on both, with the same exits (addFields BadCache once, lin_solve Overflow five times then recompiled).
+- **Compiler flags are not it:** 2.44's jsc came from build-webkit.sh NEON=1 (`-mfpu=neon -mtune=cortex-a72 -ffunction-sections -fdata-sections`, --gc-sections, no stack-clash protection); build-jsc.sh gave 2.52 crossdev's `-mfpu=vfpv3 -fstack-clash-protection` and generic tuning. Rebuilt 2.52 with 2.44's flags (work16/jsc-jit-build-neon): no measurable change.
+- By tier (one run each; JSC_useJIT=false / JSC_useDFGJIT=false), 2.52 against 2.44: interpreter only, EarleyBoyer -8%, NavierStokes -4%, RegExp +37% (others level); baseline only, RayTrace -17%, SplayLatency -20% (the heap growth), EarleyBoyer +16%, Splay +14%.
+
+| two alternating runs each, Pi 4 | 2.52 + heap fix, 2.44's flags | 2.44 + GCC 10 |
+|---|---|---|
+| RayTrace | 5395 / 5133 | 5502 / 5139 |
+| EarleyBoyer | 5050 / 5120 | 5736 / 5816 |
+| RegExp | 588 / 582 | 668 / 663 |
+| Splay / Latency | 1750 / 1001, 1769 / 1020 | 1750 / 1012, 1736 / 1013 |
+| NavierStokes | 3364 / 3360 | 3894 / 3911 |
+
+Still behind: EarleyBoyer -12%, RegExp -12%, NavierStokes -14%. Next: 2.44 built with GCC 16 (work16/jsc244-gcc16) to separate the compiler from WebKit's changes.
