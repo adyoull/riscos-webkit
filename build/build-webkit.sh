@@ -63,10 +63,14 @@ fi
 # the Pi 4's Cortex-A72 (-mtune: runs anywhere, best there), in a build
 # folder of its own. Strada needs a NEON processor already (its picture and
 # compression libraries are built for NEON outright).
+# -mcpu=generic-armv7-a: with -mfpu=neon GCCSDK's driver adds -mcpu=cortex-a8,
+# which only gives a "conflicts with -march=armv7-a" warning (-march and
+# -mtune win: the code is the same, checked). Not -mcpu=cortex-a72: that
+# makes ARMv8 code (ldaexd, sdiv), which an ARMX6's Cortex-A9 can't run.
 CPU=
 if [ "${NEON:-0}" = 1 ]; then
   B=$B-neon
-  CPU="-mfpu=neon -mtune=cortex-a72"
+  CPU="-mfpu=neon -mtune=cortex-a72 -mcpu=generic-armv7-a"
 fi
 SRC=$S/webkitgtk-$WEBKIT_VERSION
 step=${1:-all}
