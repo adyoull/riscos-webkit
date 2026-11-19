@@ -210,6 +210,26 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/heap/BlockDirectory.cpp we
      size_t pageSize = WTF::pageSize();
      ASSERT(!(MarkedBlock::blockSize % pageSize));
      auto numberOfPagesInMarkedBlock = MarkedBlock::blockSize / pageSize;
+diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/jit/PCToCodeOriginMap.h webkitgtk-2.52.6/Source/JavaScriptCore/jit/PCToCodeOriginMap.h
+--- orig/webkitgtk-2.52.6/Source/JavaScriptCore/jit/PCToCodeOriginMap.h
++++ webkitgtk-2.52.6/Source/JavaScriptCore/jit/PCToCodeOriginMap.h
+@@ -43,6 +43,8 @@
+ class PCToOriginMap;
+ }
+ 
++// riscos: (upstream slip) OpcodeOrigin only exists with WebAssembly
++#if ENABLE(WEBASSEMBLY)
+ namespace Wasm {
+ class WasmOrigin {
+     MAKE_VALIDATED_REINTERPRET_CAST
+@@ -61,6 +63,7 @@
+ MAKE_VALIDATED_REINTERPRET_CAST_IMPL("WasmOrigin", WasmOrigin)
+ 
+ } // namespace Wasm
++#endif // ENABLE(WEBASSEMBLY)
+ 
+ class LinkBuffer;
+ class PCToCodeOriginMapBuilder;
 diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/offlineasm/arm.rb webkitgtk-2.52.6/Source/JavaScriptCore/offlineasm/arm.rb
 --- orig/webkitgtk-2.52.6/Source/JavaScriptCore/offlineasm/arm.rb
 +++ webkitgtk-2.52.6/Source/JavaScriptCore/offlineasm/arm.rb
@@ -227,6 +247,27 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/offlineasm/arm.rb webkitgt
              # Throw a compiler error everywhere else.
              $asm.putStr("#else")
              $asm.putStr("#error Missing globaladdr implementation")
+diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/JSCBytecodeCacheVersion.cpp webkitgtk-2.52.6/Source/JavaScriptCore/runtime/JSCBytecodeCacheVersion.cpp
+--- orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/JSCBytecodeCacheVersion.cpp
++++ webkitgtk-2.52.6/Source/JavaScriptCore/runtime/JSCBytecodeCacheVersion.cpp
+@@ -39,6 +39,8 @@
+ #include <wtf/spi/darwin/dyldSPI.h>
+ #elif OS(QNX)
+ #include <sys/link.h>
++#elif OS(RISCOS)
++// riscos: no link.h / dl_iterate_phdr; the cache version comes from the fallback below
+ #else
+ #include <link.h>
+ #endif
+@@ -68,7 +70,7 @@
+         }
+         cacheVersion.construct(0);
+         dataLogLnIf(JSCBytecodeCacheVersionInternal::verbose, "Failed to get UUID for JavaScriptCore framework");
+-#elif OS(UNIX) && !PLATFORM(PLAYSTATION) && !OS(HAIKU) && !OS(QNX)
++#elif OS(UNIX) && !PLATFORM(PLAYSTATION) && !OS(HAIKU) && !OS(QNX) && !OS(RISCOS)
+         auto result = ([&] -> std::optional<uint32_t> {
+             Dl_info info { };
+             if (!dladdr(jsFunctionAddr, &info))
 diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/MachineContext.h webkitgtk-2.52.6/Source/JavaScriptCore/runtime/MachineContext.h
 --- orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/MachineContext.h
 +++ webkitgtk-2.52.6/Source/JavaScriptCore/runtime/MachineContext.h
@@ -294,7 +335,23 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/MachineContext.h w
  #elif OS(FUCHSIA) || OS(LINUX) || OS(HURD)
  
  // The following sequence depends on glibc's sys/ucontext.h.
-@@ -807,6 +843,15 @@
+@@ -715,6 +751,15 @@
+ #error Unknown Architecture
+ #endif
+ 
++#elif OS(RISCOS)
++
++// riscos: UnixLib's mcontext_t holds r0-r15 in gregs[]; r10 as on Linux.
++#if CPU(ARM)
++    return reinterpret_cast<void*>((uintptr_t) machineContext.gregs[10]);
++#else
++#error Unknown Architecture
++#endif
++
+ #else
+ #error Need a way to get the frame pointer for another thread on this platform
+ #endif
+@@ -807,6 +852,15 @@
  #else
  #error Unknown Architecture
  #endif
@@ -331,10 +388,19 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/MathCommon.cpp web
      // fmod() does not have exact results for integer on ARMv7.
      // When DFG/FTL use IDIV, the result of op_mod can change if we use fmod().
      //
+@@ -604,7 +604,7 @@
+     return std::nearbyint(operand);
+ }
+ 
+-#if (OS(LINUX) && !defined(__GLIBC__)) || OS(HAIKU)
++#if (OS(LINUX) && !defined(__GLIBC__)) || OS(HAIKU) || OS(RISCOS)
+ static inline float roundevenf(float operand)
+ {
+     float rounded = roundf(operand);
 diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/Options.cpp webkitgtk-2.52.6/Source/JavaScriptCore/runtime/Options.cpp
 --- orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/Options.cpp
 +++ webkitgtk-2.52.6/Source/JavaScriptCore/runtime/Options.cpp
-@@ -596,9 +596,27 @@
+@@ -596,9 +596,36 @@
      Options::worklistFTLLoadWeight() = 20;
  #endif
  
@@ -348,6 +414,15 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/Options.cpp webkit
 +    // 230 ms). With one core there's nothing to gain from compiling
 +    // alongside anyway.
 +    Options::useConcurrentJIT() = false;
++
++    // riscos: no GC rate limiting (new in 2.46). After a few collections a
++    // second it let the young generation grow to 8 x 32 MB before the next
++    // one; the dead blocks stay with the task, which ran into the end of
++    // its application space at about 520 MB (Octane EarleyBoyer: UnixLib's
++    // malloc -> mmap recursion, then the stack overflowed). With it off,
++    // collections come every ~32 MB as in 2.44: EarleyBoyer 5181, under
++    // 200 MB. JSC_maxEdenSizeForRateLimitingMultiplier still overrides.
++    Options::maxEdenSizeForRateLimitingMultiplier() = 0;
 +#endif
 +
 +#if (OS(LINUX) || OS(RISCOS)) && CPU(ARM) // riscos: Linux's tuning for 32-bit ARM
@@ -391,7 +466,22 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/FastMalloc.cpp webkitgtk-2.52.6/S
  #include <string.h>
  #include <wtf/CheckedArithmetic.h>
  
-@@ -215,13 +219,29 @@
+@@ -186,6 +190,14 @@
+ 
+ #else
+ 
++#if OS(RISCOS)
++// riscos: UnixLib has memalign (freed with free), not C11's aligned_alloc.
++static inline void* aligned_alloc(size_t alignment, size_t size)
++{
++    return memalign(alignment, size);
++}
++#endif
++
+ void* fastAlignedMalloc(size_t alignment, size_t size) 
+ {
+     ASSERT_IS_WITHIN_LIMIT(size);
+@@ -215,13 +227,29 @@
      return malloc(n);
  }
  
@@ -579,6 +669,20 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/posix/FileSystemPOSIX.cpp webkitg
  }
  
  #if !USE(CF)
+@@ -181,7 +189,13 @@
+     snprintf(buffer.mutableSpan().data(), length, "%s/%s-XXXXXX", directory, prefixUTF8.data());
+     IGNORE_CLANG_WARNINGS_END
+ 
++#if OS(RISCOS)
++    // riscos: UnixLib has no mkostemp; nothing inherits descriptors anyway
++    // (other tasks get handles, ConnectionGLib.cpp).
++    auto handle = FileHandle::adopt(mkstemp(buffer.mutableSpan().data()));
++#else
+     auto handle = FileHandle::adopt(mkostemp(buffer.mutableSpan().data(), O_CLOEXEC));
++#endif
+     if (!handle)
+         return { String(), FileHandle() };
+ 
 diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/posix/ThreadingPOSIX.cpp webkitgtk-2.52.6/Source/WTF/wtf/posix/ThreadingPOSIX.cpp
 --- orig/webkitgtk-2.52.6/Source/WTF/wtf/posix/ThreadingPOSIX.cpp
 +++ webkitgtk-2.52.6/Source/WTF/wtf/posix/ThreadingPOSIX.cpp

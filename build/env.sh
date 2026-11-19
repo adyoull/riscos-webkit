@@ -28,7 +28,20 @@ export PKG_CONFIG_LIBDIR=$P/lib/pkgconfig:$P/share/pkgconfig
 unset PKG_CONFIG_PATH
 WORK=${WORK:-$HERE/build/work}
 DL=${DL:-$HERE/build/dl}
-TC=$RCD_DIR/toolchain/env
+# GCC16=1: riscos-crossdev's optional GCC 16.2 toolchain (needed by
+# WebKit 2.46 and later), with a sysroot of its own (C++ libraries must be
+# built by the compiler that links them). UnixLib-web is still built with
+# GCC 10 and linked as it is (crossdev: same C ABI; UnixLib's sources
+# aren't GCC 16-safe yet).
+if [ "${GCC16:-0}" = 1 ]; then
+  TC=${TC16:-/build/tc16/riscos-crossdev-toolchain-gcc16-1.13-test1-x86_64-linux}
+  SYSROOT=${SYSROOT16:-$HERE/build/sysroot16}
+  P=$SYSROOT$PREFIX
+  export PKG_CONFIG_SYSROOT_DIR=$SYSROOT
+  export PKG_CONFIG_LIBDIR=$P/lib/pkgconfig:$P/share/pkgconfig
+else
+  TC=$RCD_DIR/toolchain/env
+fi
 PATH=$HERE/tools:$TC/bin:$PATH
 export TC
 UL_INC=$UNIXLIB_WEB/libunixlib/include

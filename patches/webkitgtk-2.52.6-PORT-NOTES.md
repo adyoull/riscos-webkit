@@ -48,3 +48,42 @@ Kept from 0.0.0.34: run-time IDIV (CPU.cpp/CPUInlines.h/DFG/MathCommon), maximum
 - ProcessLauncherGLib.cpp: RISC OS spawn uses webkitSocketPair (UnixFileDescriptor) and RunLoop::mainSingleton().
 - Credentials (sendCredentials/remoteProcessID) are only for Linux flatpak/bubblewrap: not reached on RISC OS.
 - 2.52 API in our files: RunLoop::main()/current() -> mainSingleton()/currentSingleton(); RunLoop::Timer takes a name (added in Reel, MSE, screen capture, test pattern).
+
+## First build: jsc with the JIT, GCC 16 (2026-11-19, 14:35-16:00)
+Built with riscos-crossdev's optional toolchain gcc16-1.13-test1 (GCC 16.2.0, binutils 2.45.1) and riscos-unixlib-web (built with GCC 10; linked, `__unixlib_commit_range` present):
+`GCC16=1 WEBKIT=2.52 JIT=1 WORK=build/work16 build/build-jsc.sh` (ICU 74.2 rebuilt with GCC 16 into `build/sysroot16`). `ninja -j1` for DFGSpeculativeJIT.cpp: GCC 16's cc1plus needs more than the container's 7 GB with two jobs.
+- **libatomic:** the test toolchain has none; `build/atomic/atomic.c` (one spin lock, sched_yield) built into `build/sysroot16/riscos-gtk/lib/libatomic.a` for GCC's generic `__atomic_*` calls (std::atomic of 12/16-byte types). Told crossdev.
+- **Compile fixes** (all `riscos:` in the patch):
+  - FastMalloc.cpp: `aligned_alloc` -> `memalign` (UnixLib has no C11 aligned_alloc).
+  - FileSystemPOSIX.cpp: `mkstemp` instead of `mkostemp(O_CLOEXEC)` (not in UnixLib).
+  - PCToCodeOriginMap.h: `Wasm::WasmOrigin` inside `#if ENABLE(WEBASSEMBLY)` (upstream slip: OpcodeOrigin only exists with WebAssembly).
+  - MachineContext.h: `wasmInstancePointer` for RISC OS (gregs[10]).
+  - MathCommon.cpp: RISC OS uses JSC's own roundeven/roundevenf (UnixLib lacks them).
+  - JSCBytecodeCacheVersion.cpp: no link.h/dl_iterate_phdr on RISC OS: the timestamp hash fallback.
+- **GC rate limiting off (Options.cpp, RISC OS defaults).** New since 2.46: after a few collections a second, the young generation may grow to 8 x 32 MB before the next. Blocks freed by eden collections stay with the task, so jsc grew to ~520 MB, the end of its application space on ROL; then UnixLib's malloc fell back to mmap, whose bookkeeping (pmp_add -> calloc) recursed into malloc -> mmap until the stack overflowed (Octane EarleyBoyer). JSC_logGC showed GCs requested at 32, 32, 120, 197, 236, 252 MB (2.44: every ~33 MB, 147 of them). `maxEdenSizeForRateLimitingMultiplier = 0`: EarleyBoyer 5181, task under 200 MB. (UnixLib-web's mmap-from-malloc recursion when the heap is full is a separate bug to fix there.)
+
+### Octane on the Pi 4 (jsc shell, one benchmark per run, `tests/riscos/octane/run1`, in a TaskWindow)
+| | 2.44 + GCC 10 (0.0.0.34 tree) | 2.52 + GCC 16 |
+|---|---|---|
+| Richards | 4245 | 4460, 4481 |
+| DeltaBlue | 3419 | 3407, 3310 |
+| Crypto | 4191 | 5096, 3826 |
+| RayTrace | 5369 | 5092, 4282 |
+| EarleyBoyer | 5728, 5712, 5929 | 4917, 5181, 4892 (rate limiting off; crashed with it on) |
+| RegExp | **655** | **141**, 142, 144 |
+| Splay (+Latency) | hung (jsc shell) | 2009 + 787 |
+| NavierStokes | - | 3474, 3515 |
+| Mandreel (+Latency) | - | 4079 + 3957 |
+| Gameboy | - | 6597, 6775 |
+| CodeLoad | - | 4170, 4190 |
+| Box2D | - | 5948, 6104 |
+| zlib | - | 9678, 9709 |
+| TypeScript | - | 3379 once; printed nothing in the second suite run |
+| PdfJS | hung (jsc shell) | crash (below) |
+
+(2.44's run stopped in Splay; the 2.44 jsc shell also hangs in PdfJS. Strada 0.0.0.34 itself scores 3334 in the browser, every benchmark included.)
+
+### Open (jsc 2.52)
+1. **RegExp 4.6x slower than 2.44:** YARR_JIT is enabled; find out whether the patterns fall back to the interpreter on 32-bit ARM in 2.52 (JSC_dumpCompiledRegExpPatterns / useRegExpJIT).
+2. **PdfJS:** data abort reported at a `tbh` in `DFG::SpeculativeJIT::compileArrayIndexOfOrArrayIncludes` (0x3ab56a), then "UnixLib detected stack overflow"; registers fit the code, the table read itself should be fine. 2.44's jsc shell hangs in PdfJS instead, so it may be the jsc shell on RISC OS rather than 2.52.
+3. TypeScript once silent in a long run (check stderr next time).
