@@ -4151,17 +4151,6 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/html/HTMLCanvasElement.cpp webkit
      Ref document = this->document();
  #if ENABLE(WEBGL)
      if (RefPtr context = dynamicDowncast<WebGLRenderingContextBase>(m_context.get())) {
-diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/inspector/agents/InspectorDOMAgent.cpp webkitgtk-2.52.6/Source/WebCore/inspector/agents/InspectorDOMAgent.cpp
---- orig/webkitgtk-2.52.6/Source/WebCore/inspector/agents/InspectorDOMAgent.cpp
-+++ webkitgtk-2.52.6/Source/WebCore/inspector/agents/InspectorDOMAgent.cpp
-@@ -3223,6 +3223,7 @@
-     if (!element)
-         return makeUnexpected(errorString);
- 
-+#if ENABLE(VIDEO)
-     RefPtr mediaElement = dynamicDowncast<HTMLMediaElement>(element);
-     if (!mediaElement)
-         return makeUnexpected("Node for given nodeId is not a media element"_s);
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/GStreamer.cmake webkitgtk-2.52.6/Source/WebCore/platform/GStreamer.cmake
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/GStreamer.cmake
 +++ webkitgtk-2.52.6/Source/WebCore/platform/GStreamer.cmake
@@ -19539,3 +19528,14 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/accessibility/AXCoreObject.h webk
      RefPtr<AccessibilityObjectWrapper> m_wrapper;
  #elif USE(ATSPI)
      RefPtr<AccessibilityObjectAtspi> m_wrapper;
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/loader/DocumentLoader.cpp webkitgtk-2.52.6/Source/WebCore/loader/DocumentLoader.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/loader/DocumentLoader.cpp
++++ webkitgtk-2.52.6/Source/WebCore/loader/DocumentLoader.cpp
+@@ -43,6 +43,7 @@
+ #include "DeprecatedGlobalSettings.h"
+ #include "DocumentInlines.h"
+ #include "DocumentPage.h"
++#include "EventLoop.h" // riscos: EventLoopTaskGroup (unified sources group it differently here)
+ #include "DocumentParser.h"
+ #include "DocumentPrefetcher.h"
+ #include "DocumentQuirks.h"
