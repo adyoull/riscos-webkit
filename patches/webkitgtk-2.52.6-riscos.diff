@@ -2198,7 +2198,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachannel/LDCDataChannelHandler.cpp webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachannel/LDCDataChannelHandler.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachannel/LDCDataChannelHandler.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachannel/LDCDataChannelHandler.cpp
-@@ -0,0 +1,251 @@
+@@ -0,0 +1,253 @@
 +/*
 + * riscos: an RTCDataChannel's handler on a libdatachannel data channel.
 + * After GStreamerDataChannelHandler.
@@ -2251,9 +2251,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +        String message;
 +    };
 +    struct BufferedAmountLow { };
-+    using Message = std::variant<StateChange, Error, String, Vector<uint8_t>, BufferedAmountLow>;
++    using Message = Variant<StateChange, Error, String, Vector<uint8_t>, BufferedAmountLow>;
 +
-+    void setClient(RTCDataChannelHandlerClient& client, ScriptExecutionContextIdentifier contextIdentifier)
++    void setClient(RTCDataChannelHandlerClient& client, std::optional<ScriptExecutionContextIdentifier> contextIdentifier)
 +    {
 +        Locker locker { m_lock };
 +        m_client = client;
@@ -2324,7 +2324,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +            }, [&](String& text) {
 +                client->didReceiveStringData(text);
 +            }, [&](Vector<uint8_t>& data) {
-+                client->didReceiveRawData(data.data(), data.size());
++                client->didReceiveRawData(data.span());
 +            }, [&](BufferedAmountLow) {
 +                // libdatachannel's buffer has emptied: all that was counted
 +                // as buffered has gone
@@ -2340,12 +2340,12 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +            callOnMainThread(WTF::move(function));
 +            return;
 +        }
-+        ScriptExecutionContext::postTaskTo(m_contextIdentifier, WTF::move(function));
++        ScriptExecutionContext::postTaskTo(*m_contextIdentifier, WTF::move(function));
 +    }
 +
 +    Lock m_lock;
 +    std::optional<WeakPtr<RTCDataChannelHandlerClient>> m_client WTF_GUARDED_BY_LOCK(m_lock);
-+    ScriptExecutionContextIdentifier m_contextIdentifier;
++    std::optional<ScriptExecutionContextIdentifier> m_contextIdentifier;
 +    Vector<Message> m_pending WTF_GUARDED_BY_LOCK(m_lock);
 +    std::optional<RTCDataChannelState> m_lastState WTF_GUARDED_BY_LOCK(m_lock);
 +    bool m_closing WTF_GUARDED_BY_LOCK(m_lock) { false };
@@ -2375,10 +2375,10 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +        relay->add(Relay::Error { String::fromUTF8(message.c_str()) });
 +    };
 +    callbacks.text = [relay = m_relay](std::string&& text) {
-+        relay->add(String::fromUTF8(text.data(), text.size()));
++        relay->add(String::fromUTF8(std::span<const char> { text.data(), text.size() }));
 +    };
 +    callbacks.binary = [relay = m_relay](std::vector<uint8_t>&& data) {
-+        relay->add(Vector<uint8_t>(data.data(), data.size()));
++        relay->add(Vector<uint8_t>(std::span<const uint8_t> { data.data(), data.size() }));
 +    };
 +    callbacks.bufferedAmountLow = [relay = m_relay] { relay->add(Relay::BufferedAmountLow { }); };
 +    // A channel the other side opened is open already
@@ -2411,7 +2411,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +    return String::fromUTF8(m_channel->label().c_str());
 +}
 +
-+void LDCDataChannelHandler::setClient(RTCDataChannelHandlerClient& client, ScriptExecutionContextIdentifier contextIdentifier)
++void LDCDataChannelHandler::setClient(RTCDataChannelHandlerClient& client, std::optional<ScriptExecutionContextIdentifier> contextIdentifier)
 +{
 +    m_relay->setClient(client, contextIdentifier);
 +}
@@ -2426,8 +2426,10 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +    return true;
 +}
 +
-+bool LDCDataChannelHandler::sendRawData(const uint8_t* data, size_t length)
++bool LDCDataChannelHandler::sendRawData(std::span<const uint8_t> bytes)
 +{
++    const uint8_t* data = bytes.data();
++    size_t length = bytes.size();
 +    auto before = m_channel->bufferedAmount();
 +    if (!m_channel->sendBinary(data, length))
 +        return false;
@@ -2503,7 +2505,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +class RTCDataChannelHandlerClient;
 +
 +class LDCDataChannelHandler final : public RTCDataChannelHandler {
-+    WTF_MAKE_FAST_ALLOCATED;
++    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(LDCDataChannelHandler);
 +public:
 +    explicit LDCDataChannelHandler(std::shared_ptr<LDC::Channel>&&);
 +    ~LDCDataChannelHandler();
@@ -2515,9 +2517,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +
 +private:
 +    // RTCDataChannelHandler
-+    void setClient(RTCDataChannelHandlerClient&, ScriptExecutionContextIdentifier) final;
++    void setClient(RTCDataChannelHandlerClient&, std::optional<ScriptExecutionContextIdentifier>) final;
 +    bool sendStringData(const CString&) final;
-+    bool sendRawData(const uint8_t*, size_t) final;
++    bool sendRawData(std::span<const uint8_t>) final;
 +    void close() final;
 +    std::optional<unsigned short> id() const final;
 +
@@ -2534,7 +2536,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachannel/LDCPeerConnectionBackend.cpp webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachannel/LDCPeerConnectionBackend.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachannel/LDCPeerConnectionBackend.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachannel/LDCPeerConnectionBackend.cpp
-@@ -0,0 +1,757 @@
+@@ -0,0 +1,770 @@
 +/*
 + * riscos: RTCPeerConnection on libdatachannel (LDCPeerConnectionBackend.h).
 + *
@@ -2556,6 +2558,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +#if ENABLE(WEB_RTC) && USE(LIBDATACHANNEL)
 +
 +#include "Document.h"
++#include "MediaEndpointConfiguration.h"
 +#include "JSDOMPromiseDeferred.h"
 +#include "JSRTCStatsReport.h"
 +#include "LDCDataChannelHandler.h"
@@ -2637,9 +2640,12 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +    LDCPeerConnectionBackend* m_backend;
 +};
 +
-+static std::unique_ptr<PeerConnectionBackend> createLDCPeerConnectionBackend(RTCPeerConnection& peerConnection)
++static const std::unique_ptr<PeerConnectionBackend> createLDCPeerConnectionBackend(RTCPeerConnection& peerConnection, MediaEndpointConfiguration&& configuration)
 +{
-+    return makeUnique<LDCPeerConnectionBackend>(peerConnection);
++    auto backend = WTF::makeUniqueWithoutRefCountedCheck<LDCPeerConnectionBackend, PeerConnectionBackend>(peerConnection);
++    if (!backend->setConfiguration(WTF::move(configuration)))
++        return nullptr;
++    return backend;
 +}
 +
 +CreatePeerConnectionBackend PeerConnectionBackend::create = createLDCPeerConnectionBackend;
@@ -2663,7 +2669,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +
 +static String toString(const std::string& s)
 +{
-+    return String::fromUTF8(s.data(), s.size());
++    return String::fromUTF8(std::span<const char> { s.data(), s.size() });
 +}
 +
 +static std::string toStd(const String& s)
@@ -2842,7 +2848,11 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +    callOnMainThread([this, weak = m_endpoint.copyRef()] {
 +        if (!weak->backend())
 +            return;
-+        setLocalDescriptionSucceeded(descriptionStates(), transceiverStates(true), sctpTransportBackend());
++        auto sctp = sctpTransportBackend();
++        std::optional<double> maxMessageSize;
++        if (sctp)
++            maxMessageSize = 262144;
++        setLocalDescriptionSucceeded(descriptionStates(), transceiverStates(true), WTF::move(sctp), maxMessageSize);
 +    });
 +}
 +
@@ -2864,7 +2874,11 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +    callOnMainThread([this, weak = m_endpoint.copyRef(), offered] {
 +        if (!weak->backend())
 +            return;
-+        setRemoteDescriptionSucceeded(descriptionStates(), transceiverStates(offered), sctpTransportBackend());
++        auto sctp = sctpTransportBackend();
++        std::optional<double> maxMessageSize;
++        if (sctp)
++            maxMessageSize = 262144;
++        setRemoteDescriptionSucceeded(descriptionStates(), transceiverStates(offered), WTF::move(sctp), maxMessageSize);
 +    });
 +}
 +
@@ -3044,7 +3058,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +// The receiver's track: muted until the first picture or sound comes
 +Ref<RTCRtpReceiver> LDCPeerConnectionBackend::createReceiver(LDCMediaSection& section)
 +{
-+    auto& document = downcast<Document>(*m_peerConnection.scriptExecutionContext());
++    auto& document = downcast<Document>(*m_peerConnection->scriptExecutionContext());
 +    auto source = section.receivingSource();
 +    source->setMuted(true);
 +    auto trackId = source->persistentID();
@@ -3056,14 +3070,14 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +Ref<RTCRtpTransceiver> LDCPeerConnectionBackend::addTransceiverFor(LDCMediaSection& section, RefPtr<MediaStreamTrack>&& track, const FixedVector<String>& streamIds)
 +{
 +    Ref<RTCRtpSender> sender = track
-+        ? RTCRtpSender::create(m_peerConnection, *track, makeUnique<LDCRtpSenderBackend>(section))
-+        : RTCRtpSender::create(m_peerConnection, section.kind(), makeUnique<LDCRtpSenderBackend>(section));
++        ? RTCRtpSender::create(m_peerConnection.get(), *track, LDCRtpSenderBackend::create(section))
++        : RTCRtpSender::create(m_peerConnection.get(), String { section.kind() }, LDCRtpSenderBackend::create(section));
 +    section.setSendingStreamIds(streamIds);
 +    sender->setMediaStreamIds(streamIds);
 +    section.setSendingTrack(track.get());
 +    auto receiver = createReceiver(section);
 +    auto transceiver = RTCRtpTransceiver::create(WTF::move(sender), WTF::move(receiver), makeUnique<LDCRtpTransceiverBackend>(section));
-+    m_peerConnection.addInternalTransceiver(transceiver.copyRef());
++    m_peerConnection->addInternalTransceiver(transceiver.copyRef());
 +    return transceiver;
 +}
 +
@@ -3071,14 +3085,14 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +{
 +    // A transceiver the other side made, of the same kind, never used to
 +    // send: it takes the track (JSEP 5.2.2's reuse)
-+    for (auto& transceiver : m_peerConnection.currentTransceivers()) {
++    for (auto& transceiver : m_peerConnection->currentTransceivers()) {
 +        auto& sender = transceiver->sender();
 +        if (sender.isStopped() || sender.track() || sender.trackKind() != track.kind() || transceiver->stopped())
 +            continue;
 +        auto current = transceiver->currentDirection();
 +        if (current && (*current == RTCRtpTransceiverDirection::Sendrecv || *current == RTCRtpTransceiverDirection::Sendonly))
 +            continue;
-+        auto& section = backendOf(*transceiver).section();
++        auto& section = backendOf(transceiver.get()).section();
 +        sender.setTrack(Ref { track });
 +        section.setSendingStreamIds(streamIds);
 +        sender.setMediaStreamIds(streamIds);
@@ -3101,10 +3115,10 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +
 +void LDCPeerConnectionBackend::removeTrack(RTCRtpSender& sender)
 +{
-+    for (auto& transceiver : m_peerConnection.currentTransceivers()) {
++    for (auto& transceiver : m_peerConnection->currentTransceivers()) {
 +        if (&transceiver->sender() != &sender)
 +            continue;
-+        auto& backend = backendOf(*transceiver);
++        auto& backend = backendOf(transceiver.get());
 +        backend.section().setSendingTrack(nullptr);
 +        auto direction = backend.direction();
 +        backend.setDirection(direction == RTCRtpTransceiverDirection::Sendrecv ? RTCRtpTransceiverDirection::Recvonly : direction == RTCRtpTransceiverDirection::Sendonly ? RTCRtpTransceiverDirection::Inactive : direction);
@@ -3114,17 +3128,18 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +    }
 +}
 +
-+ExceptionOr<Ref<RTCRtpTransceiver>> LDCPeerConnectionBackend::addTransceiver(const String& kind, const RTCRtpTransceiverInit& init)
++ExceptionOr<Ref<RTCRtpTransceiver>> LDCPeerConnectionBackend::addTransceiver(const String& kind, const RTCRtpTransceiverInit& init, IgnoreNegotiationNeededFlag ignoreNegotiationNeeded)
 +{
 +    auto section = addSection(kind, init.direction);
 +    if (section.hasException())
 +        return section.releaseException();
 +    auto ids = FixedVector<String>(init.streams.size());
 +    for (size_t i = 0; i < init.streams.size(); i++)
-+        ids[i] = init.streams[i] ? init.streams[i]->id() : String();
++        ids[i] = init.streams[i]->id();
 +    auto transceiver = addTransceiverFor(section.returnValue(), nullptr, ids);
 +    m_mediaChanged = true;
-+    negotiationNeeded();
++    if (ignoreNegotiationNeeded == IgnoreNegotiationNeededFlag::No)
++        negotiationNeeded();
 +    return transceiver;
 +}
 +
@@ -3135,7 +3150,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +        return section.releaseException();
 +    auto ids = FixedVector<String>(init.streams.size());
 +    for (size_t i = 0; i < init.streams.size(); i++)
-+        ids[i] = init.streams[i] ? init.streams[i]->id() : String();
++        ids[i] = init.streams[i]->id();
 +    auto transceiver = addTransceiverFor(section.returnValue(), WTF::move(track), ids);
 +    m_mediaChanged = true;
 +    negotiationNeeded();
@@ -3157,7 +3172,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +MediaStream& LDCPeerConnectionBackend::remoteStream(const String& id)
 +{
 +    auto result = m_remoteStreams.ensure(id, [&] {
-+        auto& document = downcast<Document>(*m_peerConnection.scriptExecutionContext());
++        auto& document = downcast<Document>(*m_peerConnection->scriptExecutionContext());
 +        return MediaStream::create(document, MediaStreamPrivate::create(document.logger(), { }, String(id)));
 +    });
 +    return result.iterator->value.get();
@@ -3169,10 +3184,10 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +std::optional<PeerConnectionBackend::TransceiverStates> LDCPeerConnectionBackend::transceiverStates(bool remoteOffered)
 +{
 +    TransceiverStates states;
-+    for (auto& transceiver : m_peerConnection.currentTransceivers()) {
++    for (auto& transceiver : m_peerConnection->currentTransceivers()) {
 +        if (!transceiver->backend())
 +            continue;
-+        auto& track = backendOf(*transceiver).section().track();
++        auto& track = backendOf(transceiver.get()).section().track();
 +        auto remote = track.remoteDirection();
 +        if (!remote)
 +            continue;
@@ -3190,7 +3205,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +            for (auto& id : track.remoteStreamIds()) {
 +                if (id.empty() || id == "-")
 +                    continue;
-+                state.receiverStreams.append(&remoteStream(toString(id)));
++                state.receiverStreams.append(Ref { remoteStream(toString(id)) });
 +            }
 +        }
 +        states.append(WTF::move(state));
@@ -3295,7 +3310,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachannel/LDCPeerConnectionBackend.h webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachannel/LDCPeerConnectionBackend.h
 --- orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachannel/LDCPeerConnectionBackend.h
 +++ webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachannel/LDCPeerConnectionBackend.h
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,94 @@
 +/*
 + * riscos: RTCPeerConnection on libdatachannel (ICE by libjuice, DTLS by
 + * Mbed TLS, data channels by usrsctp), and audio and video tracks
@@ -3323,7 +3338,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +class RTCRtpTransceiver;
 +
 +class LDCPeerConnectionBackend final : public PeerConnectionBackend {
-+    WTF_MAKE_FAST_ALLOCATED;
++    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(LDCPeerConnectionBackend);
 +public:
 +    explicit LDCPeerConnectionBackend(RTCPeerConnection&);
 +    ~LDCPeerConnectionBackend();
@@ -3349,13 +3364,12 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +    void getStats(RTCRtpReceiver&, Ref<DeferredPromise>&&) final;
 +
 +    bool isNegotiationNeeded(uint32_t) const final;
-+    void emulatePlatformEvent(const String&) final { }
 +    std::optional<bool> canTrickleIceCandidates() const final { return true; }
 +    bool isLocalDescriptionSet() const final { return m_isLocalDescriptionSet; }
 +
 +    ExceptionOr<Ref<RTCRtpSender>> addTrack(MediaStreamTrack&, FixedVector<String>&&) final;
 +    void removeTrack(RTCRtpSender&) final;
-+    ExceptionOr<Ref<RTCRtpTransceiver>> addTransceiver(const String&, const RTCRtpTransceiverInit&) final;
++    ExceptionOr<Ref<RTCRtpTransceiver>> addTransceiver(const String&, const RTCRtpTransceiverInit&, IgnoreNegotiationNeededFlag) final;
 +    ExceptionOr<Ref<RTCRtpTransceiver>> addTransceiver(Ref<MediaStreamTrack>&&, const RTCRtpTransceiverInit&) final;
 +
 +    // Audio and video
@@ -3632,7 +3646,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +String LDCRtpTransceiverBackend::mid()
 +{
 +    auto mid = m_section->track().mid();
-+    return String::fromUTF8(mid.data(), mid.size());
++    return String::fromUTF8(std::span<const char> { mid.data(), mid.size() });
 +}
 +
 +void LDCRtpTransceiverBackend::stop()
@@ -3647,7 +3661,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachannel/LDCRtpBackends.h webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachannel/LDCRtpBackends.h
 --- orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachannel/LDCRtpBackends.h
 +++ webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachannel/LDCRtpBackends.h
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,141 @@
 +/*
 + * riscos: RTCRtpTransceiver, RTCRtpSender and RTCRtpReceiver on
 + * libdatachannel's tracks (LDC::MediaTrack): a call's audio and video.
@@ -3664,6 +3678,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +
 +#if ENABLE(WEB_RTC) && USE(LIBDATACHANNEL)
 +
++#include "ExceptionOr.h"
 +#include "LDCConnection.h"
 +#include "RTCDTMFSenderBackend.h"
 +#include "RTCRtpReceiverBackend.h"
@@ -3725,15 +3740,17 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +    void processTransformedFrame(RTCRtpTransformableFrame&) final { }
 +    MediaType mediaType() const final { return m_type; }
 +    Side side() const final { return m_side; }
-+    void requestKeyFrame() final { }
++    bool requestKeyFrame(const String&) final { return false; }
 +    MediaType m_type;
 +    Side m_side;
 +};
 +
-+class LDCRtpSenderBackend final : public RTCRtpSenderBackend {
-+    WTF_MAKE_FAST_ALLOCATED;
++class LDCRtpSenderBackend final : public RTCRtpSenderBackend, public RefCounted<LDCRtpSenderBackend> {
++    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(LDCRtpSenderBackend);
 +public:
-+    explicit LDCRtpSenderBackend(Ref<LDCMediaSection>&& section) : m_section(WTF::move(section)) { }
++    static Ref<LDCRtpSenderBackend> create(Ref<LDCMediaSection>&& section) { return adoptRef(*new LDCRtpSenderBackend(WTF::move(section))); }
++    void ref() const final { RefCounted::ref(); }
++    void deref() const final { RefCounted::deref(); }
 +    LDCMediaSection& section() { return m_section.get(); }
 +
 +private:
@@ -3745,12 +3762,14 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +    void setMediaStreamIds(const FixedVector<String>& ids) final { m_section->setSendingStreamIds(ids); }
 +    std::unique_ptr<RTCDtlsTransportBackend> dtlsTransportBackend() final;
 +
++    explicit LDCRtpSenderBackend(Ref<LDCMediaSection>&& section) : m_section(WTF::move(section)) { }
++
 +    Ref<LDCMediaSection> m_section;
 +    RefPtr<RTCRtpTransformBackend> m_transform;
 +};
 +
 +class LDCRtpReceiverBackend final : public RTCRtpReceiverBackend {
-+    WTF_MAKE_FAST_ALLOCATED;
++    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(LDCRtpReceiverBackend);
 +public:
 +    explicit LDCRtpReceiverBackend(Ref<LDCMediaSection>&& section) : m_section(WTF::move(section)) { }
 +
@@ -3763,7 +3782,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +};
 +
 +class LDCRtpTransceiverBackend final : public RTCRtpTransceiverBackend {
-+    WTF_MAKE_FAST_ALLOCATED;
++    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(LDCRtpTransceiverBackend);
 +public:
 +    LDCRtpTransceiverBackend(Ref<LDCMediaSection>&& section) : m_section(WTF::move(section)) { }
 +    LDCMediaSection& section() { return m_section.get(); }
@@ -3852,12 +3871,12 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +    notify(m_sctpClients, [state](auto& client) { client.onStateChanged(state, 262144, 1024); });
 +}
 +
-+void LDCTransports::addClient(RTCIceTransportBackend::Client& client)
++void LDCTransports::addClient(RTCIceTransportBackendClient& client)
 +{
 +    m_iceClients.append(client);
 +    auto state = m_iceState;
 +    auto gathering = m_gatheringState;
-+    notify(Vector<WeakPtr<RTCIceTransportBackend::Client>> { client }, [state, gathering](auto& client) {
++    notify(Vector<WeakPtr<RTCIceTransportBackendClient>> { client }, [state, gathering](auto& client) {
 +        if (state != RTCIceTransportState::New)
 +            client.onStateChanged(state);
 +        if (gathering != RTCIceGatheringState::New)
@@ -3865,18 +3884,18 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +    });
 +}
 +
-+void LDCTransports::addClient(RTCDtlsTransportBackend::Client& client)
++void LDCTransports::addClient(RTCDtlsTransportBackendClient& client)
 +{
 +    m_dtlsClients.append(client);
 +    if (auto state = m_dtlsState; state != RTCDtlsTransportState::New)
-+        notify(Vector<WeakPtr<RTCDtlsTransportBackend::Client>> { client }, [state](auto& client) { client.onStateChanged(state, { }); });
++        notify(Vector<WeakPtr<RTCDtlsTransportBackendClient>> { client }, [state](auto& client) { client.onStateChanged(state, { }); });
 +}
 +
-+void LDCTransports::addClient(RTCSctpTransportBackend::Client& client)
++void LDCTransports::addClient(RTCSctpTransportBackendClient& client)
 +{
 +    m_sctpClients.append(client);
 +    if (auto state = m_sctpState; state != RTCSctpTransportState::Connecting)
-+        notify(Vector<WeakPtr<RTCSctpTransportBackend::Client>> { client }, [state](auto& client) { client.onStateChanged(state, 262144, 1024); });
++        notify(Vector<WeakPtr<RTCSctpTransportBackendClient>> { client }, [state](auto& client) { client.onStateChanged(state, 262144, 1024); });
 +}
 +
 +template<typename ClientType>
@@ -3885,11 +3904,11 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +    clients.removeAllMatching([&](auto& c) { return !c || c.get() == &client; });
 +}
 +
-+void LDCTransports::removeClient(RTCIceTransportBackend::Client& client) { removeFrom(m_iceClients, client); }
-+void LDCTransports::removeClient(RTCDtlsTransportBackend::Client& client) { removeFrom(m_dtlsClients, client); }
-+void LDCTransports::removeClient(RTCSctpTransportBackend::Client& client) { removeFrom(m_sctpClients, client); }
++void LDCTransports::removeClient(RTCIceTransportBackendClient& client) { removeFrom(m_iceClients, client); }
++void LDCTransports::removeClient(RTCDtlsTransportBackendClient& client) { removeFrom(m_dtlsClients, client); }
++void LDCTransports::removeClient(RTCSctpTransportBackendClient& client) { removeFrom(m_sctpClients, client); }
 +
-+void LDCIceTransportBackend::registerClient(Client& client)
++void LDCIceTransportBackend::registerClient(RTCIceTransportBackendClient& client)
 +{
 +    m_client = client;
 +    m_transports->addClient(client);
@@ -3907,7 +3926,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +    return makeUniqueRef<LDCIceTransportBackend>(m_transports.copyRef());
 +}
 +
-+void LDCDtlsTransportBackend::registerClient(Client& client)
++void LDCDtlsTransportBackend::registerClient(RTCDtlsTransportBackendClient& client)
 +{
 +    m_client = client;
 +    m_transports->addClient(client);
@@ -3925,7 +3944,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +    return makeUniqueRef<LDCDtlsTransportBackend>(m_transports.copyRef());
 +}
 +
-+void LDCSctpTransportBackend::registerClient(Client& client)
++void LDCSctpTransportBackend::registerClient(RTCSctpTransportBackendClient& client)
 +{
 +    m_client = client;
 +    m_transports->addClient(client);
@@ -3980,62 +3999,62 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 +    void setDtlsState(RTCDtlsTransportState);
 +    void setSctpState(RTCSctpTransportState);
 +
-+    void addClient(RTCIceTransportBackend::Client&);
-+    void addClient(RTCDtlsTransportBackend::Client&);
-+    void addClient(RTCSctpTransportBackend::Client&);
-+    void removeClient(RTCIceTransportBackend::Client&);
-+    void removeClient(RTCDtlsTransportBackend::Client&);
-+    void removeClient(RTCSctpTransportBackend::Client&);
++    void addClient(RTCIceTransportBackendClient&);
++    void addClient(RTCDtlsTransportBackendClient&);
++    void addClient(RTCSctpTransportBackendClient&);
++    void removeClient(RTCIceTransportBackendClient&);
++    void removeClient(RTCDtlsTransportBackendClient&);
++    void removeClient(RTCSctpTransportBackendClient&);
 +
 +private:
 +    RTCIceTransportState m_iceState { RTCIceTransportState::New };
 +    RTCIceGatheringState m_gatheringState { RTCIceGatheringState::New };
 +    RTCDtlsTransportState m_dtlsState { RTCDtlsTransportState::New };
 +    RTCSctpTransportState m_sctpState { RTCSctpTransportState::Connecting };
-+    Vector<WeakPtr<RTCIceTransportBackend::Client>> m_iceClients;
-+    Vector<WeakPtr<RTCDtlsTransportBackend::Client>> m_dtlsClients;
-+    Vector<WeakPtr<RTCSctpTransportBackend::Client>> m_sctpClients;
++    Vector<WeakPtr<RTCIceTransportBackendClient>> m_iceClients;
++    Vector<WeakPtr<RTCDtlsTransportBackendClient>> m_dtlsClients;
++    Vector<WeakPtr<RTCSctpTransportBackendClient>> m_sctpClients;
 +};
 +
 +class LDCIceTransportBackend final : public RTCIceTransportBackend {
-+    WTF_MAKE_FAST_ALLOCATED;
++    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(LDCIceTransportBackend);
 +public:
 +    explicit LDCIceTransportBackend(Ref<LDCTransports>&& transports) : m_transports(WTF::move(transports)) { }
 +    ~LDCIceTransportBackend() { unregisterClient(); }
 +private:
 +    const void* backend() const final { return m_transports.ptr(); }
-+    void registerClient(Client&) final;
++    void registerClient(RTCIceTransportBackendClient&) final;
 +    void unregisterClient() final;
 +    Ref<LDCTransports> m_transports;
-+    WeakPtr<Client> m_client;
++    WeakPtr<RTCIceTransportBackendClient> m_client;
 +};
 +
 +class LDCDtlsTransportBackend final : public RTCDtlsTransportBackend {
-+    WTF_MAKE_FAST_ALLOCATED;
++    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(LDCDtlsTransportBackend);
 +public:
 +    explicit LDCDtlsTransportBackend(Ref<LDCTransports>&& transports) : m_transports(WTF::move(transports)) { }
 +    ~LDCDtlsTransportBackend() { unregisterClient(); }
 +private:
 +    const void* backend() const final { return m_transports.ptr(); }
 +    UniqueRef<RTCIceTransportBackend> iceTransportBackend() final;
-+    void registerClient(Client&) final;
++    void registerClient(RTCDtlsTransportBackendClient&) final;
 +    void unregisterClient() final;
 +    Ref<LDCTransports> m_transports;
-+    WeakPtr<Client> m_client;
++    WeakPtr<RTCDtlsTransportBackendClient> m_client;
 +};
 +
 +class LDCSctpTransportBackend final : public RTCSctpTransportBackend {
-+    WTF_MAKE_FAST_ALLOCATED;
++    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(LDCSctpTransportBackend);
 +public:
 +    explicit LDCSctpTransportBackend(Ref<LDCTransports>&& transports) : m_transports(WTF::move(transports)) { }
 +    ~LDCSctpTransportBackend() { unregisterClient(); }
 +private:
 +    const void* backend() const final { return m_transports.ptr(); }
 +    UniqueRef<RTCDtlsTransportBackend> dtlsTransportBackend() final;
-+    void registerClient(Client&) final;
++    void registerClient(RTCSctpTransportBackendClient&) final;
 +    void unregisterClient() final;
 +    Ref<LDCTransports> m_transports;
-+    WeakPtr<Client> m_client;
++    WeakPtr<RTCSctpTransportBackendClient> m_client;
 +};
 +
 +} // namespace WebCore
@@ -4191,7 +4210,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/audio/FFTFrame.h webkitg
 +    void* m_inverse { nullptr };
 +    void* m_forwardFn { nullptr };
 +    void* m_inverseFn { nullptr };
-+    UniqueArray<float> m_complexData; // fftSize / 2 + 1 complex values
++    Vector<float> m_complexData; // fftSize / 2 + 1 complex values
 +    void createTransforms();
 +#endif
 +
@@ -4236,7 +4255,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/audio/glib/MediaSessionM
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/audio/riscos/AudioDestinationRISCOS.cpp webkitgtk-2.52.6/Source/WebCore/platform/audio/riscos/AudioDestinationRISCOS.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/audio/riscos/AudioDestinationRISCOS.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/audio/riscos/AudioDestinationRISCOS.cpp
-@@ -0,0 +1,288 @@
+@@ -0,0 +1,287 @@
 +/*
 + * riscos: Web Audio's output through SharedSoundBuffer
 + * (AudioDestinationRISCOS.h). The SWIs are as midisynth's output_ssb.c
@@ -4277,11 +4296,10 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/audio/riscos/AudioDestin
 +static constexpr unsigned blockBytes = blockFrames * frameBytes;
 +static constexpr unsigned queueMilliseconds = 100;
 +
-+Ref<AudioDestination> AudioDestination::create(AudioIOCallback& callback, const String&, unsigned numberOfInputChannels, unsigned numberOfOutputChannels, float sampleRate)
++Ref<AudioDestination> AudioDestination::create(const CreationOptions& options)
 +{
-+    // No sound input yet (getUserMedia finds no microphone)
-+    UNUSED_PARAM(numberOfInputChannels);
-+    return adoptRef(*new AudioDestinationRISCOS(callback, numberOfOutputChannels, sampleRate));
++    // No sound input yet (getUserMedia finds no microphone): options.numberOfInputChannels unused
++    return adoptRef(*new AudioDestinationRISCOS(options));
 +}
 +
 +// SharedSoundBuffer converts to SharedSound's rate; 48 kHz is what the
@@ -4296,16 +4314,16 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/audio/riscos/AudioDestin
 +    return 2;
 +}
 +
-+AudioDestinationRISCOS::AudioDestinationRISCOS(AudioIOCallback& callback, unsigned numberOfOutputChannels, float sampleRate)
-+    : AudioDestination(callback, sampleRate)
-+    , m_renderBus(AudioBus::create(std::max(1u, numberOfOutputChannels), blockFrames, true))
++AudioDestinationRISCOS::AudioDestinationRISCOS(const CreationOptions& options)
++    : AudioDestination(options)
++    , m_renderBus(AudioBus::create(std::max(1u, options.numberOfOutputChannels), blockFrames, true))
 +    , m_block(blockFrames * 2)
 +{
 +    auto quantum = AudioUtilities::renderQuantumSize;
 +    for (size_t offset = 0; offset < blockFrames; offset += quantum) {
 +        auto view = AudioBus::create(m_renderBus->numberOfChannels(), quantum, false);
 +        for (unsigned c = 0; c < m_renderBus->numberOfChannels(); c++)
-+            view->setChannelMemory(c, m_renderBus->channel(c)->mutableData() + offset, quantum);
++            view->setChannelMemory(c, m_renderBus->channel(c)->mutableSpan().subspan(offset, quantum));
 +        m_quanta.append(WTF::move(view));
 +    }
 +}
@@ -4451,7 +4469,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/audio/riscos/AudioDestin
 +    AudioIOPosition position;
 +    position.position = Seconds(static_cast<double>(m_framesRendered) / sampleRate());
 +    position.timestamp = MonotonicTime::now();
-+    callRenderCallback(nullptr, view, quantum, position);
++    callRenderCallback(*view, quantum, position);
 +    m_framesRendered += quantum;
 +}
 +
@@ -4501,7 +4519,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/audio/riscos/AudioDestin
 +            }
 +            _kernel_swi_regs r;
 +            r.r[0] = m_stream;
-+            r.r[1] = reinterpret_cast<int>(m_block.data());
++            r.r[1] = reinterpret_cast<int>(m_block.mutableSpan().data());
 +            r.r[2] = blockBytes;
 +            if (_kernel_swi(XStreamManager_AddBlock, &r, &r)) // copies the block
 +                break;
@@ -4555,7 +4573,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/audio/riscos/AudioDestin
 +
 +class AudioDestinationRISCOS final : public AudioDestination, public ThreadSafeRefCounted<AudioDestinationRISCOS> {
 +public:
-+    AudioDestinationRISCOS(AudioIOCallback&, unsigned numberOfOutputChannels, float sampleRate);
++    explicit AudioDestinationRISCOS(const CreationOptions&);
 +    ~AudioDestinationRISCOS();
 +
 +    void ref() const final { ThreadSafeRefCounted<AudioDestinationRISCOS>::ref(); }
@@ -4602,7 +4620,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/audio/riscos/AudioDestin
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/audio/riscos/AudioFileReaderRISCOS.cpp webkitgtk-2.52.6/Source/WebCore/platform/audio/riscos/AudioFileReaderRISCOS.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/audio/riscos/AudioFileReaderRISCOS.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/audio/riscos/AudioFileReaderRISCOS.cpp
-@@ -0,0 +1,222 @@
+@@ -0,0 +1,220 @@
 +/*
 + * riscos: Web Audio's decodeAudioData() (and the HRTF responses the panner
 + * loads, Composite.wav) by FFmpeg from riscos-ffmpeg's devkit, as for
@@ -4770,9 +4788,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/audio/riscos/AudioFileRe
 +            return true;
 +        for (int c = 0; c < outChannels; c++) {
 +            channels[c].grow(channels[c].size() + room);
-+            planes[c] = channels[c].data() + channels[c].size() - room;
++            planes[c] = channels[c].mutableSpan().data() + channels[c].size() - room;
 +        }
-+        int got = swr_convert(d.swr, reinterpret_cast<uint8_t**>(planes.data()), room, in, inFrames);
++        int got = swr_convert(d.swr, reinterpret_cast<uint8_t**>(planes.mutableSpan().data()), room, in, inFrames);
 +        if (got < 0)
 +            return false;
 +        for (int c = 0; c < outChannels; c++)
@@ -4814,11 +4832,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/audio/riscos/AudioFileRe
 +    if (!frames)
 +        return nullptr;
 +    auto bus = AudioBus::create(outChannels, frames);
-+    if (!bus)
-+        return nullptr;
 +    bus->setSampleRate(outRate);
 +    for (int c = 0; c < outChannels; c++)
-+        memcpy(bus->channel(c)->mutableData(), channels[c].data(), frames * sizeof(float));
++        memcpy(bus->channel(c)->mutableData(), channels[c].mutableSpan().data(), frames * sizeof(float));
 +    return bus;
 +}
 +
@@ -4828,7 +4844,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/audio/riscos/AudioFileRe
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/audio/riscos/FFTFrameRISCOS.cpp webkitgtk-2.52.6/Source/WebCore/platform/audio/riscos/FFTFrameRISCOS.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/audio/riscos/FFTFrameRISCOS.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/audio/riscos/FFTFrameRISCOS.cpp
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,143 @@
 +/*
 + * riscos: Web Audio's FFTs by FFmpeg's av_tx (real FFTs), from
 + * riscos-ffmpeg's libavutil (linked for reelcore already), in place of
@@ -4883,7 +4899,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/audio/riscos/FFTFrameRIS
 +FFTFrame::FFTFrame(unsigned fftSize)
 +    : m_FFTSize(fftSize)
 +    , m_log2FFTSize(static_cast<unsigned>(log2(fftSize)))
-+    , m_complexData(makeUniqueArray<float>((fftSize / 2 + 1) * 2))
++    , m_complexData((fftSize / 2 + 1) * 2)
 +    , m_realData(fftSize / 2)
 +    , m_imagData(fftSize / 2)
 +{
@@ -4899,7 +4915,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/audio/riscos/FFTFrameRIS
 +FFTFrame::FFTFrame(const FFTFrame& frame)
 +    : m_FFTSize(frame.m_FFTSize)
 +    , m_log2FFTSize(frame.m_log2FFTSize)
-+    , m_complexData(makeUniqueArray<float>((frame.m_FFTSize / 2 + 1) * 2))
++    , m_complexData((frame.m_FFTSize / 2 + 1) * 2)
 +    , m_realData(frame.m_FFTSize / 2)
 +    , m_imagData(frame.m_FFTSize / 2)
 +{
@@ -4920,15 +4936,16 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/audio/riscos/FFTFrameRIS
 +    av_tx_uninit(&inverse);
 +}
 +
-+void FFTFrame::doFFT(const float* data)
++void FFTFrame::doFFT(std::span<const float> input)
 +{
++    const float* data = input.data();
 +    unsigned half = m_FFTSize / 2;
 +    auto function = reinterpret_cast<av_tx_fn>(m_forwardFn);
 +    // av_tx's input is const in practice for the forward transform
-+    function(static_cast<AVTXContext*>(m_forward), m_complexData.get(), const_cast<float*>(data), sizeof(float));
++    function(static_cast<AVTXContext*>(m_forward), m_complexData.mutableSpan().data(), const_cast<float*>(data), sizeof(float));
 +    float* real = m_realData.data();
 +    float* imag = m_imagData.data();
-+    const float* c = m_complexData.get();
++    const float* c = m_complexData.span().data();
 +    for (unsigned i = 0; i < half; i++) {
 +        real[i] = c[2 * i];
 +        imag[i] = c[2 * i + 1];
@@ -4938,12 +4955,13 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/audio/riscos/FFTFrameRIS
 +    imag[0] = c[2 * half];
 +}
 +
-+void FFTFrame::doInverseFFT(float* data)
++void FFTFrame::doInverseFFT(std::span<float> output)
 +{
++    float* data = output.data();
 +    unsigned half = m_FFTSize / 2;
 +    const float* real = m_realData.data();
 +    const float* imag = m_imagData.data();
-+    float* c = m_complexData.get();
++    float* c = m_complexData.mutableSpan().data();
 +    c[0] = real[0];
 +    c[1] = 0;
 +    for (unsigned i = 1; i < half; i++) {
@@ -5194,7 +5212,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/egl/PlatformDis
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp
-@@ -0,0 +1,578 @@
+@@ -0,0 +1,574 @@
 +/*
 + * MediaPlayerPrivateReel: <video> and <audio> through reelcore (see the
 + * header). Copyright (c) 2026 Andrew Youll. BSD-2-Clause.
@@ -5287,9 +5305,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    // a new one would change MediaPlayerEnums.h, which nearly everything includes.
 +    MediaPlayerEnums::MediaEngineIdentifier identifier() const final { return MediaPlayerEnums::MediaEngineIdentifier::GStreamer; }
 +
-+    Ref<MediaPlayerPrivateInterface> createMediaEnginePlayer(MediaPlayer* player) const final
++    Ref<MediaPlayerPrivateInterface> createMediaEnginePlayer(MediaPlayer& player) const final
 +    {
-+        return adoptRef(*new MediaPlayerPrivateReel(player));
++        return adoptRef(*new MediaPlayerPrivateReel(&player));
 +    }
 +
 +    void getSupportedTypes(HashSet<String>& types) const final
@@ -5342,7 +5360,6 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +        m_core = nullptr;
 +    }
 +    if (m_frame) {
-+        cairo_surface_destroy(m_frame);
 +        m_frame = nullptr;
 +    }
 +}
@@ -5563,7 +5580,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +}
 +
 +#if ENABLE(MEDIA_SOURCE)
-+void MediaPlayerPrivateReel::load(const URL&, const ContentType&, MediaSourcePrivateClient&)
++void MediaPlayerPrivateReel::load(const URL&, const LoadOptions&, MediaSourcePrivateClient&)
 +{
 +    setNetworkState(MediaPlayer::NetworkState::FormatError);
 +}
@@ -5606,7 +5623,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    return m_naturalSize;
 +}
 +
-+MediaTime MediaPlayerPrivateReel::durationMediaTime() const
++MediaTime MediaPlayerPrivateReel::duration() const
 +{
 +    if (!m_core || reelcore_ready(m_core) != 1)
 +        return MediaTime::zeroTime();
@@ -5615,7 +5632,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    return MediaTime::createWithDouble(m_duration);
 +}
 +
-+MediaTime MediaPlayerPrivateReel::currentMediaTime() const
++MediaTime MediaPlayerPrivateReel::currentTime() const
 +{
 +    if (!m_core || reelcore_ready(m_core) != 1)
 +        return MediaTime::zeroTime();
@@ -5742,29 +5759,26 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +        }
 +    }
 +
-+    if (!m_frame || m_frameSize != size) {
-+        if (m_frame)
-+            cairo_surface_destroy(m_frame);
-+        m_frame = cairo_image_surface_create(CAIRO_FORMAT_RGB24, size.width(), size.height());
++    if (m_frameBitmap.isNull() || m_frameSize != size) {
++        // B,G,R,x bytes (reelcore's bgr = 1): Skia's BGRA, opaque
++        if (!m_frameBitmap.tryAllocPixels(SkImageInfo::Make(size.width(), size.height(), kBGRA_8888_SkColorType, kOpaque_SkAlphaType)))
++            return;
 +        m_frameSize = size;
 +        m_frameStale = true;
 +    }
-+    if (cairo_surface_status(m_frame) != CAIRO_STATUS_SUCCESS)
-+        return;
 +
-+    if (m_frameStale) {
-+        cairo_surface_flush(m_frame);
-+        // bgr = 1: B,G,R,x bytes, Cairo's RGB24 on a little-endian machine;
++    if (m_frameStale || !m_frame) {
 +        // the shape kept, with black bars
-+        int drawn = reelcore_draw_pixels(m_core, cairo_image_surface_get_data(m_frame),
-+            cairo_image_surface_get_stride(m_frame), size.width(), size.height(), 1, 0);
-+        cairo_surface_mark_dirty(m_frame);
++        int drawn = reelcore_draw_pixels(m_core, static_cast<uint8_t*>(m_frameBitmap.getPixels()),
++            m_frameBitmap.rowBytes(), size.width(), size.height(), 1, 0);
 +        if (drawn < 0)
 +            return; // no picture yet
++        // A copy the page can keep while the next picture is drawn into the bitmap
++        m_frame = SkImages::RasterFromPixmapCopy(m_frameBitmap.pixmap());
 +        m_frameStale = false;
 +    }
 +
-+    auto image = NativeImage::create(RefPtr<cairo_surface_t>(m_frame));
++    auto image = NativeImage::create(sk_sp<SkImage>(m_frame));
 +    if (!image)
 +        return;
 +    context.drawNativeImage(*image, rect, FloatRect(FloatPoint(), FloatSize(size)));
@@ -5776,7 +5790,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,146 @@
 +/*
 + * MediaPlayerPrivateReel: <video> and <audio> on RISC OS, played by
 + * reelcore (riscos-ffmpeg's player core: FFmpeg, the Pi's VideoCore for
@@ -5785,8 +5799,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 + * reelcore opens the address itself (a reader thread of its own for
 + * http/https), plays the sound through SharedSoundBuffer (the sound is the
 + * clock), and decodes in reelcore_update(), called here from a timer on
-+ * the web process's main run loop. Each new picture is drawn into a Cairo
-+ * image the size it is shown at, and painted into the page.
++ * the web process's main run loop. Each new picture is drawn into a Skia
++ * bitmap the size it is shown at (2.52: Skia; was Cairo), and painted into the page.
 + *
 + * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit's own media
 + * players.
@@ -5795,9 +5809,11 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +
 +#if ENABLE(VIDEO) && USE(REEL)
 +
++#include "DestinationColorSpace.h"
 +#include "MediaPlayerPrivate.h"
 +#include "PlatformTimeRanges.h"
-+#include <cairo.h>
++#include <skia/core/SkBitmap.h>
++#include <skia/core/SkImage.h>
 +#include <wtf/RefCounted.h>
 +#include <wtf/RunLoop.h>
 +#include <wtf/WeakPtr.h>
@@ -5810,13 +5826,16 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    : public MediaPlayerPrivateInterface
 +    , public CanMakeWeakPtr<MediaPlayerPrivateReel>
 +    , public RefCounted<MediaPlayerPrivateReel> {
-+    WTF_MAKE_FAST_ALLOCATED;
++    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(MediaPlayerPrivateReel);
 +public:
 +    explicit MediaPlayerPrivateReel(MediaPlayer*);
 +    ~MediaPlayerPrivateReel();
 +
-+    void ref() final { RefCounted::ref(); }
-+    void deref() final { RefCounted::deref(); }
++    void ref() const final { RefCounted::ref(); }
++    void deref() const final { RefCounted::deref(); }
++
++    // riscos: GStreamer's type: unused in this build (no GStreamer); a new one would change MediaPlayer.h
++    constexpr MediaPlayerType mediaPlayerType() const final { return MediaPlayerType::GStreamer; }
 +
 +    static void registerMediaEngine(MediaEngineRegistrar);
 +    static void getSupportedTypes(HashSet<String>&);
@@ -5824,7 +5843,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +
 +    void load(const String&) final;
 +#if ENABLE(MEDIA_SOURCE)
-+    void load(const URL&, const ContentType&, MediaSourcePrivateClient&) final;
++    void load(const URL&, const LoadOptions&, MediaSourcePrivateClient&) final;
 +#endif
 +#if ENABLE(MEDIA_STREAM)
 +    void load(MediaStreamPrivate&) final;
@@ -5840,10 +5859,10 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    bool hasVideo() const final { return m_hasVideo; }
 +    bool hasAudio() const final { return m_hasAudio; }
 +
-+    void setPageIsVisible(bool, String&&) final { }
++    void setPageIsVisible(bool) final { }
 +
-+    MediaTime durationMediaTime() const final;
-+    MediaTime currentMediaTime() const final;
++    MediaTime duration() const final;
++    MediaTime currentTime() const final;
 +    void seekToTarget(const SeekTarget&) final;
 +    bool seeking() const final { return m_seeking; }
 +
@@ -5901,7 +5920,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    IntSize m_naturalSize;
 +
 +    // The picture as last drawn, at the size it was shown
-+    cairo_surface_t* m_frame { nullptr };
++    SkBitmap m_frameBitmap;
++    sk_sp<SkImage> m_frame;
 +    IntSize m_frameSize;
 +    bool m_frameStale { true };
 +
@@ -5920,7 +5940,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
-@@ -0,0 +1,1436 @@
+@@ -0,0 +1,1431 @@
 +/*
 + * Copyright (C) 2026 Andrew Youll
 + *
@@ -6034,8 +6054,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +            flags |= IsNonDisplaying;
 +        return SampleFlags(flags);
 +    }
-+    PlatformSample platformSample() const final { return { PlatformSample::None, { nullptr } }; }
-+    PlatformSample::Type platformSampleType() const final { return PlatformSample::None; }
++    PlatformSample platformSample() const final { return PlatformSample { static_cast<const MockSampleBox*>(nullptr) }; }
++    Type type() const final { return Type::None; }
 +
 +    const Vector<uint8_t>& data() const { return m_data; }
 +
@@ -6200,7 +6220,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +            out.append(static_cast<uint8_t>(length >> 16));
 +            out.append(static_cast<uint8_t>(length >> 8));
 +            out.append(static_cast<uint8_t>(length));
-+            out.append(avcC + position, length);
++            out.append(std::span { avcC + position, static_cast<size_t>(length) });
 +            position += length;
 +        }
 +    }
@@ -6264,8 +6284,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +            return false;
 +        }
 +        if (prefix.size())
-+            memcpy(packet->data, prefix.data(), prefix.size());
-+        memcpy(packet->data + prefix.size(), sample.data().data(), sample.data().size());
++            memcpy(packet->data, prefix.span().data(), prefix.size());
++        memcpy(packet->data + prefix.size(), sample.data().span().data(), sample.data().size());
 +        // Milliseconds (Matroska's own unit); dts kept rising
 +        int64_t pts = llround(sample.presentationTime().toDouble() * 1000);
 +        int64_t dts = llround(sample.decodeTime().toDouble() * 1000);
@@ -6327,11 +6347,11 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +            if (!left)
 +                return m_ended ? 0 : REELCORE_IO_AGAIN;
 +            size_t count = std::min<size_t>(left, size);
-+            memcpy(buffer, m_queue.data() + m_readPosition, count);
++            memcpy(buffer, m_queue.mutableSpan().data() + m_readPosition, count);
 +            m_readPosition += count;
 +            left -= count;
 +            if (m_readPosition > 1024 * 1024 && m_readPosition * 2 > m_queue.size()) {
-+                m_queue.remove(0, m_readPosition);
++                m_queue.removeAt(0, m_readPosition);
 +                m_readPosition = 0;
 +            }
 +            size = count;
@@ -6372,7 +6392,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    {
 +        auto* feed = static_cast<ReelFeed*>(opaque);
 +        Locker locker { feed->m_lock };
-+        feed->m_queue.append(buffer, size);
++        feed->m_queue.append(std::span { buffer, static_cast<size_t>(size) });
 +        return size;
 +    }
 +
@@ -6405,9 +6425,11 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +
 +    constexpr MediaPlatformType platformType() const final { return MediaPlatformType::GStreamer; }
 +
-+    MediaPlayerPrivateReelMSE* player() const { return m_player.get(); }
++    RefPtr<MediaPlayerPrivateInterface> player() const final { return m_player.get(); }
++    void setPlayer(MediaPlayerPrivateInterface* player) final { m_player = static_cast<MediaPlayerPrivateReelMSE*>(player); }
++    MediaPlayerPrivateReelMSE* reelPlayer() const { return m_player.get(); }
 +    Vector<RefPtr<SourceBufferPrivateReel>> reelSourceBuffers() const;
-+    MediaTime currentMediaTime() const final { return m_player ? m_player->currentMediaTime() : MediaTime::invalidTime(); }
++    MediaTime currentTime() const final { return m_player ? m_player->currentTime() : MediaTime::invalidTime(); }
 +
 +private:
 +    MediaSourcePrivateReel(MediaPlayerPrivateReelMSE& player, MediaSourcePrivateClient& client)
@@ -6416,7 +6438,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    {
 +    }
 +
-+    AddStatus addSourceBuffer(const ContentType&, bool, RefPtr<SourceBufferPrivate>&) final;
++    AddStatus addSourceBuffer(const ContentType&, const MediaSourceConfiguration&, RefPtr<SourceBufferPrivate>&) final;
 +    void durationChanged(const MediaTime& duration) final
 +    {
 +        MediaSourcePrivate::durationChanged(duration);
@@ -6431,9 +6453,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +            m_player->markEndOfStream();
 +        }
 +    }
-+    MediaPlayer::ReadyState mediaPlayerReadyState() const final { return m_player ? m_player->readyState() : MediaPlayer::ReadyState::HaveNothing; }
 +    void setMediaPlayerReadyState(MediaPlayer::ReadyState state) final
 +    {
++        MediaSourcePrivate::setMediaPlayerReadyState(state);
 +        if (m_player)
 +            m_player->setReadyState(state);
 +    }
@@ -6487,7 +6509,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    MediaPlayerPrivateReelMSE* player() const
 +    {
 +        RefPtr mediaSource = m_mediaSourceReel.get();
-+        return mediaSource ? mediaSource->player() : nullptr;
++        return mediaSource ? mediaSource->reelPlayer() : nullptr;
 +    }
 +
 +    Ref<MediaPromise> appendInternal(Ref<SharedBuffer>&& data) final
@@ -6574,7 +6596,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    {
 +        size_t position = 0;
 +        while (m_input.size() - position >= 8) {
-+            const uint8_t* box = m_input.data() + position;
++            const uint8_t* box = m_input.mutableSpan().data() + position;
 +            uint64_t size = (uint64_t(box[0]) << 24) | (box[1] << 16) | (box[2] << 8) | box[3];
 +            unsigned header = 8;
 +            if (size == 1) {
@@ -6593,34 +6615,34 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +            char type[5] { char(box[4]), char(box[5]), char(box[6]), char(box[7]), 0 };
 +            if (!strcmp(type, "ftyp")) {
 +                m_pendingInit.clear();
-+                m_pendingInit.append(box, size);
++                m_pendingInit.append(std::span { box, static_cast<size_t>(size) });
 +            } else if (!strcmp(type, "moov")) {
-+                m_pendingInit.append(box, size);
++                m_pendingInit.append(std::span { box, static_cast<size_t>(size) });
 +                if (!initializationSegment())
 +                    return false;
 +                m_pendingInit.clear();
 +            } else if (!strcmp(type, "moof")) {
 +                m_fragment.clear();
-+                m_fragment.append(box, size);
++                m_fragment.append(std::span { box, static_cast<size_t>(size) });
 +            } else if (!strcmp(type, "mdat")) {
 +                if (m_fragment.isEmpty())
 +                    return false;
-+                m_fragment.append(box, size);
++                m_fragment.append(std::span { box, static_cast<size_t>(size) });
 +                if (!mediaSegment())
 +                    return false;
 +                m_fragment.clear();
 +            } else if (!m_pendingInit.isEmpty())
-+                m_pendingInit.append(box, size);
++                m_pendingInit.append(std::span { box, static_cast<size_t>(size) });
 +            position += size;
 +        }
-+        m_input.remove(0, position);
++        m_input.removeAt(0, position);
 +        return true;
 +    }
 +
 +    bool initializationSegment()
 +    {
 +        m_init = m_pendingInit;
-+        MemoryInput input { m_init.data(), m_init.size(), 0 };
++        MemoryInput input { m_init.mutableSpan().data(), m_init.size(), 0 };
 +        AVFormatContext* format = openMP4(input);
 +        if (!format) {
 +            MSE_LOG("an initialisation segment that couldn't be read (%zu bytes)", m_init.size());
@@ -6688,7 +6710,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +        whole.reserveInitialCapacity(m_init.size() + m_fragment.size());
 +        whole.appendVector(m_init);
 +        whole.appendVector(m_fragment);
-+        MemoryInput input { whole.data(), whole.size(), 0 };
++        MemoryInput input { whole.mutableSpan().data(), whole.size(), 0 };
 +        AVFormatContext* format = openMP4(input);
 +        if (!format)
 +            return false;
@@ -6726,7 +6748,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +            FloatSize size;
 +            if (stream->codecpar->codec_type == AVMEDIA_TYPE_VIDEO)
 +                size = FloatSize(stream->codecpar->width, stream->codecpar->height);
-+            Vector<uint8_t> data(packet->data, packet->size);
++            Vector<uint8_t> data(std::span { packet->data, static_cast<size_t>(packet->size) });
 +            auto sample = MediaSampleReel::create(WTF::move(data),
 +                MediaTime(pts * base.num, base.den), MediaTime(dts * base.num, base.den), MediaTime(duration * base.num, base.den),
 +                stream->id, packet->flags & AV_PKT_FLAG_KEY, size);
@@ -6769,7 +6791,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +}
 +#endif
 +
-+MediaSourcePrivate::AddStatus MediaSourcePrivateReel::addSourceBuffer(const ContentType& type, bool, RefPtr<SourceBufferPrivate>& outPrivate)
++MediaSourcePrivate::AddStatus MediaSourcePrivateReel::addSourceBuffer(const ContentType& type, const MediaSourceConfiguration&, RefPtr<SourceBufferPrivate>& outPrivate)
 +{
 +    MediaEngineSupportParameters parameters;
 +    parameters.isMediaSource = true;
@@ -6802,7 +6824,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +private:
 +    // riscos: GStreamer's MSE identifier, unused in this build (no GStreamer)
 +    MediaPlayerEnums::MediaEngineIdentifier identifier() const final { return MediaPlayerEnums::MediaEngineIdentifier::GStreamerMSE; }
-+    Ref<MediaPlayerPrivateInterface> createMediaEnginePlayer(MediaPlayer* player) const final { return adoptRef(*new MediaPlayerPrivateReelMSE(player)); }
++    Ref<MediaPlayerPrivateInterface> createMediaEnginePlayer(MediaPlayer& player) const final { return adoptRef(*new MediaPlayerPrivateReelMSE(&player)); }
 +    void getSupportedTypes(HashSet<String>& types) const final { MediaPlayerPrivateReelMSE::getSupportedTypes(types); }
 +    MediaPlayer::SupportsType supportsTypeAndCodecs(const MediaEngineSupportParameters& parameters) const final { return MediaPlayerPrivateReelMSE::supportsType(parameters); }
 +};
@@ -6877,7 +6899,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    info.supported = supported;
 +    info.smooth = supported && (hardware || !configuration.video);
 +    info.powerEfficient = info.smooth;
-+    info.supportedConfiguration = WTF::move(configuration);
++    info.configuration = WTF::move(configuration);
 +    callback(WTF::move(info));
 +}
 +
@@ -6892,8 +6914,6 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    MSE_LOG("player closed at %.3f s", m_lastTime.toDouble());
 +    m_timer.stop();
 +    closeCore();
-+    if (m_frame)
-+        cairo_surface_destroy(m_frame);
 +}
 +
 +void MediaPlayerPrivateReelMSE::load(const String&)
@@ -6908,7 +6928,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +}
 +#endif
 +
-+void MediaPlayerPrivateReelMSE::load(const URL&, const ContentType&, MediaSourcePrivateClient& client)
++void MediaPlayerPrivateReelMSE::load(const URL&, const LoadOptions&, MediaSourcePrivateClient& client)
 +{
 +    reelInstallHardwareDecoderCleanup();
 +    m_mediaSourcePrivate = MediaSourcePrivateReel::create(*this, client);
@@ -6950,7 +6970,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +
 +void MediaPlayerPrivateReelMSE::durationChanged()
 +{
-+    MSE_LOG("duration %.3f s", durationMediaTime().toDouble());
++    MSE_LOG("duration %.3f s", duration().toDouble());
 +    if (auto player = m_player.get())
 +        player->durationChanged();
 +}
@@ -6984,7 +7004,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +        sourceBuffer.startFeed();
 +        return;
 +    }
-+    restartFeeds(m_seeking ? m_seekTime : currentMediaTime());
++    restartFeeds(m_seeking ? m_seekTime : currentTime());
 +}
 +
 +void MediaPlayerPrivateReelMSE::restartFeeds(const MediaTime& time)
@@ -7138,7 +7158,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    case REELCORE_END:
 +        if (!m_ended) {
 +            m_ended = true;
-+            m_lastTime = durationMediaTime();
++            m_lastTime = duration();
 +            if (player)
 +                player->timeChanged();
 +        }
@@ -7213,21 +7233,21 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    return m_mediaSourcePrivate && m_mediaSourcePrivate->hasAudio();
 +}
 +
-+MediaTime MediaPlayerPrivateReelMSE::durationMediaTime() const
++MediaTime MediaPlayerPrivateReelMSE::duration() const
 +{
 +    return m_mediaSourcePrivate ? m_mediaSourcePrivate->duration() : MediaTime::zeroTime();
 +}
 +
-+MediaTime MediaPlayerPrivateReelMSE::currentMediaTime() const
++MediaTime MediaPlayerPrivateReelMSE::currentTime() const
 +{
 +    if (m_seeking)
 +        return m_seekTime;
 +    return m_lastTime;
 +}
 +
-+bool MediaPlayerPrivateReelMSE::currentMediaTimeMayProgress() const
++bool MediaPlayerPrivateReelMSE::timeIsProgressing() const
 +{
-+    return m_mediaSourcePrivate && m_mediaSourcePrivate->hasFutureTime(currentMediaTime());
++    return m_mediaSourcePrivate && m_mediaSourcePrivate->hasFutureTime(currentTime());
 +}
 +
 +void MediaPlayerPrivateReelMSE::seekToTarget(const SeekTarget& target)
@@ -7246,12 +7266,10 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +        // Start the streams again now: the flushes come as the SourceBuffers
 +        // enqueue from the seek's place
 +        restartFeeds(m_seekTime);
-+        m_mediaSourcePrivate->seekToTime(m_seekTime)->whenSettled(RunLoop::currentSingleton(), [this, weakThis] {
-+            if (!weakThis)
-+                return;
-+            m_seekEnqueued = true;
-+            m_timer.startOneShot(minimumTick);
-+        });
++        // 2.52: seekToTime is synchronous (it no longer returns a promise)
++        m_mediaSourcePrivate->seekToTime(m_seekTime);
++        m_seekEnqueued = true;
++        m_timer.startOneShot(minimumTick);
 +    });
 +}
 +
@@ -7281,17 +7299,17 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    applyVolume();
 +}
 +
-+MediaTime MediaPlayerPrivateReelMSE::maxMediaTimeSeekable() const
++MediaTime MediaPlayerPrivateReelMSE::maxTimeSeekable() const
 +{
-+    return durationMediaTime();
++    return duration();
 +}
 +
 +const PlatformTimeRanges& MediaPlayerPrivateReelMSE::seekable() const
 +{
 +    m_seekable.clear();
-+    auto duration = durationMediaTime();
-+    if (duration.isValid() && duration > MediaTime::zeroTime())
-+        m_seekable.add(MediaTime::zeroTime(), duration);
++    auto length = duration();
++    if (length.isValid() && length > MediaTime::zeroTime())
++        m_seekable.add(MediaTime::zeroTime(), length);
 +    return m_seekable;
 +}
 +
@@ -7330,25 +7348,22 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +        std::max(1, static_cast<int>(rect.height() * scale.height() + 0.5f)) };
 +    if (size.width() > 4096 || size.height() > 4096)
 +        size = size.shrunkTo({ 4096, 4096 });
-+    if (!m_frame || m_frameSize != size) {
-+        if (m_frame)
-+            cairo_surface_destroy(m_frame);
-+        m_frame = cairo_image_surface_create(CAIRO_FORMAT_RGB24, size.width(), size.height());
++    if (m_frameBitmap.isNull() || m_frameSize != size) {
++        // B,G,R,x bytes (reelcore's bgr = 1): Skia's BGRA, opaque
++        if (!m_frameBitmap.tryAllocPixels(SkImageInfo::Make(size.width(), size.height(), kBGRA_8888_SkColorType, kOpaque_SkAlphaType)))
++            return;
 +        m_frameSize = size;
 +        m_frameStale = true;
 +    }
-+    if (cairo_surface_status(m_frame) != CAIRO_STATUS_SUCCESS)
-+        return;
-+    if (m_frameStale) {
-+        cairo_surface_flush(m_frame);
-+        int drawn = reelcore_draw_pixels(m_core, cairo_image_surface_get_data(m_frame),
-+            cairo_image_surface_get_stride(m_frame), size.width(), size.height(), 1, 0);
-+        cairo_surface_mark_dirty(m_frame);
++    if (m_frameStale || !m_frame) {
++        int drawn = reelcore_draw_pixels(m_core, static_cast<uint8_t*>(m_frameBitmap.getPixels()),
++            m_frameBitmap.rowBytes(), size.width(), size.height(), 1, 0);
 +        if (drawn < 0)
 +            return;
++        m_frame = SkImages::RasterFromPixmapCopy(m_frameBitmap.pixmap());
 +        m_frameStale = false;
 +    }
-+    auto image = NativeImage::create(RefPtr<cairo_surface_t>(m_frame));
++    auto image = NativeImage::create(sk_sp<SkImage>(m_frame));
 +    if (!image)
 +        return;
 +    context.drawNativeImage(*image, rect, FloatRect(FloatPoint(), FloatSize(size)));
@@ -7360,7 +7375,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.h webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.h
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.h
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.h
-@@ -0,0 +1,174 @@
+@@ -0,0 +1,180 @@
 +/*
 + * Copyright (C) 2026 Andrew Youll
 + *
@@ -7393,9 +7408,11 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +
 +#if ENABLE(VIDEO) && ENABLE(MEDIA_SOURCE) && USE(REEL)
 +
++#include "DestinationColorSpace.h"
 +#include "MediaPlayerPrivate.h"
 +#include "PlatformTimeRanges.h"
-+#include <cairo.h>
++#include <skia/core/SkBitmap.h>
++#include <skia/core/SkImage.h>
 +#include <wtf/RunLoop.h>
 +#include <wtf/WeakPtr.h>
 +
@@ -7410,20 +7427,23 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    : public MediaPlayerPrivateInterface
 +    , public CanMakeWeakPtr<MediaPlayerPrivateReelMSE>
 +    , public RefCounted<MediaPlayerPrivateReelMSE> {
-+    WTF_MAKE_FAST_ALLOCATED;
++    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(MediaPlayerPrivateReelMSE);
 +public:
 +    explicit MediaPlayerPrivateReelMSE(MediaPlayer*);
 +    ~MediaPlayerPrivateReelMSE();
 +
-+    void ref() final { RefCounted::ref(); }
-+    void deref() final { RefCounted::deref(); }
++    void ref() const final { RefCounted::ref(); }
++    void deref() const final { RefCounted::deref(); }
++
++    // riscos: GStreamer's MSE type: unused in this build (no GStreamer)
++    constexpr MediaPlayerType mediaPlayerType() const final { return MediaPlayerType::GStreamerMSE; }
 +
 +    static void registerMediaEngine(MediaEngineRegistrar);
 +    static void getSupportedTypes(HashSet<String>&);
 +    static MediaPlayer::SupportsType supportsType(const MediaEngineSupportParameters&);
 +
 +    void load(const String&) final;
-+    void load(const URL&, const ContentType&, MediaSourcePrivateClient&) final;
++    void load(const URL&, const LoadOptions&, MediaSourcePrivateClient&) final;
 +#if ENABLE(MEDIA_STREAM)
 +    void load(MediaStreamPrivate&) final;
 +#endif
@@ -7438,11 +7458,11 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    bool hasVideo() const final;
 +    bool hasAudio() const final;
 +
-+    void setPageIsVisible(bool, String&&) final { }
++    void setPageIsVisible(bool) final { }
 +
-+    MediaTime durationMediaTime() const final;
-+    MediaTime currentMediaTime() const final;
-+    bool currentMediaTimeMayProgress() const final;
++    MediaTime duration() const final;
++    MediaTime currentTime() const final;
++    bool timeIsProgressing() const final;
 +    void seekToTarget(const SeekTarget&) final;
 +    bool seeking() const final { return m_seeking; }
 +
@@ -7456,7 +7476,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    MediaPlayer::NetworkState networkState() const final { return m_networkState; }
 +    MediaPlayer::ReadyState readyState() const final { return m_readyState; }
 +
-+    MediaTime maxMediaTimeSeekable() const final;
++    MediaTime maxTimeSeekable() const final;
 +    const PlatformTimeRanges& seekable() const final;
 +    const PlatformTimeRanges& buffered() const final;
 +    bool didLoadingProgress() const final { return false; }
@@ -7520,7 +7540,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    unsigned m_decodedBefore { 0 };
 +    unsigned m_droppedBefore { 0 };
 +
-+    cairo_surface_t* m_frame { nullptr };
++    SkBitmap m_frameBitmap;
++    sk_sp<SkImage> m_frame;
 +    IntSize m_frameSize;
 +    bool m_frameStale { true };
 +
@@ -7923,12 +7944,12 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Linux
 +    return devices.get();
 +}
 +
-+Ref<LinuxCameraSourceRISCOS> LinuxCameraSourceRISCOS::create(const CaptureDevice& device, MediaDeviceHashSalts&& salts, PageIdentifier page)
++Ref<LinuxCameraSourceRISCOS> LinuxCameraSourceRISCOS::create(const CaptureDevice& device, MediaDeviceHashSalts&& salts, std::optional<PageIdentifier> page)
 +{
 +    return adoptRef(*new LinuxCameraSourceRISCOS(device, WTF::move(salts), page));
 +}
 +
-+LinuxCameraSourceRISCOS::LinuxCameraSourceRISCOS(const CaptureDevice& device, MediaDeviceHashSalts&& salts, PageIdentifier page)
++LinuxCameraSourceRISCOS::LinuxCameraSourceRISCOS(const CaptureDevice& device, MediaDeviceHashSalts&& salts, std::optional<PageIdentifier> page)
 +    : RealtimeMediaSource(device, WTF::move(salts), page)
 +    , m_device(parseInteger<int>(StringView(device.persistentId()).substring(12)).value_or(0))
 +{
@@ -7953,9 +7974,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Linux
 +        // Ranges, not the one size it gives: a page's usual ideals (640 x 480
 +        // at 30) then fit, and a real camera comes before the test pattern
 +        // (WebKit picks the camera that fits best)
-+        capabilities.setWidth(CapabilityRange(160, 1920));
-+        capabilities.setHeight(CapabilityRange(120, 1080));
-+        capabilities.setFrameRate(CapabilityRange(1.0, 30.0));
++        capabilities.setWidth(LongCapabilityRange(160, 1920));
++        capabilities.setHeight(LongCapabilityRange(120, 1080));
++        capabilities.setFrameRate(DoubleCapabilityRange(1.0, 30.0));
 +        capabilities.setDeviceId(hashedId());
 +        m_capabilities = WTF::move(capabilities);
 +    }
@@ -8000,7 +8021,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Linux
 +        return;
 +    m_running = false;
 +    if (m_thread) {
-+        if (&Thread::current() != m_thread.get())
++        if (&Thread::currentSingleton() != m_thread.get())
 +            m_thread->waitForCompletion();
 +        m_thread = nullptr;
 +    }
@@ -8170,7 +8191,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Linux
 +        return;
 +    size_t stride = pictureSize.width() * 4;
 +    Vector<uint8_t> bgra(stride * pictureSize.height());
-+    uint8_t* out[1] = { bgra.data() };
++    uint8_t* out[1] = { bgra.mutableSpan().data() };
 +    int outStride[1] = { static_cast<int>(stride) };
 +    sws_scale(m_scaler, planes, strides, 0, pictureSize.height(), out, outStride);
 +    auto frame = VideoFrameRISCOS::create(MediaTime::createWithDouble((time - m_started).seconds()), pictureSize, WTF::move(bgra), stride);
@@ -8185,7 +8206,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Linux
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/LinuxCameraSourceRISCOS.h webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/LinuxCameraSourceRISCOS.h
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/LinuxCameraSourceRISCOS.h
 +++ webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/LinuxCameraSourceRISCOS.h
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,84 @@
 +/*
 + * riscos: a webcam under RISC OS for Linux. When RISC OS runs natively on
 + * Linux (NativeSupport loaded: Linux's device ioctls are passed through,
@@ -8224,15 +8245,13 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Linux
 +    // The cameras Linux has (none unless running natively), found once
 +    static const Vector<CaptureDevice>& cameras();
 +
-+    static Ref<LinuxCameraSourceRISCOS> create(const CaptureDevice&, MediaDeviceHashSalts&&, PageIdentifier);
++    static Ref<LinuxCameraSourceRISCOS> create(const CaptureDevice&, MediaDeviceHashSalts&&, std::optional<PageIdentifier>);
 +    ~LinuxCameraSourceRISCOS();
 +
-+    void ref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::ref(); }
-+    void deref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::deref(); }
-+    ThreadSafeWeakPtrControlBlock& controlBlock() const final { return ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::controlBlock(); }
++    WTF_ABSTRACT_THREAD_SAFE_REF_COUNTED_AND_CAN_MAKE_WEAK_PTR_IMPL;
 +
 +private:
-+    LinuxCameraSourceRISCOS(const CaptureDevice&, MediaDeviceHashSalts&&, PageIdentifier);
++    LinuxCameraSourceRISCOS(const CaptureDevice&, MediaDeviceHashSalts&&, std::optional<PageIdentifier>);
 +
 +    bool isCaptureSource() const final { return true; }
 +    CaptureDevice::DeviceType deviceType() const final { return CaptureDevice::DeviceType::Camera; }
@@ -8299,9 +8318,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Media
 +    // riscos: an identifier no other engine in this build uses
 +    MediaPlayerEnums::MediaEngineIdentifier identifier() const final { return MediaPlayerEnums::MediaEngineIdentifier::AVFoundationMediaStream; }
 +
-+    Ref<MediaPlayerPrivateInterface> createMediaEnginePlayer(MediaPlayer* player) const final
++    Ref<MediaPlayerPrivateInterface> createMediaEnginePlayer(MediaPlayer& player) const final
 +    {
-+        return adoptRef(*new MediaPlayerPrivateMediaStreamRISCOS(player));
++        return adoptRef(*new MediaPlayerPrivateMediaStreamRISCOS(&player));
 +    }
 +
 +    void getSupportedTypes(HashSet<String>&) const final { }
@@ -8333,7 +8352,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Media
 +}
 +
 +#if ENABLE(MEDIA_SOURCE)
-+void MediaPlayerPrivateMediaStreamRISCOS::load(const URL&, const ContentType&, MediaSourcePrivateClient&)
++void MediaPlayerPrivateMediaStreamRISCOS::load(const URL&, const LoadOptions&, MediaSourcePrivateClient&)
 +{
 +    setNetworkState(MediaPlayer::NetworkState::FormatError);
 +}
@@ -8524,14 +8543,14 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Media
 +{
 +    if (m_paused)
 +        return;
-+    m_playedBefore = currentMediaTime();
++    m_playedBefore = currentTime();
 +    m_paused = true;
 +    updateSound();
 +    if (auto player = m_player.get())
 +        player->playbackStateChanged();
 +}
 +
-+MediaTime MediaPlayerPrivateMediaStreamRISCOS::currentMediaTime() const
++MediaTime MediaPlayerPrivateMediaStreamRISCOS::currentTime() const
 +{
 +    if (m_paused)
 +        return m_playedBefore;
@@ -8562,7 +8581,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Media
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/MediaPlayerPrivateMediaStreamRISCOS.h webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/MediaPlayerPrivateMediaStreamRISCOS.h
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/MediaPlayerPrivateMediaStreamRISCOS.h
 +++ webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/MediaPlayerPrivateMediaStreamRISCOS.h
-@@ -0,0 +1,149 @@
+@@ -0,0 +1,152 @@
 +/*
 + * riscos: <video> and <audio> showing a MediaStream (srcObject): a camera
 + * preview, or the other side of a call. Each new picture from the stream's
@@ -8594,22 +8613,25 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Media
 +class MediaPlayerPrivateMediaStreamRISCOS final
 +    : public MediaPlayerPrivateInterface
 +    , public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<MediaPlayerPrivateMediaStreamRISCOS, WTF::DestructionThread::Main>
-+    , private MediaStreamPrivate::Observer
-+    , private MediaStreamTrackPrivate::Observer
++    , public MediaStreamPrivateObserver
++    , public MediaStreamTrackPrivateObserver
 +    , private RealtimeMediaSource::VideoFrameObserver {
-+    WTF_MAKE_FAST_ALLOCATED;
++    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(MediaPlayerPrivateMediaStreamRISCOS);
 +public:
 +    explicit MediaPlayerPrivateMediaStreamRISCOS(MediaPlayer*);
 +    ~MediaPlayerPrivateMediaStreamRISCOS();
 +
-+    void ref() final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::ref(); }
-+    void deref() final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::deref(); }
++    void ref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::ref(); }
++    void deref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::deref(); }
++
++    // riscos: GStreamer's type: unused in this build (no GStreamer)
++    constexpr MediaPlayerType mediaPlayerType() const final { return MediaPlayerType::GStreamer; }
 +
 +    static void registerMediaEngine(MediaEngineRegistrar);
 +
 +    void load(const String&) final;
 +#if ENABLE(MEDIA_SOURCE)
-+    void load(const URL&, const ContentType&, MediaSourcePrivateClient&) final;
++    void load(const URL&, const LoadOptions&, MediaSourcePrivateClient&) final;
 +#endif
 +    void load(MediaStreamPrivate&) final;
 +    void cancelLoad() final;
@@ -8623,10 +8645,10 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Media
 +    bool hasVideo() const final;
 +    bool hasAudio() const final;
 +
-+    void setPageIsVisible(bool, String&&) final { }
++    void setPageIsVisible(bool) final { }
 +
-+    MediaTime durationMediaTime() const final { return MediaTime::positiveInfiniteTime(); }
-+    MediaTime currentMediaTime() const final;
++    MediaTime duration() const final { return MediaTime::positiveInfiniteTime(); }
++    MediaTime currentTime() const final;
 +    void seekToTarget(const SeekTarget&) final { }
 +    bool seeking() const final { return false; }
 +
@@ -8855,12 +8877,12 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Netwo
 +    return CaptureDevice(deviceID, CaptureDevice::DeviceType::Camera, makeString("Network camera ("_s, String::fromUTF8(address->host.c_str()), ")"_s), emptyString(), true, true);
 +}
 +
-+Ref<NetworkCameraSourceRISCOS> NetworkCameraSourceRISCOS::create(const CaptureDevice& device, MediaDeviceHashSalts&& salts, PageIdentifier page)
++Ref<NetworkCameraSourceRISCOS> NetworkCameraSourceRISCOS::create(const CaptureDevice& device, MediaDeviceHashSalts&& salts, std::optional<PageIdentifier> page)
 +{
 +    return adoptRef(*new NetworkCameraSourceRISCOS(device, WTF::move(salts), page));
 +}
 +
-+NetworkCameraSourceRISCOS::NetworkCameraSourceRISCOS(const CaptureDevice& device, MediaDeviceHashSalts&& salts, PageIdentifier page)
++NetworkCameraSourceRISCOS::NetworkCameraSourceRISCOS(const CaptureDevice& device, MediaDeviceHashSalts&& salts, std::optional<PageIdentifier> page)
 +    : RealtimeMediaSource(device, WTF::move(salts), page)
 +{
 +    if (const char* value = cameraVariable())
@@ -8887,9 +8909,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Netwo
 +        // Ranges, not the one size it gives: a page's usual ideals (640 x 480
 +        // at 30) then fit, and a real camera comes before the test pattern
 +        // (WebKit picks the camera that fits best)
-+        capabilities.setWidth(CapabilityRange(160, 1920));
-+        capabilities.setHeight(CapabilityRange(120, 1080));
-+        capabilities.setFrameRate(CapabilityRange(1.0, 30.0));
++        capabilities.setWidth(LongCapabilityRange(160, 1920));
++        capabilities.setHeight(LongCapabilityRange(120, 1080));
++        capabilities.setFrameRate(DoubleCapabilityRange(1.0, 30.0));
 +        capabilities.setDeviceId(hashedId());
 +        m_capabilities = WTF::move(capabilities);
 +    }
@@ -8934,7 +8956,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Netwo
 +        return;
 +    m_running = false;
 +    if (m_thread) {
-+        if (&Thread::current() != m_thread.get())
++        if (&Thread::currentSingleton() != m_thread.get())
 +            m_thread->waitForCompletion();
 +        m_thread = nullptr;
 +    }
@@ -9066,9 +9088,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Netwo
 +            consumed = end;
 +        }
 +        if (newestStart != notFound)
-+            picture(data.data() + newestStart, newestEnd - newestStart);
++            picture(data.mutableSpan().data() + newestStart, newestEnd - newestStart);
 +        if (consumed)
-+            data.remove(0, consumed);
++            data.removeAt(0, consumed);
 +        // A stream that isn't pictures (a web page, say): don't grow for ever
 +        if (data.size() > 8 * 1024 * 1024)
 +            data.clear();
@@ -9104,7 +9126,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Netwo
 +        return;
 +    size_t stride = size2.width() * 4;
 +    Vector<uint8_t> bgra(stride * size2.height());
-+    uint8_t* out[1] = { bgra.data() };
++    uint8_t* out[1] = { bgra.mutableSpan().data() };
 +    int outStride[1] = { static_cast<int>(stride) };
 +    sws_scale(m_scaler, m_frame->data, m_frame->linesize, 0, size2.height(), out, outStride);
 +    if (size2 != m_size) {
@@ -9130,7 +9152,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Netwo
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/NetworkCameraSourceRISCOS.h webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/NetworkCameraSourceRISCOS.h
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/NetworkCameraSourceRISCOS.h
 +++ webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/NetworkCameraSourceRISCOS.h
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,84 @@
 +/*
 + * riscos: a phone (or any IP camera) as a getUserMedia() camera. Apps such
 + * as IP Webcam and DroidCam on Android offer the phone's camera on the
@@ -9174,15 +9196,13 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Netwo
 +    // The camera MiniBrowser$Camera names, if it's set to an http:// address
 +    static std::optional<CaptureDevice> camera();
 +
-+    static Ref<NetworkCameraSourceRISCOS> create(const CaptureDevice&, MediaDeviceHashSalts&&, PageIdentifier);
++    static Ref<NetworkCameraSourceRISCOS> create(const CaptureDevice&, MediaDeviceHashSalts&&, std::optional<PageIdentifier>);
 +    ~NetworkCameraSourceRISCOS();
 +
-+    void ref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::ref(); }
-+    void deref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::deref(); }
-+    ThreadSafeWeakPtrControlBlock& controlBlock() const final { return ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::controlBlock(); }
++    WTF_ABSTRACT_THREAD_SAFE_REF_COUNTED_AND_CAN_MAKE_WEAK_PTR_IMPL;
 +
 +private:
-+    NetworkCameraSourceRISCOS(const CaptureDevice&, MediaDeviceHashSalts&&, PageIdentifier);
++    NetworkCameraSourceRISCOS(const CaptureDevice&, MediaDeviceHashSalts&&, std::optional<PageIdentifier>);
 +
 +    bool isCaptureSource() const final { return true; }
 +    CaptureDevice::DeviceType deviceType() const final { return CaptureDevice::DeviceType::Camera; }
@@ -9392,7 +9412,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Realt
 +        }
 +        m_needKeyframe = false;
 +    }
-+    m_packet->data = data.data();
++    m_packet->data = data.mutableSpan().data();
 +    m_packet->size = data.size();
 +    int result = avcodec_send_packet(m_decoder, m_packet);
 +    m_packet->data = nullptr;
@@ -9412,7 +9432,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Realt
 +            continue;
 +        size_t stride = size.width() * 4;
 +        Vector<uint8_t> bgra(stride * size.height());
-+        uint8_t* out[1] = { bgra.data() };
++        uint8_t* out[1] = { bgra.mutableSpan().data() };
 +        int outStride[1] = { static_cast<int>(stride) };
 +        sws_scale(m_scaler, m_frame->data, m_frame->linesize, 0, size.height(), out, outStride);
 +        if (size != m_size) {
@@ -9563,7 +9583,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Realt
 +    }
 +    if (!openDecoder())
 +        return;
-+    m_packet->data = data.data();
++    m_packet->data = data.mutableSpan().data();
 +    m_packet->size = data.size();
 +    int result = avcodec_send_packet(m_decoder, m_packet);
 +    m_packet->data = nullptr;
@@ -9598,7 +9618,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Realt
 +            m_block[i * 2] = toSample(left * volume);
 +            m_block[i * 2 + 1] = toSample(right * volume);
 +        }
-+        play(m_block.data(), frames);
++        play(m_block.mutableSpan().data(), frames);
 +    }
 +}
 +
@@ -9819,7 +9839,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Realt
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/RealtimeIncomingSourcesRISCOS.h webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/RealtimeIncomingSourcesRISCOS.h
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/RealtimeIncomingSourcesRISCOS.h
 +++ webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/RealtimeIncomingSourcesRISCOS.h
-@@ -0,0 +1,175 @@
+@@ -0,0 +1,171 @@
 +/*
 + * riscos: the other side of a call, as MediaStreamTrack sources. Encoded
 + * pictures (H.264, VP8) and Opus packets come from the network
@@ -9856,9 +9876,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Realt
 +    static Ref<RealtimeIncomingVideoSourceRISCOS> create(String&& trackId);
 +    ~RealtimeIncomingVideoSourceRISCOS();
 +
-+    void ref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::ref(); }
-+    void deref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::deref(); }
-+    ThreadSafeWeakPtrControlBlock& controlBlock() const final { return ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::controlBlock(); }
++    WTF_ABSTRACT_THREAD_SAFE_REF_COUNTED_AND_CAN_MAKE_WEAK_PTR_IMPL;
 +
 +    // Any thread: a whole picture, as it came
 +    void decode(Codec, Vector<uint8_t>&&, uint32_t rtpTimestamp);
@@ -9905,9 +9923,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Realt
 +    static Ref<RealtimeIncomingAudioSourceRISCOS> create(String&& trackId);
 +    ~RealtimeIncomingAudioSourceRISCOS();
 +
-+    void ref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::ref(); }
-+    void deref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::deref(); }
-+    ThreadSafeWeakPtrControlBlock& controlBlock() const final { return ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::controlBlock(); }
++    WTF_ABSTRACT_THREAD_SAFE_REF_COUNTED_AND_CAN_MAKE_WEAK_PTR_IMPL;
 +
 +    // Any thread: an Opus packet
 +    void decode(Vector<uint8_t>&&, uint32_t rtpTimestamp);
@@ -10067,7 +10083,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Realt
 +
 +class NoAudioCapture final : public AudioCaptureFactory {
 +public:
-+    CaptureSourceOrError createAudioCaptureSource(const CaptureDevice& device, MediaDeviceHashSalts&& salts, const MediaConstraints*, PageIdentifier page) final
++    CaptureSourceOrError createAudioCaptureSource(const CaptureDevice& device, MediaDeviceHashSalts&& salts, const MediaConstraints*, std::optional<PageIdentifier> page) final
 +    {
 +        if (device.persistentId() != SilentMicrophoneRISCOS::deviceID)
 +            return noDevice();
@@ -10113,7 +10129,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Realt
 +
 +class NoVideoCapture final : public VideoCaptureFactory {
 +public:
-+    CaptureSourceOrError createVideoCaptureSource(const CaptureDevice& device, MediaDeviceHashSalts&& salts, const MediaConstraints*, PageIdentifier page) final
++    CaptureSourceOrError createVideoCaptureSource(const CaptureDevice& device, MediaDeviceHashSalts&& salts, const MediaConstraints*, std::optional<PageIdentifier> page) final
 +    {
 +        if (device.persistentId() == NetworkCameraSourceRISCOS::deviceID)
 +            return CaptureSourceOrError(NetworkCameraSourceRISCOS::create(device, WTF::move(salts), page));
@@ -10130,7 +10146,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Realt
 +
 +class NoDisplayCapture final : public DisplayCaptureFactory {
 +public:
-+    CaptureSourceOrError createDisplayCaptureSource(const CaptureDevice& device, MediaDeviceHashSalts&& salts, const MediaConstraints*, PageIdentifier page) final
++    CaptureSourceOrError createDisplayCaptureSource(const CaptureDevice& device, MediaDeviceHashSalts&& salts, const MediaConstraints*, std::optional<PageIdentifier> page) final
 +    {
 +        if (device.persistentId() != ScreenCaptureSourceRISCOS::deviceID)
 +            return noDevice();
@@ -10236,14 +10252,14 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Scree
 +    return IntSize(static_cast<int>(screen.width() * scale) & ~1, static_cast<int>(screen.height() * scale) & ~1);
 +}
 +
-+Ref<ScreenCaptureSourceRISCOS> ScreenCaptureSourceRISCOS::create(const CaptureDevice& device, MediaDeviceHashSalts&& salts, PageIdentifier page)
++Ref<ScreenCaptureSourceRISCOS> ScreenCaptureSourceRISCOS::create(const CaptureDevice& device, MediaDeviceHashSalts&& salts, std::optional<PageIdentifier> page)
 +{
 +    return adoptRef(*new ScreenCaptureSourceRISCOS(device, WTF::move(salts), page));
 +}
 +
-+ScreenCaptureSourceRISCOS::ScreenCaptureSourceRISCOS(const CaptureDevice& device, MediaDeviceHashSalts&& salts, PageIdentifier page)
++ScreenCaptureSourceRISCOS::ScreenCaptureSourceRISCOS(const CaptureDevice& device, MediaDeviceHashSalts&& salts, std::optional<PageIdentifier> page)
 +    : RealtimeMediaSource(device, WTF::move(salts), page)
-+    , m_timer(RunLoop::mainSingleton(), "ScreenCaptureSourceRISCOS::m_timer"_s, this, &ScreenCaptureSourceRISCOS::tick)
++    , m_timer(Ref { RunLoop::mainSingleton() }, "ScreenCaptureSourceRISCOS::m_timer"_s, this, &ScreenCaptureSourceRISCOS::tick)
 +    , m_queue(WorkQueue::create("Strada screen capture"_s))
 +{
 +    if (auto layout = screenLayout())
@@ -10272,9 +10288,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Scree
 +        supported.setSupportsDeviceId(true);
 +        RealtimeMediaSourceCapabilities capabilities(supported);
 +        auto size = scaledSize(m_screenSize);
-+        capabilities.setWidth(CapabilityRange(size.width(), size.width()));
-+        capabilities.setHeight(CapabilityRange(size.height(), size.height()));
-+        capabilities.setFrameRate(CapabilityRange(screenRate, screenRate));
++        capabilities.setWidth(LongCapabilityRange(size.width(), size.width()));
++        capabilities.setHeight(LongCapabilityRange(size.height(), size.height()));
++        capabilities.setFrameRate(DoubleCapabilityRange(screenRate, screenRate));
 +        capabilities.setDeviceId(hashedId());
 +        m_capabilities = WTF::move(capabilities);
 +    }
@@ -10364,7 +10380,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Scree
 +    Vector<uint8_t> bgra(stride * size.height());
 +    const uint8_t* in[1] = { layout->start };
 +    int inStride[1] = { layout->lineLength };
-+    uint8_t* out[1] = { bgra.data() };
++    uint8_t* out[1] = { bgra.mutableSpan().data() };
 +    int outStride[1] = { static_cast<int>(stride) };
 +    sws_scale(m_scaler, in, inStride, 0, screen.height(), out, outStride);
 +    // Opaque: the unused byte isn't alpha
@@ -10394,7 +10410,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Scree
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/ScreenCaptureSourceRISCOS.h webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/ScreenCaptureSourceRISCOS.h
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/ScreenCaptureSourceRISCOS.h
 +++ webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/ScreenCaptureSourceRISCOS.h
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,60 @@
 +/*
 + * riscos: getDisplayMedia()'s source, "RISC OS screen": the desktop as it is
 + * shown, read from screen memory (OS_ReadVduVariables gives where and how
@@ -10423,15 +10439,13 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Scree
 +class ScreenCaptureSourceRISCOS final : public RealtimeMediaSource, public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<ScreenCaptureSourceRISCOS, WTF::DestructionThread::MainRunLoop> {
 +public:
 +    static constexpr ASCIILiteral deviceID = "riscos-screen"_s;
-+    static Ref<ScreenCaptureSourceRISCOS> create(const CaptureDevice&, MediaDeviceHashSalts&&, PageIdentifier);
++    static Ref<ScreenCaptureSourceRISCOS> create(const CaptureDevice&, MediaDeviceHashSalts&&, std::optional<PageIdentifier>);
 +    ~ScreenCaptureSourceRISCOS();
 +
-+    void ref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::ref(); }
-+    void deref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::deref(); }
-+    ThreadSafeWeakPtrControlBlock& controlBlock() const final { return ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::controlBlock(); }
++    WTF_ABSTRACT_THREAD_SAFE_REF_COUNTED_AND_CAN_MAKE_WEAK_PTR_IMPL;
 +
 +private:
-+    ScreenCaptureSourceRISCOS(const CaptureDevice&, MediaDeviceHashSalts&&, PageIdentifier);
++    ScreenCaptureSourceRISCOS(const CaptureDevice&, MediaDeviceHashSalts&&, std::optional<PageIdentifier>);
 +
 +    bool isCaptureSource() const final { return true; }
 +    CaptureDevice::DeviceType deviceType() const final { return CaptureDevice::DeviceType::Screen; }
@@ -10485,14 +10499,14 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/TestP
 +static constexpr int patternHeight = 480;
 +static constexpr double patternRate = 15;
 +
-+Ref<TestPatternSourceRISCOS> TestPatternSourceRISCOS::create(const CaptureDevice& device, MediaDeviceHashSalts&& salts, PageIdentifier page)
++Ref<TestPatternSourceRISCOS> TestPatternSourceRISCOS::create(const CaptureDevice& device, MediaDeviceHashSalts&& salts, std::optional<PageIdentifier> page)
 +{
 +    return adoptRef(*new TestPatternSourceRISCOS(device, WTF::move(salts), page));
 +}
 +
-+TestPatternSourceRISCOS::TestPatternSourceRISCOS(const CaptureDevice& device, MediaDeviceHashSalts&& salts, PageIdentifier page)
++TestPatternSourceRISCOS::TestPatternSourceRISCOS(const CaptureDevice& device, MediaDeviceHashSalts&& salts, std::optional<PageIdentifier> page)
 +    : RealtimeMediaSource(device, WTF::move(salts), page)
-+    , m_timer(RunLoop::mainSingleton(), "TestPatternSourceRISCOS::m_timer"_s, this, &TestPatternSourceRISCOS::drawFrame)
++    , m_timer(Ref { RunLoop::mainSingleton() }, "TestPatternSourceRISCOS::m_timer"_s, this, &TestPatternSourceRISCOS::drawFrame)
 +{
 +    setSize({ patternWidth, patternHeight });
 +    setFrameRate(patternRate);
@@ -10507,9 +10521,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/TestP
 +        supported.setSupportsFrameRate(true);
 +        supported.setSupportsDeviceId(true);
 +        RealtimeMediaSourceCapabilities capabilities(supported);
-+        capabilities.setWidth(CapabilityRange(patternWidth, patternWidth));
-+        capabilities.setHeight(CapabilityRange(patternHeight, patternHeight));
-+        capabilities.setFrameRate(CapabilityRange(patternRate, patternRate));
++        capabilities.setWidth(LongCapabilityRange(patternWidth, patternWidth));
++        capabilities.setHeight(LongCapabilityRange(patternHeight, patternHeight));
++        capabilities.setFrameRate(DoubleCapabilityRange(patternRate, patternRate));
 +        capabilities.setDeviceId(hashedId());
 +        m_capabilities = WTF::move(capabilities);
 +    }
@@ -10554,7 +10568,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/TestP
 +{
 +    size_t stride = patternWidth * 4;
 +    Vector<uint8_t> data(stride * patternHeight);
-+    auto* surface = cairo_image_surface_create_for_data(data.data(), CAIRO_FORMAT_RGB24, patternWidth, patternHeight, stride);
++    auto* surface = cairo_image_surface_create_for_data(data.mutableSpan().data(), CAIRO_FORMAT_RGB24, patternWidth, patternHeight, stride);
 +    auto* cr = cairo_create(surface);
 +
 +    static const double bars[7][3] = { { 0.75, 0.75, 0.75 }, { 0.75, 0.75, 0 }, { 0, 0.75, 0.75 }, { 0, 0.75, 0 }, { 0.75, 0, 0.75 }, { 0.75, 0, 0 }, { 0, 0, 0.75 } };
@@ -10579,7 +10593,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/TestP
 +    cairo_move_to(cr, 24, patternHeight * 2 / 3 + 60);
 +    cairo_show_text(cr, "Strada (RISC OS) test pattern");
 +    auto seconds = (MonotonicTime::now() - m_started).seconds();
-+    auto text = makeString("frame ", m_frames, "   ", static_cast<int>(seconds / 60), ':', static_cast<int>(fmod(seconds, 60)) < 10 ? "0" : "", static_cast<int>(fmod(seconds, 60)));
++    auto text = makeString("frame "_s, m_frames, "   "_s, static_cast<int>(seconds / 60), ':', static_cast<int>(fmod(seconds, 60)) < 10 ? "0"_s : ""_s, static_cast<int>(fmod(seconds, 60)));
 +    cairo_set_font_size(cr, 28);
 +    cairo_move_to(cr, 24, patternHeight * 2 / 3 + 110);
 +    cairo_show_text(cr, text.utf8().data());
@@ -10595,12 +10609,12 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/TestP
 +    videoFrameAvailable(frame.get(), metadata);
 +}
 +
-+Ref<SilentMicrophoneRISCOS> SilentMicrophoneRISCOS::create(const CaptureDevice& device, MediaDeviceHashSalts&& salts, PageIdentifier page)
++Ref<SilentMicrophoneRISCOS> SilentMicrophoneRISCOS::create(const CaptureDevice& device, MediaDeviceHashSalts&& salts, std::optional<PageIdentifier> page)
 +{
 +    return adoptRef(*new SilentMicrophoneRISCOS(device, WTF::move(salts), page));
 +}
 +
-+SilentMicrophoneRISCOS::SilentMicrophoneRISCOS(const CaptureDevice& device, MediaDeviceHashSalts&& salts, PageIdentifier page)
++SilentMicrophoneRISCOS::SilentMicrophoneRISCOS(const CaptureDevice& device, MediaDeviceHashSalts&& salts, std::optional<PageIdentifier> page)
 +    : RealtimeMediaSource(device, WTF::move(salts), page)
 +{
 +}
@@ -10625,7 +10639,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/TestP
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/TestPatternSourceRISCOS.h webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/TestPatternSourceRISCOS.h
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/TestPatternSourceRISCOS.h
 +++ webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/TestPatternSourceRISCOS.h
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,68 @@
 +/*
 + * riscos: capture sources while RISC OS has no camera or microphone for
 + * the browser. getUserMedia() finds a camera, "RISC OS test pattern" (a
@@ -10649,14 +10663,12 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/TestP
 +class TestPatternSourceRISCOS final : public RealtimeMediaSource, public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<TestPatternSourceRISCOS, WTF::DestructionThread::MainRunLoop> {
 +public:
 +    static constexpr ASCIILiteral deviceID = "riscos-test-pattern"_s;
-+    static Ref<TestPatternSourceRISCOS> create(const CaptureDevice&, MediaDeviceHashSalts&&, PageIdentifier);
++    static Ref<TestPatternSourceRISCOS> create(const CaptureDevice&, MediaDeviceHashSalts&&, std::optional<PageIdentifier>);
 +
-+    void ref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::ref(); }
-+    void deref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::deref(); }
-+    ThreadSafeWeakPtrControlBlock& controlBlock() const final { return ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::controlBlock(); }
++    WTF_ABSTRACT_THREAD_SAFE_REF_COUNTED_AND_CAN_MAKE_WEAK_PTR_IMPL;
 +
 +private:
-+    TestPatternSourceRISCOS(const CaptureDevice&, MediaDeviceHashSalts&&, PageIdentifier);
++    TestPatternSourceRISCOS(const CaptureDevice&, MediaDeviceHashSalts&&, std::optional<PageIdentifier>);
 +
 +    bool isCaptureSource() const final { return true; }
 +    CaptureDevice::DeviceType deviceType() const final { return CaptureDevice::DeviceType::Camera; }
@@ -10678,14 +10690,12 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/TestP
 +class SilentMicrophoneRISCOS final : public RealtimeMediaSource, public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<SilentMicrophoneRISCOS, WTF::DestructionThread::MainRunLoop> {
 +public:
 +    static constexpr ASCIILiteral deviceID = "riscos-silence"_s;
-+    static Ref<SilentMicrophoneRISCOS> create(const CaptureDevice&, MediaDeviceHashSalts&&, PageIdentifier);
++    static Ref<SilentMicrophoneRISCOS> create(const CaptureDevice&, MediaDeviceHashSalts&&, std::optional<PageIdentifier>);
 +
-+    void ref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::ref(); }
-+    void deref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::deref(); }
-+    ThreadSafeWeakPtrControlBlock& controlBlock() const final { return ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::controlBlock(); }
++    WTF_ABSTRACT_THREAD_SAFE_REF_COUNTED_AND_CAN_MAKE_WEAK_PTR_IMPL;
 +
 +private:
-+    SilentMicrophoneRISCOS(const CaptureDevice&, MediaDeviceHashSalts&&, PageIdentifier);
++    SilentMicrophoneRISCOS(const CaptureDevice&, MediaDeviceHashSalts&&, std::optional<PageIdentifier>);
 +
 +    bool isCaptureSource() const final { return true; }
 +    CaptureDevice::DeviceType deviceType() const final { return CaptureDevice::DeviceType::Microphone; }
@@ -10701,7 +10711,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/TestP
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/VideoFrameRISCOS.cpp webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/VideoFrameRISCOS.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/VideoFrameRISCOS.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/VideoFrameRISCOS.cpp
-@@ -0,0 +1,198 @@
+@@ -0,0 +1,202 @@
 +/*
 + * riscos: BGRA video frames (VideoFrameRISCOS.h). Conversions to and from
 + * I420 by riscos-ffmpeg's libswscale.
@@ -10717,7 +10727,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Video
 +#include "ImageOrientation.h"
 +#include "NativeImage.h"
 +#include "PixelBuffer.h"
-+#include <cairo.h>
++#include <skia/core/SkData.h>
++#include <skia/core/SkImage.h>
 +
 +extern "C" {
 +#include <libswscale/swscale.h>
@@ -10760,7 +10771,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Video
 +        return nullptr;
 +    size_t stride = size.width() * 4;
 +    Vector<uint8_t> data(stride * size.height());
-+    uint8_t* out[1] = { data.data() };
++    uint8_t* out[1] = { data.mutableSpan().data() };
 +    int outStride[1] = { static_cast<int>(stride) };
 +    sws_scale(context, planes, strides, 0, size.height(), out, outStride);
 +    return create(time, size, WTF::move(data), stride);
@@ -10776,29 +10787,28 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Video
 +    auto* context = scaler(m_size, AV_PIX_FMT_BGRA, AV_PIX_FMT_YUV420P);
 +    if (!context)
 +        return;
-+    const uint8_t* in[1] = { m_data.data() };
++    const uint8_t* in[1] = { m_data.span().data() };
 +    int inStride[1] = { static_cast<int>(m_stride) };
-+    uint8_t* out[3] = { y.data(), u.data(), v.data() };
++    uint8_t* out[3] = { y.mutableSpan().data(), u.mutableSpan().data(), v.mutableSpan().data() };
 +    int outStride[3] = { w, cw, cw };
 +    sws_scale(context, in, inStride, 0, h, out, outStride);
 +}
 +
-+// A Cairo surface on the frame's own memory (RGB24: B,G,R,x bytes), which
-+// keeps the frame alive while Cairo has it
++// A Skia image on the frame's own memory (B,G,R,x bytes: BGRA, opaque),
++// which keeps the frame alive while Skia has it (2.52: Skia; was Cairo)
 +static RefPtr<NativeImage> nativeImageFor(const VideoFrameRISCOS& frame)
 +{
-+    auto* surface = cairo_image_surface_create_for_data(const_cast<uint8_t*>(frame.data()), CAIRO_FORMAT_RGB24,
-+        frame.size().width(), frame.size().height(), frame.stride());
-+    if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
-+        cairo_surface_destroy(surface);
++    if (frame.size().isEmpty())
 +        return nullptr;
-+    }
-+    static cairo_user_data_key_t key;
 +    const_cast<VideoFrameRISCOS&>(frame).ref();
-+    cairo_surface_set_user_data(surface, &key, const_cast<VideoFrameRISCOS*>(&frame), [](void* data) {
-+        static_cast<VideoFrameRISCOS*>(data)->deref();
-+    });
-+    return NativeImage::create(adoptRef(surface));
++    auto pixels = SkData::MakeWithProc(frame.data(), frame.stride() * frame.size().height(), [](const void*, void* context) {
++        static_cast<VideoFrameRISCOS*>(context)->deref();
++    }, const_cast<VideoFrameRISCOS*>(&frame));
++    auto info = SkImageInfo::Make(frame.size().width(), frame.size().height(), kBGRA_8888_SkColorType, kOpaque_SkAlphaType);
++    auto image = SkImages::RasterFromData(info, WTF::move(pixels), frame.stride());
++    if (!image)
++        return nullptr;
++    return NativeImage::create(WTF::move(image));
 +}
 +
 +void VideoFrameRISCOS::paint(GraphicsContext& context, const FloatRect& destination) const
@@ -10814,16 +10824,24 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Video
 +
 +RefPtr<VideoFrame> VideoFrame::fromNativeImage(NativeImage& image)
 +{
-+    auto* surface = image.platformImage().get();
-+    if (!surface || cairo_surface_get_type(surface) != CAIRO_SURFACE_TYPE_IMAGE)
++    auto& platformImage = image.platformImage();
++    if (!platformImage)
 +        return nullptr;
-+    cairo_surface_flush(surface);
-+    IntSize size(cairo_image_surface_get_width(surface), cairo_image_surface_get_height(surface));
-+    size_t stride = cairo_image_surface_get_stride(surface);
-+    auto* data = cairo_image_surface_get_data(surface);
-+    if (!data || size.isEmpty())
++    IntSize size(platformImage->width(), platformImage->height());
++    if (size.isEmpty())
 +        return nullptr;
-+    return VideoFrameRISCOS::create(MediaTime::invalidTime(), size, Vector<uint8_t>(std::span<const uint8_t>(data, stride * size.height())), stride);
++    size_t stride = size.width() * 4;
++    Vector<uint8_t> data(stride * size.height());
++    auto info = SkImageInfo::Make(size.width(), size.height(), kBGRA_8888_SkColorType, kPremul_SkAlphaType);
++    if (!platformImage->readPixels(nullptr, info, data.mutableSpan().data(), stride, 0, 0))
++        return nullptr;
++    return VideoFrameRISCOS::create(MediaTime::invalidTime(), size, WTF::move(data), stride);
++}
++
++RefPtr<NativeImage> VideoFrame::copyNativeImage() const
++{
++    // 2.52: GraphicsContext::drawVideoFrame paints through this
++    return nativeImageFor(VideoFrameRISCOS::from(const_cast<VideoFrame&>(*this)));
 +}
 +
 +static RefPtr<VideoFrame> fromRGB(std::span<const uint8_t> source, size_t width, size_t height, size_t stride, bool swap)
@@ -10833,7 +10851,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Video
 +    Vector<uint8_t> data(width * 4 * height);
 +    for (size_t y = 0; y < height; y++) {
 +        const uint8_t* in = source.data() + y * stride;
-+        uint8_t* out = data.data() + y * width * 4;
++        uint8_t* out = data.mutableSpan().data() + y * width * 4;
 +        for (size_t x = 0; x < width; x++, in += 4, out += 4) {
 +            out[0] = swap ? in[2] : in[0];
 +            out[1] = in[1];
@@ -10849,7 +10867,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Video
 +    auto& format = pixelBuffer->format();
 +    auto size = pixelBuffer->size();
 +    size_t stride = size.width() * 4;
-+    std::span<const uint8_t> bytes(pixelBuffer->bytes(), stride * size.height());
++    std::span<const uint8_t> bytes = pixelBuffer->bytes().first(stride * size.height());
 +    if (format.pixelFormat == PixelFormat::BGRA8 || format.pixelFormat == PixelFormat::BGRX8)
 +        return fromRGB(bytes, size.width(), size.height(), stride, false);
 +    if (format.pixelFormat == PixelFormat::RGBA8)
@@ -10892,10 +10910,6 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Video
 +    callback({ });
 +}
 +
-+void VideoFrame::paintInContext(GraphicsContext& context, const FloatRect& destination, const ImageOrientation&, bool)
-+{
-+    VideoFrameRISCOS::from(*this).paint(context, destination);
-+}
 +
 +} // namespace WebCore
 +
@@ -10941,7 +10955,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Video
 +
 +    IntSize size() const { return m_size; }
 +    size_t stride() const { return m_stride; }
-+    const uint8_t* data() const { return m_data.data(); }
++    const uint8_t* data() const { return m_data.span().data(); }
 +
 +    // Drawn into a rectangle of a page or canvas
 +    void paint(GraphicsContext&, const FloatRect&) const;
@@ -10949,7 +10963,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Video
 +    // The picture as I420 (for encoders), into buffers it sizes
 +    void toI420(Vector<uint8_t>& y, Vector<uint8_t>& u, Vector<uint8_t>& v) const;
 +
-+    FloatSize presentationSize() const final { return m_size; }
++    IntSize presentationSize() const final { return m_size; }
 +    uint32_t pixelFormat() const final { return formatBGRA; }
 +
 +private:
@@ -19288,3 +19302,229 @@ diff -ruN orig/webkitgtk-2.52.6/Source/ThirdParty/skia/include/private/base/SkFe
          #define SK_BUILD_FOR_UNIX
      #elif TARGET_OS_IPHONE || TARGET_IPHONE_SIMULATOR
          #define SK_BUILD_FOR_IOS
+diff -ruN orig/webkitgtk-2.52.6/Source/ThirdParty/skia/src/ports/SkMemory_malloc.cpp webkitgtk-2.52.6/Source/ThirdParty/skia/src/ports/SkMemory_malloc.cpp
+--- orig/webkitgtk-2.52.6/Source/ThirdParty/skia/src/ports/SkMemory_malloc.cpp
++++ webkitgtk-2.52.6/Source/ThirdParty/skia/src/ports/SkMemory_malloc.cpp
+@@ -126,7 +126,7 @@
+     #elif defined(SK_BUILD_FOR_ANDROID) && __ANDROID_API__ >= 17
+         completeSize = malloc_usable_size(addr);
+         SkASSERT(completeSize >= size);
+-    #elif defined(SK_BUILD_FOR_UNIX)
++    #elif defined(SK_BUILD_FOR_UNIX) && !defined(__riscos__) /* riscos: UnixLib has no malloc_usable_size: the size asked for */
+         completeSize = malloc_usable_size(addr);
+         SkASSERT(completeSize >= size);
+     #elif defined(SK_BUILD_FOR_WIN)
+diff -ruN orig/webkitgtk-2.52.6/Source/ThirdParty/skia/src/ports/SkOSFile_posix.cpp webkitgtk-2.52.6/Source/ThirdParty/skia/src/ports/SkOSFile_posix.cpp
+--- orig/webkitgtk-2.52.6/Source/ThirdParty/skia/src/ports/SkOSFile_posix.cpp
++++ webkitgtk-2.52.6/Source/ThirdParty/skia/src/ports/SkOSFile_posix.cpp
+@@ -121,7 +121,17 @@
+     if (fd < 0) {
+         return SIZE_MAX;
+     }
++#if defined(__riscos__)
++    // riscos: UnixLib has no pread: seek, read and put the file position back.
++    off_t saved = lseek(fd, 0, SEEK_CUR);
++    if (saved < 0 || lseek(fd, offset, SEEK_SET) < 0) {
++        return SIZE_MAX;
++    }
++    ssize_t bytesRead = read(fd, buffer, count);
++    lseek(fd, saved, SEEK_SET);
++#else
+     ssize_t bytesRead = pread(fd, buffer, count, offset);
++#endif
+     if (bytesRead < 0) {
+         return SIZE_MAX;
+     }
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/RTCStatsReport.h webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/RTCStatsReport.h
+--- orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/RTCStatsReport.h
++++ webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/RTCStatsReport.h
+@@ -107,7 +107,9 @@
+         Type type;
+         String id;
+     };
++#if !USE(LIBDATACHANNEL) // riscos: libdatachannel's stats are filled in field by field (GCC 16 also rejects the check inside the class)
+     static_assert(!std::is_default_constructible_v<Stats>);
++#endif
+ 
+     struct RtpStreamStats : Stats {
+ #if USE(LIBWEBRTC)
+@@ -121,7 +123,9 @@
+         String transportId;
+         String codecId;
+     };
++#if !USE(LIBDATACHANNEL) // riscos: libdatachannel's stats are filled in field by field (GCC 16 also rejects the check inside the class)
+     static_assert(!std::is_default_constructible_v<RtpStreamStats>);
++#endif
+ 
+     struct ReceivedRtpStreamStats : RtpStreamStats {
+ #if USE(LIBWEBRTC)
+@@ -134,7 +138,9 @@
+         std::optional<int64_t> packetsLost;
+         std::optional<double> jitter;
+     };
++#if !USE(LIBDATACHANNEL) // riscos: libdatachannel's stats are filled in field by field (GCC 16 also rejects the check inside the class)
+     static_assert(!std::is_default_constructible_v<ReceivedRtpStreamStats>);
++#endif
+ 
+     struct InboundRtpStreamStats : ReceivedRtpStreamStats {
+ #if USE(LIBWEBRTC)
+@@ -201,7 +207,9 @@
+         std::optional<uint32_t> rtxSsrc;
+         std::optional<uint32_t> fecSsrc;
+     };
++#if !USE(LIBDATACHANNEL) // riscos: libdatachannel's stats are filled in field by field (GCC 16 also rejects the check inside the class)
+     static_assert(!std::is_default_constructible_v<InboundRtpStreamStats>);
++#endif
+ 
+     struct RemoteInboundRtpStreamStats : ReceivedRtpStreamStats {
+ #if USE(LIBWEBRTC)
+@@ -216,7 +224,9 @@
+         std::optional<double> fractionLost;
+         std::optional<uint64_t> roundTripTimeMeasurements;
+     };
++#if !USE(LIBDATACHANNEL) // riscos: libdatachannel's stats are filled in field by field (GCC 16 also rejects the check inside the class)
+     static_assert(!std::is_default_constructible_v<RemoteInboundRtpStreamStats>);
++#endif
+ 
+     struct SentRtpStreamStats : RtpStreamStats {
+ #if USE(LIBWEBRTC)
+@@ -228,7 +238,9 @@
+         std::optional<uint32_t> packetsSent;
+         std::optional<uint64_t> bytesSent;
+     };
++#if !USE(LIBDATACHANNEL) // riscos: libdatachannel's stats are filled in field by field (GCC 16 also rejects the check inside the class)
+     static_assert(!std::is_default_constructible_v<SentRtpStreamStats>);
++#endif
+ 
+     enum class QualityLimitationReason {
+         None,
+@@ -273,7 +285,9 @@
+         std::optional<bool> active;
+         String scalabilityMode;
+     };
++#if !USE(LIBDATACHANNEL) // riscos: libdatachannel's stats are filled in field by field (GCC 16 also rejects the check inside the class)
+     static_assert(!std::is_default_constructible_v<OutboundRtpStreamStats>);
++#endif
+ 
+     struct RemoteOutboundRtpStreamStats : SentRtpStreamStats {
+ #if USE(LIBWEBRTC)
+@@ -289,7 +303,9 @@
+         std::optional<double> totalRoundTripTime;
+         std::optional<uint64_t> roundTripTimeMeasurements;
+     };
++#if !USE(LIBDATACHANNEL) // riscos: libdatachannel's stats are filled in field by field (GCC 16 also rejects the check inside the class)
+     static_assert(!std::is_default_constructible_v<RemoteOutboundRtpStreamStats>);
++#endif
+ 
+     struct DataChannelStats : Stats {
+ #if USE(LIBWEBRTC)
+@@ -307,7 +323,9 @@
+         std::optional<uint32_t> messagesReceived;
+         std::optional<uint64_t> bytesReceived;
+     };
++#if !USE(LIBDATACHANNEL) // riscos: libdatachannel's stats are filled in field by field (GCC 16 also rejects the check inside the class)
+     static_assert(!std::is_default_constructible_v<DataChannelStats>);
++#endif
+ 
+     enum class IceCandidatePairState {
+         Frozen,
+@@ -347,7 +365,9 @@
+         std::optional<uint32_t> packetsDiscardedOnSend;
+         std::optional<uint64_t> bytesDiscardedOnSend;
+     };
++#if !USE(LIBDATACHANNEL) // riscos: libdatachannel's stats are filled in field by field (GCC 16 also rejects the check inside the class)
+     static_assert(!std::is_default_constructible_v<IceCandidatePairStats>);
++#endif
+ 
+     struct IceCandidateStats : Stats {
+ #if USE(LIBWEBRTC)
+@@ -370,7 +390,9 @@
+         String usernameFragment;
+         std::optional<RTCIceTcpCandidateType> tcpType;
+     };
++#if !USE(LIBDATACHANNEL) // riscos: libdatachannel's stats are filled in field by field (GCC 16 also rejects the check inside the class)
+     static_assert(!std::is_default_constructible_v<IceCandidateStats>);
++#endif
+ 
+     struct CertificateStats : Stats {
+ #if USE(LIBWEBRTC)
+@@ -384,7 +406,9 @@
+         String base64Certificate;
+         String issuerCertificateId;
+     };
++#if !USE(LIBDATACHANNEL) // riscos: libdatachannel's stats are filled in field by field (GCC 16 also rejects the check inside the class)
+     static_assert(!std::is_default_constructible_v<CertificateStats>);
++#endif
+ 
+     enum class CodecType {
+         Encode,
+@@ -406,7 +430,9 @@
+         String sdpFmtpLine;
+         String implementation;
+     };
++#if !USE(LIBDATACHANNEL) // riscos: libdatachannel's stats are filled in field by field (GCC 16 also rejects the check inside the class)
+     static_assert(!std::is_default_constructible_v<CodecStats>);
++#endif
+ 
+     enum class DtlsRole : uint8_t {
+         Client,
+@@ -438,7 +464,9 @@
+         String srtpCipher;
+         std::optional<uint32_t> selectedCandidatePairChanges;
+     };
++#if !USE(LIBDATACHANNEL) // riscos: libdatachannel's stats are filled in field by field (GCC 16 also rejects the check inside the class)
+     static_assert(!std::is_default_constructible_v<TransportStats>);
++#endif
+ 
+     struct AudioPlayoutStats : Stats {
+ #if USE(LIBWEBRTC)
+@@ -454,7 +482,9 @@
+         std::optional<double> totalPlayoutDelay;
+         std::optional<uint64_t> totalSamplesCount;
+     };
++#if !USE(LIBDATACHANNEL) // riscos: libdatachannel's stats are filled in field by field (GCC 16 also rejects the check inside the class)
+     static_assert(!std::is_default_constructible_v<AudioPlayoutStats>);
++#endif
+ 
+     struct PeerConnectionStats : Stats {
+ #if USE(LIBWEBRTC)
+@@ -466,7 +496,9 @@
+         std::optional<uint32_t> dataChannelsOpened;
+         std::optional<uint32_t> dataChannelsClosed;
+     };
++#if !USE(LIBDATACHANNEL) // riscos: libdatachannel's stats are filled in field by field (GCC 16 also rejects the check inside the class)
+     static_assert(!std::is_default_constructible_v<PeerConnectionStats>);
++#endif
+ 
+     struct MediaSourceStats : Stats {
+ #if USE(LIBWEBRTC)
+@@ -479,7 +511,9 @@
+         String kind;
+         std::optional<bool> relayedSource;
+     };
++#if !USE(LIBDATACHANNEL) // riscos: libdatachannel's stats are filled in field by field (GCC 16 also rejects the check inside the class)
+     static_assert(!std::is_default_constructible_v<MediaSourceStats>);
++#endif
+ 
+     struct AudioSourceStats : MediaSourceStats {
+ #if USE(LIBWEBRTC)
+@@ -494,7 +528,9 @@
+         std::optional<double> echoReturnLoss;
+         std::optional<double> echoReturnLossEnhancement;
+     };
++#if !USE(LIBDATACHANNEL) // riscos: libdatachannel's stats are filled in field by field (GCC 16 also rejects the check inside the class)
+     static_assert(!std::is_default_constructible_v<AudioSourceStats>);
++#endif
+ 
+     struct VideoSourceStats : MediaSourceStats {
+ #if USE(LIBWEBRTC)
+@@ -508,7 +544,9 @@
+         std::optional<unsigned long> frames;
+         std::optional<double> framesPerSecond;
+     };
++#if !USE(LIBDATACHANNEL) // riscos: libdatachannel's stats are filled in field by field (GCC 16 also rejects the check inside the class)
+     static_assert(!std::is_default_constructible_v<VideoSourceStats>);
++#endif
+ 
+ private:
+     explicit RTCStatsReport(MapInitializer&&);

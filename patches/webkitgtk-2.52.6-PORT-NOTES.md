@@ -185,3 +185,13 @@ All measured on the Pi 4 through jscload, jsc 2.52 JSCOnly built with crossdev G
 - **Checks (Pi, jsc252n3, `work16/syms/jsc252-n3.elf`):** rxfuzz seeds 777, 4242, 31337 identical with the regexp JIT on and off; RegExp's per-block sums (`Oct.regexpd`) all as interpreted; `rep3` and `numuse` right with no exits.
 - **Full Octane (one run, 14:50): 3829** (this morning 3659; 2.44 GTK 3280, +17%). RegExp 755 (553; 2.44 595; Iris 773), RayTrace 5313, EarleyBoyer 4960, Gameboy 8928, Box2D 7213, Typescript 4339, PdfJS 3646, zlib 9829, NavierStokes 6512, Crypto 4281, Richards 4362, DeltaBlue 3442, Splay 1476 / 837, Mandreel 4269 / 4780, CodeLoad 3886.
 - Also in this commit: Skia treats RISC OS as Unix (`ThirdParty/skia/include/private/base/SkFeatures.h`: `__riscos__`; it chose SK_BUILD_FOR_MAC and wanted dispatch/dispatch.h).
+
+## Our files on 2.52's interfaces (2026-11-20, 15:45)
+140 files differ from stock (patch regenerated per notes/files.txt and checked: applies to stock 2.52.6 and gives the master tree byte for byte). Every RISC OS file the WebKitGTK build reached in stage 2 now compiles with GCC 16 test3; nothing dropped.
+- Skia: SkMemory_malloc.cpp (no malloc_usable_size on RISC OS), SkOSFile_posix.cpp (no pread in UnixLib: lseek/read/lseek, not atomic; a real pread in UnixLib-web is a follow-up).
+- RTCStatsReport.h: the 19 `!is_default_constructible` static_asserts off with USE(LIBDATACHANNEL) (GCC 16 rejects them inside the class).
+- Reel players (plain and MSE): AbstractRefCounted ref/deref, mediaPlayerType, load(URL, LoadOptions, MediaSourcePrivateClient&), MediaTime getters, Skia frames (SkBitmap filled by reelcore_draw_pixels, BGRA opaque, NativeImage from sk_sp<SkImage>); MSE setPlayer/player, synchronous seekToTime.
+- Audio: AudioDestination::create(CreationOptions), FFTFrame on spans.
+- VideoFrameRISCOS: copyNativeImage (SkData over the frame, ref held), no paintInContext.
+- Capture sources and centre: WTF_ABSTRACT_THREAD_SAFE_REF_COUNTED..., RunLoop::Timer(Ref<RunLoop>), Long/DoubleCapabilityRange, std::optional<PageIdentifier>; MediaStream player on MediaStreamPrivateObserver/MediaStreamTrackPrivateObserver.
+- libdatachannel: factory takes MediaEndpointConfiguration (applied at creation, as GStreamer's); set*DescriptionSucceeded pass maxMessageSize (262144, as our SCTP transport reports, when there is an SCTP section); WeakRef peer connection; LDCRtpSenderBackend ref-counted (RTCRtpSenderBackend is AbstractRefCounted); addTransceiver(kind) honours IgnoreNegotiationNeededFlag; emulatePlatformEvent gone; transport client renames; requestKeyFrame.
