@@ -135,3 +135,19 @@ Built with riscos-crossdev's optional toolchain gcc16-1.13-test1 (GCC 16.2.0, bi
 | NavierStokes | 3364 / 3360 | 3894 / 3911 |
 
 Still behind: EarleyBoyer -12%, RegExp -12%, NavierStokes -14%. Next: 2.44 built with GCC 16 (work16/jsc244-gcc16) to separate the compiler from WebKit's changes.
+
+### Compiler, not WebKit (2026-11-19, 22:30-00:50)
+2.44 built with GCC 16 (work16/jsc244-gcc16, same flags as 2.52's matched build) against the same 2.44 with GCC 10, two alternating runs each:
+
+| | 2.44 + GCC 16 | 2.44 + GCC 10 | 2.52 + GCC 16 |
+|---|---|---|---|
+| RayTrace | 4615 / 4587 | 5685 / 5157 | 5395 / 5133 |
+| EarleyBoyer | 5068 / 5243 | 5643 / 5774 | 5050 / 5120 |
+| RegExp | 617 / 614 | 677 / 674 | 588 / 582 |
+| Splay / Latency | 1731 / 1011, 1747 / 1014 | 1825 / 1056, 1843 / 1101 | 1750 / 1001, 1769 / 1020 |
+| NavierStokes | 3900 / 3922 | 3963 / 3940 | 3364 / 3360 |
+
+- **GCC 16 makes JSC's C++ 5-15% slower than GCC 10** (RayTrace -15%, EarleyBoyer -10%, RegExp -9%, Splay -5%). With the compiler the same, 2.52 is level with 2.44 on EarleyBoyer and Splay and ahead on RayTrace; RegExp -5%.
+- **NavierStokes -14% is 2.52's own** (GCC 16 doesn't change it on 2.44).
+- GCC 16's defaults against GCCSDK GCC 10 at -O3 (`-Q --help=optimizers,params,target`): `-fira-region` and `-ftree-cselim` give byte-identical code on a JSC unified source; `-frename-registers -fweb` (on in GCC 10, off in 16) change it.
+- **`USE_CXX_STDLIB_ASSERTIONS=OFF` (no `_GLIBCXX_ASSERTIONS`, which 2.52's OptionsCommon.cmake turns on and 2.44 never had) makes jsc abort at start** in BuiltinExecutables::createExecutable (UnixLib reports "stack overflow"), with and without `-frename-registers -fweb` (work16/jsc-jit-build-na, -nx). WebKit's sources don't test the macro, so something behaves differently with the checks gone (undefined behaviour or a GCC 16 code generation problem); not followed up. Keep the assertions on.
