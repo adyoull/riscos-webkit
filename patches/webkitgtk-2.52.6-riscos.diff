@@ -454,7 +454,19 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/jsc.cpp webkitgtk-2.52.6/S
  #if OS(DARWIN) || OS(LINUX)
  static size_t memoryLimit;
  
-@@ -3586,6 +3646,24 @@
+@@ -3582,10 +3642,36 @@
+     startTimeoutTimer(timeoutDuration);
+ }
+ 
++#if OS(RISCOS)
++// riscos: the C heap (so the GC's blocks) in a dynamic area, as the browser
++// has it (MiniBrowser main.c), not in the WimpSlot: on RISC OS on Linux a
++// task switch maps the slot afresh, and every slot page touched afterwards
++// faults in again (handoffs/2026-11-10-rol-task-switch-refaults-slot.md).
++const char * const __dynamic_da_name = "JSC Heap";
++#endif
++
+ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
  
  int main(int argc, char** argv)
  {
@@ -694,6 +706,21 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/Options.cpp webkit
      Options::maximumFunctionForClosureCallInlineCandidateBytecodeCostForDFG() = 68;
      Options::maximumInliningCallerBytecodeCost() = 9912;
      Options::maximumInliningDepth() = 8;
+@@ -910,6 +944,14 @@
+     if (Options::useLOLJIT())
+         Options::forceOSRExitToLLInt() = true;
+ 
++#if OS(RISCOS) && USE(JSVALUE32_64)
++    // riscos: JSValues are read and written without atomics here
++    // (JSCJSValue.h), which is only safe with no compiler thread or
++    // concurrent GC touching them: keep both off whatever JSC_ options say.
++    Options::useConcurrentJIT() = false;
++    Options::useConcurrentGC() = false;
++#endif
++
+     if (!Options::useConcurrentGC())
+         Options::collectContinuously() = false;
+ 
 diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/shell/CMakeLists.txt webkitgtk-2.52.6/Source/JavaScriptCore/shell/CMakeLists.txt
 --- orig/webkitgtk-2.52.6/Source/JavaScriptCore/shell/CMakeLists.txt
 +++ webkitgtk-2.52.6/Source/JavaScriptCore/shell/CMakeLists.txt
@@ -10956,6 +10983,66 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mediastream/riscos/Video
 +} // namespace WebCore
 +
 +#endif // ENABLE(VIDEO) && USE(REEL)
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mock/MockRealtimeAudioSource.cpp webkitgtk-2.52.6/Source/WebCore/platform/mock/MockRealtimeAudioSource.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/platform/mock/MockRealtimeAudioSource.cpp
++++ webkitgtk-2.52.6/Source/WebCore/platform/mock/MockRealtimeAudioSource.cpp
+@@ -53,22 +53,11 @@
+ namespace WebCore {
+ 
+ #if !PLATFORM(MAC) && !PLATFORM(IOS_FAMILY) && !USE(GSTREAMER)
+-CaptureSourceOrError MockRealtimeAudioSource::create(String&& deviceID, String&& name, MediaDeviceHashSalts&& hashSalts, const MediaConstraints* constraints, std::optional<PageIdentifier>)
++CaptureSourceOrError MockRealtimeAudioSource::create(String&&, AtomString&&, MediaDeviceHashSalts&&, const MediaConstraints*, std::optional<PageIdentifier>)
+ {
+-#ifndef NDEBUG
+-    auto device = MockRealtimeMediaSourceCenter::mockDeviceWithPersistentID(deviceID);
+-    ASSERT(device);
+-    if (!device)
+-        return { "No mock microphone device"_s };
+-#endif
+-
+-    auto source = adoptRef(*new MockRealtimeAudioSource(WTF::move(deviceID), WTF::move(name), WTF::move(hashSalts)));
+-    if (constraints) {
+-        if (auto error = source->applyConstraints(*constraints))
+-            return CaptureSourceOrError({ WTF::move(error->invalidConstraint), MediaAccessDenialReason::InvalidConstraint });
+-    }
+-
+-    return CaptureSourceOrError(WTF::move(source));
++    // riscos: this port-independent version is out of date upstream (only
++    // Cocoa and GStreamer have mock sources); no mock microphone here
++    return CaptureSourceOrError { CaptureSourceError { "No mock microphone device"_s, MediaAccessDenialReason::NoCaptureDevices } };
+ }
+ #endif
+ 
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/mock/MockRealtimeVideoSource.cpp webkitgtk-2.52.6/Source/WebCore/platform/mock/MockRealtimeVideoSource.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/platform/mock/MockRealtimeVideoSource.cpp
++++ webkitgtk-2.52.6/Source/WebCore/platform/mock/MockRealtimeVideoSource.cpp
+@@ -59,22 +59,11 @@
+ namespace WebCore {
+ 
+ #if !PLATFORM(MAC) && !PLATFORM(IOS_FAMILY) && !USE(GSTREAMER)
+-CaptureSourceOrError MockRealtimeVideoSource::create(String&& deviceID, AtomString&& name, MediaDeviceHashSalts&& hashSalts, const MediaConstraints* constraints, std::optional<PageIdentifier> pageIdentifier)
++CaptureSourceOrError MockRealtimeVideoSource::create(String&&, AtomString&&, MediaDeviceHashSalts&&, const MediaConstraints*, std::optional<PageIdentifier>)
+ {
+-#ifndef NDEBUG
+-    auto device = MockRealtimeMediaSourceCenter::mockDeviceWithPersistentID(deviceID);
+-    ASSERT(device);
+-    if (!device)
+-        return { "No mock camera device"_s };
+-#endif
+-
+-    auto source = adoptRef(*new MockRealtimeVideoSource(WTF::move(deviceID), WTF::move(name), WTF::move(hashSalts), pageIdentifier));
+-    if (constraints) {
+-        if (auto error = source->applyConstraints(*constraints))
+-            return CaptureSourceOrError({ WTF::move(error->invalidConstraint), MediaAccessDenialReason::InvalidConstraint });
+-    }
+-
+-    return CaptureSourceOrError(RealtimeVideoSource::create(WTF::move(source)));
++    // riscos: this port-independent version is out of date upstream (only
++    // Cocoa and GStreamer have mock sources); no mock camera here
++    return CaptureSourceOrError { CaptureSourceError { "No mock camera device"_s, MediaAccessDenialReason::NoCaptureDevices } };
+ }
+ #endif
+ 
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/network/soup/SoupNetworkSession.cpp webkitgtk-2.52.6/Source/WebCore/platform/network/soup/SoupNetworkSession.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/network/soup/SoupNetworkSession.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/network/soup/SoupNetworkSession.cpp
@@ -11170,7 +11257,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/unix/SharedMemoryUnix.cp
 +    while (total > 256 * MB && !mappings.isEmpty()) {
 +        total -= mappings[0].size;
 +        munmap(mappings[0].address, mappings[0].size);
-+        mappings.remove(0);
++        mappings.removeAt(0);
 +    }
 +    mappings.append({ fd, address, size, now + howLong });
 +}
@@ -11185,7 +11272,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/unix/SharedMemoryUnix.cp
 +        if (mappings[i].fd == fd) {
 +            address = mappings[i].address;
 +            size = mappings[i].size;
-+            mappings.remove(i);
++            mappings.removeAt(i);
 +            return true;
 +        }
 +    }
@@ -19058,6 +19145,25 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/heap/Heap.cpp webkitgtk-2.
          return GrowthMode::Aggressive;
      return GrowthMode::Default;
  }
+@@ -1956,7 +1960,18 @@
+                 visitorsToUpdate.takeLast();
+             }
+         }
++#if OS(RISCOS)
++        // riscos: no yield. With one marker and no concurrent GC the
++        // visitor still locked is the collector's own (this thread holds
++        // it), so the 40 yields only wait; each gave the processor to
++        // whatever other thread could run, for up to its whole time slice
++        // (Octane EarleyBoyer: 5.5 s of 19 s here, 147 eden collections).
++        // After the countdown the visitors are updated without the lock,
++        // as upstream does when the lock stays taken.
++        break;
++#else
+         Thread::yield();
++#endif
+     }
+     
+     for (SlotVisitor* visitor : visitorsToUpdate)
 diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/yarr/YarrJITRegisters.h webkitgtk-2.52.6/Source/JavaScriptCore/yarr/YarrJITRegisters.h
 --- orig/webkitgtk-2.52.6/Source/JavaScriptCore/yarr/YarrJITRegisters.h
 +++ webkitgtk-2.52.6/Source/JavaScriptCore/yarr/YarrJITRegisters.h
@@ -19539,3 +19645,43 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/loader/DocumentLoader.cpp webkitg
  #include "DocumentParser.h"
  #include "DocumentPrefetcher.h"
  #include "DocumentQuirks.h"
+diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/JSCJSValue.h webkitgtk-2.52.6/Source/JavaScriptCore/runtime/JSCJSValue.h
+--- orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/JSCJSValue.h
++++ webkitgtk-2.52.6/Source/JavaScriptCore/runtime/JSCJSValue.h
+@@ -184,7 +184,14 @@
+     /* read a JSValue from storage not owned by this thread
+      * on 64-bit ports, or when JIT is not enabled, equivalent to
+      * JSValue::decode(*ptr) */
+-#if USE(JSVALUE64) || !ENABLE(CONCURRENT_JS)
++// riscos: plain loads and stores of JSValues. The 32-bit forms below exist
++// for a JIT compiler thread or a concurrent GC reading values while the
++// mutator writes them; on RISC OS both are always off (Options.cpp forces
++// them off after the environment is read), so nothing reads a value while
++// another thread writes it. The atomic forms cost two dmb barriers and an
++// ldrexd for every read (every slot the GC marks: Splay spent ~89% of its
++// time in GC on a Pi 4) and two barriers for every write.
++#if USE(JSVALUE64) || !ENABLE(CONCURRENT_JS) || OS(RISCOS)
+     static JSValue decodeConcurrent(const EncodedJSValue*);
+ #else
+     static JSValue decodeConcurrent(const volatile EncodedJSValue*);
+@@ -1342,7 +1349,7 @@
+     JSValue m_value;
+ };
+ 
+-#if USE(JSVALUE64) || !ENABLE(CONCURRENT_JS)
++#if USE(JSVALUE64) || !ENABLE(CONCURRENT_JS) || OS(RISCOS) // riscos: see decodeConcurrent's declaration
+ 
+ ALWAYS_INLINE JSValue JSValue::decodeConcurrent(const EncodedJSValue* encodedJSValue)
+ {
+diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/WriteBarrier.h webkitgtk-2.52.6/Source/JavaScriptCore/runtime/WriteBarrier.h
+--- orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/WriteBarrier.h
++++ webkitgtk-2.52.6/Source/JavaScriptCore/runtime/WriteBarrier.h
+@@ -168,7 +168,7 @@
+ 
+     JSValue get() const
+     {
+-#if USE(JSVALUE64) || !ENABLE(CONCURRENT_JS)
++#if USE(JSVALUE64) || !ENABLE(CONCURRENT_JS) || OS(RISCOS) // riscos: plain loads (JSCJSValue.h)
+         return JSValue::decode(m_value);
+ #else
+         return JSValue::decodeConcurrent(&m_value);
