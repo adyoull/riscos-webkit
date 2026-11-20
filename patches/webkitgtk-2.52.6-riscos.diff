@@ -19230,3 +19230,19 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/disassembler/Disassembler.
  }
  
  void registerLabel(void* thunkAddress, CString&& label)
+diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/CurrentTime.cpp webkitgtk-2.52.6/Source/WTF/wtf/CurrentTime.cpp
+--- orig/webkitgtk-2.52.6/Source/WTF/wtf/CurrentTime.cpp
++++ webkitgtk-2.52.6/Source/WTF/wtf/CurrentTime.cpp
+@@ -306,7 +306,11 @@
+     return fromMachAbsoluteTime(mach_absolute_time());
+ #elif OS(FUCHSIA)
+     return fromRawSeconds(zx_clock_get_monotonic() / static_cast<double>(ZX_SEC(1)));
+-#elif OS(LINUX) || OS(FREEBSD) || OS(OPENBSD) || OS(NETBSD)
++#elif OS(LINUX) || OS(FREEBSD) || OS(OPENBSD) || OS(NETBSD) || OS(RISCOS)
++    // riscos: UnixLib's CLOCK_MONOTONIC is one Linux call on RISC OS on Linux and
++    // the HAL counter natively; the fallback below reads CLOCK_REALTIME (OS_Word 14
++    // and 64-bit divisions): ~12% of EarleyBoyer in the JSCOnly jsc (CodeBlock age
++    // checks every collection). GLib builds already get here through g_get_monotonic_time.
+     struct timespec ts { };
+     clock_gettime(CLOCK_MONOTONIC, &ts);
+     return fromRawSeconds(static_cast<double>(ts.tv_sec) + ts.tv_nsec / 1.0e9);
