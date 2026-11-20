@@ -4126,17 +4126,6 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/PlatformGTK.cmake webkitgtk-2.52.
 +        platform/mediastream/riscos/RealtimeMediaSourceCenterRISCOS.cpp
 +    )
 +endif ()
-diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/css/SelectorCheckerTestFunctions.h webkitgtk-2.52.6/Source/WebCore/css/SelectorCheckerTestFunctions.h
---- orig/webkitgtk-2.52.6/Source/WebCore/css/SelectorCheckerTestFunctions.h
-+++ webkitgtk-2.52.6/Source/WebCore/css/SelectorCheckerTestFunctions.h
-@@ -439,6 +439,7 @@
-     if (&element != element.document().fullscreen().fullscreenElement())
-         return false;
- 
-+#if ENABLE(VIDEO)
-     auto* mediaElement = dynamicDowncast<HTMLMediaElement>(element);
-     return mediaElement && mediaElement->fullscreenMode() == HTMLMediaElementEnums::VideoFullscreenModeInWindow;
- #else
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/html/HTMLCanvasElement.cpp webkitgtk-2.52.6/Source/WebCore/html/HTMLCanvasElement.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/html/HTMLCanvasElement.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/html/HTMLCanvasElement.cpp
@@ -19528,3 +19517,25 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/RTCStatsRepor
  
  private:
      explicit RTCStatsReport(MapInitializer&&);
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/accessibility/AXCoreObject.h webkitgtk-2.52.6/Source/WebCore/accessibility/AXCoreObject.h
+--- orig/webkitgtk-2.52.6/Source/WebCore/accessibility/AXCoreObject.h
++++ webkitgtk-2.52.6/Source/WebCore/accessibility/AXCoreObject.h
+@@ -78,7 +78,8 @@
+ 
+ typedef WebCore::AccessibilityObjectAtspi AccessibilityObjectWrapper;
+ 
+-#elif PLATFORM(PLAYSTATION) || PLATFORM(HAIKU)
++#elif PLATFORM(PLAYSTATION) || PLATFORM(HAIKU) || OS(RISCOS)
++// riscos: GTK without AT-SPI (no D-Bus): an empty wrapper, as PlayStation's
+ class AccessibilityObjectWrapper : public RefCounted<AccessibilityObjectWrapper> { };
+ #else
+ class AccessibilityObjectWrapper;
+@@ -1399,7 +1400,7 @@
+     RetainPtr<WebAccessibilityObjectWrapper> m_wrapper;
+ #elif PLATFORM(WIN)
+     COMPtr<AccessibilityObjectWrapper> m_wrapper;
+-#elif PLATFORM(PLAYSTATION) || PLATFORM(HAIKU)
++#elif PLATFORM(PLAYSTATION) || PLATFORM(HAIKU) || OS(RISCOS)
+     RefPtr<AccessibilityObjectWrapper> m_wrapper;
+ #elif USE(ATSPI)
+     RefPtr<AccessibilityObjectAtspi> m_wrapper;
