@@ -19685,3 +19685,36 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/WriteBarrier.h web
          return JSValue::decode(m_value);
  #else
          return JSValue::decodeConcurrent(&m_value);
+diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/dfg/DFGFixupPhase.cpp webkitgtk-2.52.6/Source/JavaScriptCore/dfg/DFGFixupPhase.cpp
+--- orig/webkitgtk-2.52.6/Source/JavaScriptCore/dfg/DFGFixupPhase.cpp
++++ webkitgtk-2.52.6/Source/JavaScriptCore/dfg/DFGFixupPhase.cpp
+@@ -4010,6 +4010,29 @@
+                 return;
+             }
+ 
++#if USE(JSVALUE32_64)
++            // riscos: with no Int52 on 32-bit, an Int32-predicted child whose
++            // ToNumber had once given a double (an integral one: Octane
++            // Crypto's this.t++ in bnpFromString) became a double here, was
++            // boxed again as a double JSValue (ValueRep), and the Int32 add
++            // that used it failed its check every time (27,600 exits a run,
++            // never reoptimized: "Uncountable"). 64-bit ports keep it whole
++            // as Int52. Take it as an int32 instead, converting a double
++            // that is a whole number; if one isn't, the conversion exits and
++            // the recompiled code keeps the double.
++            if (node->child1()->shouldSpeculateInt32()
++                && !m_graph.hasExitSite(node->origin.semantic, Overflow)
++                && !m_graph.hasExitSite(node->origin.semantic, NegativeZero)) {
++                fixEdge<DoubleRepUse>(node->child1());
++                node->setOp(DoubleAsInt32);
++                if (bytecodeCanIgnoreNegativeZero(node->arithNodeFlags()))
++                    node->setArithMode(Arith::CheckOverflow);
++                else
++                    node->setArithMode(Arith::CheckOverflowAndNegativeZero);
++                return;
++            }
++#endif
++
+             fixEdge<DoubleRepUse>(node->child1());
+             node->convertToIdentity();
+             node->setResult(NodeResultDouble);
