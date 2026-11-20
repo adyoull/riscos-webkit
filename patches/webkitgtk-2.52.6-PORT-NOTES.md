@@ -206,3 +206,4 @@ Profiles (Pi 4, jsc252n3, UnixLib$Profile): Splay ~90% of its time in GC (15 col
 - (19:40) DFGFixupPhase ToNumber/ToNumeric on 32-bit: an Int32-predicted child with a double-result profile becomes DoubleAsInt32 (as the jpeg2000 case) instead of a DoubleRep that ValueRep re-boxed for an Int32 add which then failed every time (Crypto bnpFromString bc#222, 27,600 Uncountable exits). Crypto 4589 -> 4669 (two runs each, jsc252g3), results right.
 - Full Octane, jsc252g3 (one run): 4558 (g2 4609; Crypto alone varies 4300-5100 between runs).
 - Tried, not kept: DFG inlining limits 120/100 (Linux 32-bit tuning has 77/68): Richards +8%, Crypto +14%, Typescript -12%, RegExp -7%, total 4535 vs 4558.
+- (19:40) SkOSFile_posix.cpp stock again: riscos-unixlib-web W41 has pread (atomic between threads; the lseek/read/lseek stand-in wasn't).

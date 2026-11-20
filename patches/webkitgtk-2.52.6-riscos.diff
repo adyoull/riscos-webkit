@@ -11,7 +11,16 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/assembler/ARMv7Assembler.h
  #include <stdint.h>
  
  namespace JSC {
-@@ -706,7 +709,7 @@
+@@ -638,6 +641,8 @@
+         OP_VMRS         = 0xEEB0,
+         OP_VNEG_T2      = 0xEEB0,
+         OP_VSQRT_T1     = 0xEEB0,
++        OP_VRINT_ANPM_T1 = 0xFEB0, // riscos: ARMv8 AArch32 VRINTA/N/P/M
++        OP_VRINTZ_T1    = 0xEEB0, // riscos: ARMv8 AArch32 VRINTZ
+         OP_VCVTSD_T1    = 0xEEB0,
+         OP_VCVTDS_T1    = 0xEEB0,
+         OP_VAND_T1      = 0xEF00,
+@@ -706,7 +711,7 @@
          OP_MLA_T1       = 0xFB00,
          OP_SMULL_T1     = 0xFB80,
          OP_UMULL_T1     = 0xFBA0,
@@ -20,7 +29,15 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/assembler/ARMv7Assembler.h
          OP_SDIV_T1      = 0xFB90,
          OP_UDIV_T1      = 0xFBB0,
  #endif
-@@ -1507,7 +1510,7 @@
+@@ -738,6 +743,7 @@
+         OP_VNEG_T2b      = 0x0A40,
+         OP_VSUB_T2b      = 0x0A40,
+         OP_VSQRT_T1b     = 0x0A40,
++        OP_VRINT_T1b     = 0x0A40, // riscos
+         OP_VCVTSD_T1b    = 0x0A40,
+         OP_VCVTDS_T1b    = 0x0A40,
+         OP_VSTMIAb       = 0x0B00,
+@@ -1507,7 +1513,7 @@
          m_formatter.twoWordOp5i6Imm4Reg4EncodedImm(OP_MOV_imm_T3, imm.m_value.imm4, rd, imm);
      }
      
@@ -29,7 +46,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/assembler/ARMv7Assembler.h
      static void revertJumpTo_movT3movtcmpT2(void* instructionStart, RegisterID left, RegisterID right, uintptr_t imm)
      {
          uint16_t* address = static_cast<uint16_t*>(instructionStart);
-@@ -1718,7 +1721,7 @@
+@@ -1718,7 +1724,7 @@
          m_formatter.twoWordOp12Reg4FourFours(OP_SBC_reg_T2, rn, FourFours(shift.hi4(), rd, shift.lo4(), rm));
      }
  
@@ -38,7 +55,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/assembler/ARMv7Assembler.h
      template<int datasize>
      ALWAYS_INLINE void sdiv(RegisterID rd, RegisterID rn, RegisterID rm)
      {
-@@ -2192,7 +2195,7 @@
+@@ -2192,7 +2198,7 @@
          m_formatter.twoWordOp12Reg40Imm3Reg4Imm20Imm5(OP_UBFX_T1, rd, rn, (lsb & 0x1c) << 10, (lsb & 0x3) << 6, (width - 1) & 0x1f);
      }
  
@@ -47,7 +64,36 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/assembler/ARMv7Assembler.h
      ALWAYS_INLINE void udiv(RegisterID rd, RegisterID rn, RegisterID rm)
      {
          ASSERT(!BadReg(rd));
-@@ -2808,7 +2811,7 @@
+@@ -2433,6 +2439,28 @@
+     {
+         m_formatter.vfpOp(OP_VSQRT_T1, OP_VSQRT_T1b, true, VFPOperand(17), rd, rm);
+     }
++
++    // riscos: round to a whole number (ARMv8 AArch32, VFPv5): A = nearest,
++    // ties away; N = nearest, ties even; P = towards +infinity; M = towards
++    // -infinity; and VRINTZ, towards zero. Only emitted when the processor
++    // has them (isARMv8VRINTSupportedAtRunTime, CPU.cpp).
++    enum class VRintMode : uint8_t { A = 0, N = 1, P = 2, M = 3 };
++    void vrint(VRintMode mode, FPDoubleRegisterID rd, FPDoubleRegisterID rm)
++    {
++        m_formatter.vfpOp(OP_VRINT_ANPM_T1, OP_VRINT_T1b, true, VFPOperand(8 | static_cast<uint32_t>(mode)), rd, rm);
++    }
++    void vrint(VRintMode mode, FPSingleRegisterID rd, FPSingleRegisterID rm)
++    {
++        m_formatter.vfpOp(OP_VRINT_ANPM_T1, OP_VRINT_T1b, false, VFPOperand(8 | static_cast<uint32_t>(mode)), rd, rm);
++    }
++    void vrintz(FPDoubleRegisterID rd, FPDoubleRegisterID rm)
++    {
++        m_formatter.vfpOp(OP_VRINTZ_T1, OP_VRINT_T1b, true, VFPOperand(0x16), rd, rm);
++    }
++    void vrintz(FPSingleRegisterID rd, FPSingleRegisterID rm)
++    {
++        m_formatter.vfpOp(OP_VRINTZ_T1, OP_VRINT_T1b, false, VFPOperand(0x16), rd, rm);
++    }
+     
+     void vcvtds(FPDoubleRegisterID rd, FPSingleRegisterID rm)
+     {
+@@ -2808,7 +2836,7 @@
          ASSERT(!(std::bit_cast<uintptr_t>(instructionStart) & 1));
          ASSERT(!(std::bit_cast<uintptr_t>(to) & 1));
  
@@ -56,7 +102,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/assembler/ARMv7Assembler.h
          if (canBeJumpT4(reinterpret_cast<uint16_t*>(instructionStart), to)) {
              uint16_t* ptr = reinterpret_cast<uint16_t*>(instructionStart) + 2;
              linkJumpT4(ptr, ptr, to, BranchWithLink::No);
-@@ -2833,7 +2836,7 @@
+@@ -2833,7 +2861,7 @@
  
      static constexpr ptrdiff_t maxJumpReplacementSize()
      {
@@ -65,7 +111,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/assembler/ARMv7Assembler.h
          return 10;
  #else
          return 4;
-@@ -2886,6 +2889,19 @@
+@@ -2886,6 +2914,19 @@
              linuxPageFlush(current, current + page);
  
          linuxPageFlush(current, end);
@@ -103,7 +149,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/assembler/CPU.cpp webkitgt
  namespace JSC {
  
  #if PLATFORM(MAC) || PLATFORM(MACCATALYST)
-@@ -145,4 +153,69 @@
+@@ -145,4 +153,118 @@
  }
  #endif
  
@@ -170,6 +216,55 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/assembler/CPU.cpp webkitgt
 +    }
 +    return supported;
 +}
++
++// riscos: VRINT (round to integral, ARMv8 AArch32: the Pi 4's Cortex-A72,
++// not the Cortex-A7/A8/A9/A15 boards). VFPSupport_Features 3 gives MVFR2
++// (VFPSupport 0.13+, PRM): FPMisc (bits 4-7) >= 3 has VRINTA/N/P/M. Where
++// that isn't answered (an older VFPSupport, or 0 as ROL gives for the
++// processor features), one VRINTM is run under a SIGILL handler.
++static sigjmp_buf vrintProbeJump;
++
++static void vrintProbeHandler(int)
++{
++    siglongjmp(vrintProbeJump, 1);
++}
++
++static bool vrintProbe()
++{
++    struct sigaction action { };
++    struct sigaction previous { };
++    action.sa_handler = vrintProbeHandler;
++    sigemptyset(&action.sa_mask);
++    if (sigaction(SIGILL, &action, &previous))
++        return false;
++    volatile bool works = false;
++    if (!sigsetjmp(vrintProbeJump, 1)) {
++        register double result asm("d0");
++        register double value asm("d1") = -2.5;
++        // vrintm.f64 d0, d1 (Thumb-2 T1), as an encoding: the build's
++        // -march (ARMv7-A) doesn't let the assembler take the instruction.
++        asm volatile(".inst.w 0xfebb0b41" : "=w"(result) : "w"(value));
++        works = result == -3.0;
++    }
++    sigaction(SIGILL, &previous, nullptr);
++    return works;
++}
++
++bool isARMv8VRINTSupportedAtRunTime()
++{
++    static int supported = -1;
++    if (supported < 0) {
++        bool has = false;
++        _kernel_swi_regs regs { };
++        regs.r[0] = 3;
++        if (!_kernel_swi(0x58EC8 /* VFPSupport_Features */, &regs, &regs) && ((regs.r[0] >> 4) & 0xf) >= 3)
++            has = true;
++        else
++            has = vrintProbe();
++        supported = has && !getenv("JSC_noVRINT");
++    }
++    return supported;
++}
 +#endif
 +
  } // namespace JSC
@@ -199,7 +294,20 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/assembler/CPUInlines.h web
 diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h webkitgtk-2.52.6/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h
 --- orig/webkitgtk-2.52.6/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h
 +++ webkitgtk-2.52.6/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h
-@@ -1299,6 +1299,16 @@
+@@ -38,6 +38,12 @@
+ 
+ namespace JSC {
+ 
++#if OS(RISCOS)
++// riscos: CPU.cpp: VRINT (ARMv8 AArch32) on this processor (VFPSupport_Features 3, else
++// a probe); JSC_noVRINT turns it off.
++bool isARMv8VRINTSupportedAtRunTime();
++#endif
++
+ using Assembler = TARGET_ASSEMBLER;
+ 
+ class MacroAssemblerARMv7 : public AbstractMacroAssembler<Assembler> {
+@@ -1299,6 +1305,16 @@
          load16(setupArmAddress(AbsoluteAddress(address), dest), dest);
      }
  
@@ -216,7 +324,21 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/assembler/MacroAssemblerAR
      void load16(BaseIndex address, RegisterID dest)
      {
          m_assembler.ldrh(dest, makeBaseIndexBase(address), address.index, address.scale);
-@@ -1899,18 +1909,34 @@
+@@ -1862,7 +1878,13 @@
+ 
+     // Floating-point operations:
+ 
++#if OS(RISCOS)
++    // riscos: VRINT where the processor has it (ARMv8 cores in AArch32,
++    // such as the Pi 4's Cortex-A72); else Math.floor and friends stay C calls.
++    static bool supportsFloatingPointRounding() { return isARMv8VRINTSupportedAtRunTime(); }
++#else
+     static bool supportsFloatingPointRounding() { return false; }
++#endif
+     static bool supportsFloat16() { return false; }
+ 
+     void loadDouble(Address address, FPRegisterID dest)
+@@ -1899,18 +1921,34 @@
  
      void loadDouble(BaseIndex address, FPRegisterID dest)
      {
@@ -251,7 +373,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/assembler/MacroAssemblerAR
          cachedAddressTempRegister().invalidate();
          loadFloat(Address(addressTempRegister, address.offset), dest);
      }
-@@ -2009,18 +2035,34 @@
+@@ -2009,18 +2047,34 @@
  
      void storeDouble(FPRegisterID src, BaseIndex address)
      {
@@ -286,7 +408,139 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/assembler/MacroAssemblerAR
          cachedAddressTempRegister().invalidate();
          storeFloat(src, Address(addressTempRegister, address.offset));
      }
-@@ -4084,7 +4126,7 @@
+@@ -2159,59 +2213,131 @@
+         m_assembler.vneg(dest, src);
+     }
+ 
++#if OS(RISCOS)
++    void ceilFloat(FPRegisterID src, FPRegisterID dest)
++    {
++        ASSERT(supportsFloatingPointRounding());
++        m_assembler.vrint(ARMv7Assembler::VRintMode::P, asSingle(dest), asSingle(src));
++    }
++#else
+     NO_RETURN_DUE_TO_CRASH void ceilFloat(FPRegisterID, FPRegisterID)
+     {
+         ASSERT(!supportsFloatingPointRounding());
+         CRASH();
+     }
++#endif
+ 
++#if OS(RISCOS)
++    void floorFloat(FPRegisterID src, FPRegisterID dest)
++    {
++        ASSERT(supportsFloatingPointRounding());
++        m_assembler.vrint(ARMv7Assembler::VRintMode::M, asSingle(dest), asSingle(src));
++    }
++#else
+     NO_RETURN_DUE_TO_CRASH void floorFloat(FPRegisterID, FPRegisterID)
+     {
+         ASSERT(!supportsFloatingPointRounding());
+         CRASH();
+     }
++#endif
+ 
++#if OS(RISCOS)
++    void truncFloat(FPRegisterID src, FPRegisterID dest)
++    {
++        ASSERT(supportsFloatingPointRounding());
++        m_assembler.vrintz(asSingle(dest), asSingle(src));
++    }
++#else
+     NO_RETURN_DUE_TO_CRASH void truncFloat(FPRegisterID, FPRegisterID)
+     {
+         ASSERT(!supportsFloatingPointRounding());
+         CRASH();
+     }
++#endif
+ 
++#if OS(RISCOS)
++    void roundTowardNearestIntFloat(FPRegisterID src, FPRegisterID dest)
++    {
++        ASSERT(supportsFloatingPointRounding());
++        m_assembler.vrint(ARMv7Assembler::VRintMode::N, asSingle(dest), asSingle(src));
++    }
++#else
+     NO_RETURN_DUE_TO_CRASH void roundTowardNearestIntFloat(FPRegisterID, FPRegisterID)
+     {
+         ASSERT(!supportsFloatingPointRounding());
+         CRASH();
+     }
++#endif
+ 
++#if OS(RISCOS)
++    void roundTowardZeroFloat(FPRegisterID src, FPRegisterID dest)
++    {
++        ASSERT(supportsFloatingPointRounding());
++        m_assembler.vrintz(asSingle(dest), asSingle(src));
++    }
++#else
+     NO_RETURN_DUE_TO_CRASH void roundTowardZeroFloat(FPRegisterID, FPRegisterID)
+     {
+         ASSERT(!supportsFloatingPointRounding());
+         CRASH();
+     }
++#endif
+ 
++#if OS(RISCOS)
++    void ceilDouble(FPRegisterID src, FPRegisterID dest)
++    {
++        ASSERT(supportsFloatingPointRounding());
++        m_assembler.vrint(ARMv7Assembler::VRintMode::P, dest, src);
++    }
++#else
+     NO_RETURN_DUE_TO_CRASH void ceilDouble(FPRegisterID, FPRegisterID)
+     {
+         ASSERT(!supportsFloatingPointRounding());
+         CRASH();
+     }
++#endif
+ 
++#if OS(RISCOS)
++    void floorDouble(FPRegisterID src, FPRegisterID dest)
++    {
++        ASSERT(supportsFloatingPointRounding());
++        m_assembler.vrint(ARMv7Assembler::VRintMode::M, dest, src);
++    }
++#else
+     NO_RETURN_DUE_TO_CRASH void floorDouble(FPRegisterID, FPRegisterID)
+     {
+         ASSERT(!supportsFloatingPointRounding());
+         CRASH();
+     }
++#endif
+ 
++#if OS(RISCOS)
++    void truncDouble(FPRegisterID src, FPRegisterID dest)
++    {
++        ASSERT(supportsFloatingPointRounding());
++        m_assembler.vrintz(dest, src);
++    }
++#else
+     NO_RETURN_DUE_TO_CRASH void truncDouble(FPRegisterID, FPRegisterID)
+     {
+         ASSERT(!supportsFloatingPointRounding());
+         CRASH();
+     }
++#endif
+ 
++#if OS(RISCOS)
++    void roundTowardZeroDouble(FPRegisterID src, FPRegisterID dest)
++    {
++        ASSERT(supportsFloatingPointRounding());
++        m_assembler.vrintz(dest, src);
++    }
++#else
+     NO_RETURN_DUE_TO_CRASH void roundTowardZeroDouble(FPRegisterID, FPRegisterID)
+     {
+         ASSERT(!supportsFloatingPointRounding());
+         CRASH();
+     }
++#endif
+ 
+     // this is provided (unlike the other rounding instructions) since it is
+     // used in a more limited fashion (for Uint8ClampedArray)--its range is
+@@ -4084,7 +4210,7 @@
      template<PtrTag tag>
      static void revertJumpReplacementToBranchPtrWithPatch(CodeLocationLabel<tag> instructionStart, RegisterID rd, void* initialValue)
      {
@@ -19398,27 +19652,6 @@ diff -ruN orig/webkitgtk-2.52.6/Source/ThirdParty/skia/src/ports/SkMemory_malloc
          completeSize = malloc_usable_size(addr);
          SkASSERT(completeSize >= size);
      #elif defined(SK_BUILD_FOR_WIN)
-diff -ruN orig/webkitgtk-2.52.6/Source/ThirdParty/skia/src/ports/SkOSFile_posix.cpp webkitgtk-2.52.6/Source/ThirdParty/skia/src/ports/SkOSFile_posix.cpp
---- orig/webkitgtk-2.52.6/Source/ThirdParty/skia/src/ports/SkOSFile_posix.cpp
-+++ webkitgtk-2.52.6/Source/ThirdParty/skia/src/ports/SkOSFile_posix.cpp
-@@ -121,7 +121,17 @@
-     if (fd < 0) {
-         return SIZE_MAX;
-     }
-+#if defined(__riscos__)
-+    // riscos: UnixLib has no pread: seek, read and put the file position back.
-+    off_t saved = lseek(fd, 0, SEEK_CUR);
-+    if (saved < 0 || lseek(fd, offset, SEEK_SET) < 0) {
-+        return SIZE_MAX;
-+    }
-+    ssize_t bytesRead = read(fd, buffer, count);
-+    lseek(fd, saved, SEEK_SET);
-+#else
-     ssize_t bytesRead = pread(fd, buffer, count, offset);
-+#endif
-     if (bytesRead < 0) {
-         return SIZE_MAX;
-     }
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/RTCStatsReport.h webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/RTCStatsReport.h
 --- orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/RTCStatsReport.h
 +++ webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/RTCStatsReport.h
@@ -19718,3 +19951,35 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/dfg/DFGFixupPhase.cpp webk
              fixEdge<DoubleRepUse>(node->child1());
              node->convertToIdentity();
              node->setResult(NodeResultDouble);
+diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/jit/FPRInfo.h webkitgtk-2.52.6/Source/JavaScriptCore/jit/FPRInfo.h
+--- orig/webkitgtk-2.52.6/Source/JavaScriptCore/jit/FPRInfo.h
++++ webkitgtk-2.52.6/Source/JavaScriptCore/jit/FPRInfo.h
+@@ -134,7 +134,18 @@
+ class FPRInfo {
+ public:
+     typedef FPRReg RegisterType;
++#if OS(RISCOS)
++    // riscos: d0-d13 for the register allocators, not just d0-d7. d8-d13
++    // are the VM's callee saves (RegisterSetBuilder::vmCalleeSaveRegisters:
++    // saved at VM entry and put back at exit), so JIT code may use them
++    // freely, and C code called from it keeps them. d14 (a scratch for the
++    // WebAssembly JITs) and d15 (the MacroAssembler's fpTempRegister) stay
++    // out. Every ARMv7 VFP has d0-d15, so every machine gains (number-
++    // heavy DFG code spilled to the stack with 8).
++    static constexpr unsigned numberOfRegisters = 14;
++#else
+     static constexpr unsigned numberOfRegisters = 8;
++#endif
+ 
+     static constexpr unsigned numberOfArgumentRegisters = 8;
+ 
+@@ -181,6 +192,9 @@
+     static_assert(ARMRegisters::d5 == 5);
+     static_assert(ARMRegisters::d6 == 6);
+     static_assert(ARMRegisters::d7 == 7);
++#if OS(RISCOS)
++    static_assert(ARMRegisters::d13 == 13);
++#endif
+     static FPRReg toRegister(unsigned index)
+     {
+         return (FPRReg)index;
