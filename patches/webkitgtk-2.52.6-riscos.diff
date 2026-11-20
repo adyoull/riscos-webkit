@@ -88,20 +88,22 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/assembler/ARMv7Assembler.h
 diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/assembler/CPU.cpp webkitgtk-2.52.6/Source/JavaScriptCore/assembler/CPU.cpp
 --- orig/webkitgtk-2.52.6/Source/JavaScriptCore/assembler/CPU.cpp
 +++ webkitgtk-2.52.6/Source/JavaScriptCore/assembler/CPU.cpp
-@@ -35,6 +35,12 @@
+@@ -35,6 +35,14 @@
  #include "MacroAssembler.h"
  #endif
  
 +#if OS(RISCOS)
 +#include "CPUInlines.h"
 +#include <kernel.h> // (not swis.h: its _C, _Z, _N... macros)
++#include <setjmp.h>
++#include <signal.h>
 +#include <stdlib.h>
 +#endif
 +
  namespace JSC {
  
  #if PLATFORM(MAC) || PLATFORM(MACCATALYST)
-@@ -145,4 +151,24 @@
+@@ -145,4 +153,69 @@
  }
  #endif
  
@@ -111,15 +113,60 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/assembler/CPU.cpp webkitgt
 +// for ARM code; every CPU with them in ARM code (ARMv7VE, ARMv8 AArch32)
 +// has the Thumb-2 forms the JIT writes too.  JSC_noIDIV (any value) turns
 +// it off, for comparisons.
++//
++// RISC OS on Linux (ROL 5.31-30, Pi 4) answers 0 for every feature, even
++// 24 (MOVW, MOVT) and 18 (LDREX, STREX), which every ARMv7 has and this
++// program itself uses: there the call isn't really answering, so the CPU
++// is asked directly, with one SDIV run under a SIGILL handler.  Without
++// this, every integer division and modulo in JIT code was a double one
++// (a C call for %), on the Pi 4's Cortex-A72 too.
++static int riscosCPUFeature(int feature)
++{
++    _kernel_swi_regs regs { };
++    regs.r[0] = 34;
++    regs.r[1] = feature;
++    if (_kernel_swi(0x6D /* OS_PlatformFeatures */, &regs, &regs))
++        return -1;
++    return regs.r[0];
++}
++
++static sigjmp_buf idivProbeJump;
++
++static void idivProbeHandler(int)
++{
++    siglongjmp(idivProbeJump, 1);
++}
++
++static bool idivProbe()
++{
++    struct sigaction action { };
++    struct sigaction previous { };
++    action.sa_handler = idivProbeHandler;
++    sigemptyset(&action.sa_mask);
++    if (sigaction(SIGILL, &action, &previous))
++        return false;
++    volatile bool works = false;
++    if (!sigsetjmp(idivProbeJump, 1)) {
++        register int quotient asm("r0");
++        register int dividend asm("r1") = 7;
++        register int divisor asm("r2") = 2;
++        // sdiv r0, r1, r2 (Thumb-2 T1), as an encoding: the build's -march
++        // (plain ARMv7-A) doesn't let the assembler take the instruction.
++        asm volatile(".inst.w 0xfb91f0f2" : "=r"(quotient) : "r"(dividend), "r"(divisor));
++        works = quotient == 3;
++    }
++    sigaction(SIGILL, &previous, nullptr);
++    return works;
++}
++
 +bool isARMv7IDIVSupportedAtRunTime()
 +{
 +    static int supported = -1;
 +    if (supported < 0) {
-+        _kernel_swi_regs regs { };
-+        regs.r[0] = 34;
-+        regs.r[1] = 54;
-+        supported = !_kernel_swi(0x6D /* OS_PlatformFeatures */, &regs, &regs)
-+            && regs.r[0] == 1 && !getenv("JSC_noIDIV");
++        int idiv = riscosCPUFeature(54);
++        if (idiv != 1 && riscosCPUFeature(24) != 1)
++            idiv = idivProbe();
++        supported = idiv == 1 && !getenv("JSC_noIDIV");
 +    }
 +    return supported;
 +}
