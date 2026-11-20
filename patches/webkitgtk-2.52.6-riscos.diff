@@ -152,7 +152,94 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/assembler/CPUInlines.h web
 diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h webkitgtk-2.52.6/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h
 --- orig/webkitgtk-2.52.6/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h
 +++ webkitgtk-2.52.6/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h
-@@ -4084,7 +4084,7 @@
+@@ -1299,6 +1299,16 @@
+         load16(setupArmAddress(AbsoluteAddress(address), dest), dest);
+     }
+ 
++#if OS(RISCOS)
++    // riscos: dest = ((const uint16_t*) offset)[base], as on x86-64 and
++    // ARM64 (the regexp JIT's Latin-1 case table, for back references).
++    void load16(ExtendedAddress address, RegisterID dest)
++    {
++        move(TrustedImmPtr(reinterpret_cast<void*>(address.offset)), addressTempRegister);
++        m_assembler.ldrh(dest, addressTempRegister, address.base, 1);
++    }
++
++#endif
+     void load16(BaseIndex address, RegisterID dest)
+     {
+         m_assembler.ldrh(dest, makeBaseIndexBase(address), address.index, address.scale);
+@@ -1899,18 +1909,34 @@
+ 
+     void loadDouble(BaseIndex address, FPRegisterID dest)
+     {
++#if OS(RISCOS)
++        // riscos: the address in one Thumb-2 add with a shifted register
++        // (vldr/vstr have no register offset) instead of mov, lsl and add:
++        // two instructions fewer per double/float array access, and right
++        // even when the base is addressTempRegister.
++        m_assembler.add(addressTempRegister, address.base, address.index, ShiftTypeAndAmount(SRType_LSL, static_cast<unsigned>(address.scale)));
++#else
+         move(address.index, addressTempRegister);
+         lshift32(TrustedImm32(address.scale), addressTempRegister);
+         add32(address.base, addressTempRegister);
++#endif
+         cachedAddressTempRegister().invalidate();
+         loadDouble(Address(addressTempRegister, address.offset), dest);
+     }
+     
+     void loadFloat(BaseIndex address, FPRegisterID dest)
+     {
++#if OS(RISCOS)
++        // riscos: the address in one Thumb-2 add with a shifted register
++        // (vldr/vstr have no register offset) instead of mov, lsl and add:
++        // two instructions fewer per double/float array access, and right
++        // even when the base is addressTempRegister.
++        m_assembler.add(addressTempRegister, address.base, address.index, ShiftTypeAndAmount(SRType_LSL, static_cast<unsigned>(address.scale)));
++#else
+         move(address.index, addressTempRegister);
+         lshift32(TrustedImm32(address.scale), addressTempRegister);
+         add32(address.base, addressTempRegister);
++#endif
+         cachedAddressTempRegister().invalidate();
+         loadFloat(Address(addressTempRegister, address.offset), dest);
+     }
+@@ -2009,18 +2035,34 @@
+ 
+     void storeDouble(FPRegisterID src, BaseIndex address)
+     {
++#if OS(RISCOS)
++        // riscos: the address in one Thumb-2 add with a shifted register
++        // (vldr/vstr have no register offset) instead of mov, lsl and add:
++        // two instructions fewer per double/float array access, and right
++        // even when the base is addressTempRegister.
++        m_assembler.add(addressTempRegister, address.base, address.index, ShiftTypeAndAmount(SRType_LSL, static_cast<unsigned>(address.scale)));
++#else
+         move(address.index, addressTempRegister);
+         lshift32(TrustedImm32(address.scale), addressTempRegister);
+         add32(address.base, addressTempRegister);
++#endif
+         cachedAddressTempRegister().invalidate();
+         storeDouble(src, Address(addressTempRegister, address.offset));
+     }
+     
+     void storeFloat(FPRegisterID src, BaseIndex address)
+     {
++#if OS(RISCOS)
++        // riscos: the address in one Thumb-2 add with a shifted register
++        // (vldr/vstr have no register offset) instead of mov, lsl and add:
++        // two instructions fewer per double/float array access, and right
++        // even when the base is addressTempRegister.
++        m_assembler.add(addressTempRegister, address.base, address.index, ShiftTypeAndAmount(SRType_LSL, static_cast<unsigned>(address.scale)));
++#else
+         move(address.index, addressTempRegister);
+         lshift32(TrustedImm32(address.scale), addressTempRegister);
+         add32(address.base, addressTempRegister);
++#endif
+         cachedAddressTempRegister().invalidate();
+         storeFloat(src, Address(addressTempRegister, address.offset));
+     }
+@@ -4084,7 +4126,7 @@
      template<PtrTag tag>
      static void revertJumpReplacementToBranchPtrWithPatch(CodeLocationLabel<tag> instructionStart, RegisterID rd, void* initialValue)
      {
@@ -663,6 +750,34 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/PlatformEnable.h webkitgtk-2.52.6
 +/* riscos: and on RISC OS, when WebKit is built as Thumb-2 (-mthumb). */
  #if !defined(ENABLE_JIT)
  #define ENABLE_JIT 1
+ #endif
+@@ -919,6 +920,13 @@
+ #define ENABLE_YARR_JIT_REGEXP_TEST_INLINE 1
+ #endif
+ 
++/* riscos: nested parentheses on 32-bit ARM too (r9 holds the matching
++   context and r11 the match limit; YarrJITRegisters.h). Not RegExp.test
++   inlined into DFG code, which is 64-bit only. */
++#if ENABLE(YARR_JIT) && CPU(ARM_THUMB2) && OS(RISCOS)
++#define ENABLE_YARR_JIT_ALL_PARENS_EXPRESSIONS 1
++#endif
++
+ /* Enable JIT'ing Regular Expressions that have back references. */
+ #if ENABLE(YARR_JIT) && (CPU(ARM64) || CPU(X86_64) || CPU(RISCV64))
+ #define ENABLE_YARR_JIT_BACKREFERENCES 1
+@@ -929,6 +937,13 @@
+ #endif
+ #endif
+ 
++/* riscos: back references on 32-bit ARM too (not case-insensitive ones in
++   16-bit strings, nor duplicate named groups: the interpreter does those). */
++#if ENABLE(YARR_JIT) && CPU(ARM_THUMB2) && OS(RISCOS)
++#define ENABLE_YARR_JIT_BACKREFERENCES 1
++#define ENABLE_YARR_JIT_BACKREFERENCES_FOR_16BIT_EXPRS 0
++#endif
++
+ #if ENABLE(YARR_JIT) && (CPU(ARM64) || CPU(X86_64) || CPU(RISCV64))
+ #define ENABLE_YARR_JIT_UNICODE_EXPRESSIONS 1
  #endif
 diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/PlatformHave.h webkitgtk-2.52.6/Source/WTF/wtf/PlatformHave.h
 --- orig/webkitgtk-2.52.6/Source/WTF/wtf/PlatformHave.h
@@ -18884,3 +18999,187 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/heap/Heap.cpp webkitgtk-2.
          return GrowthMode::Aggressive;
      return GrowthMode::Default;
  }
+diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/yarr/YarrJITRegisters.h webkitgtk-2.52.6/Source/JavaScriptCore/yarr/YarrJITRegisters.h
+--- orig/webkitgtk-2.52.6/Source/JavaScriptCore/yarr/YarrJITRegisters.h
++++ webkitgtk-2.52.6/Source/JavaScriptCore/yarr/YarrJITRegisters.h
+@@ -54,6 +54,15 @@
+     static constexpr GPRReg regT2 = ARMRegisters::r8;
+     // r9 is sb in EABI.
+     static constexpr GPRReg initialStart = ARMRegisters::r10; // r10 is SL, but no longer a special register.
++#if OS(RISCOS)
++    // riscos: for nested parentheses (ENABLE_YARR_JIT_ALL_PARENS_EXPRESSIONS);
++    // both callee saves, saved by YarrGenerator::calleeSaveRegisters(). The
++    // free list stays in the MatchingContextHolder, as on x86-64.
++    static constexpr GPRReg matchingContext = ARMRegisters::r9;
++    static constexpr GPRReg remainingMatchCount = ARMRegisters::r11;
++    static constexpr GPRReg freelistRegister = InvalidGPRReg;
++    static constexpr GPRReg unicodeAndSubpatternIdTemp = InvalidGPRReg;
++#endif
+ 
+     static constexpr GPRReg returnRegister = ARMRegisters::r0;
+     static constexpr GPRReg returnRegister2 = ARMRegisters::r1;
+diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/yarr/YarrJIT.cpp webkitgtk-2.52.6/Source/JavaScriptCore/yarr/YarrJIT.cpp
+--- orig/webkitgtk-2.52.6/Source/JavaScriptCore/yarr/YarrJIT.cpp
++++ webkitgtk-2.52.6/Source/JavaScriptCore/yarr/YarrJIT.cpp
+@@ -675,9 +675,17 @@
+         m_jit.storePtr(tempReg, MacroAssembler::Address(parenContextReg, ParenContext::returnAddressOffset()));
+         if (m_compileMode == JITCompileMode::IncludeSubpatterns) {
+             for (unsigned subpattern = firstSubpattern; subpattern <= lastSubpattern; subpattern++) {
++#if CPU(ARM_THUMB2)
++                // riscos: start and end one at a time on 32-bit.
++                for (unsigned half = 0; half < 2; half++) {
++                    m_jit.load32(MacroAssembler::Address(m_regs.output, ((subpattern << 1) + half) * sizeof(unsigned)), tempReg);
++                    m_jit.store32(tempReg, MacroAssembler::Address(parenContextReg, ParenContext::subpatternOffset(subpattern) + half * sizeof(unsigned)));
++                }
++#else
+                 static_assert(is64Bit());
+                 m_jit.load64(MacroAssembler::Address(m_regs.output, (subpattern << 1) * sizeof(unsigned)), tempReg);
+                 m_jit.store64(tempReg, MacroAssembler::Address(parenContextReg, ParenContext::subpatternOffset(subpattern)));
++#endif
+                 if (hasNamedCaptures) {
+                     unsigned duplicateNamedGroup = m_pattern.m_duplicateNamedGroupForSubpatternId[subpattern];
+                     if (duplicateNamedGroup)
+@@ -710,9 +718,17 @@
+         storeToFrame(tempReg, subpatternBaseFrameLocation + BackTrackInfoParentheses::returnAddressIndex());
+         if (m_compileMode == JITCompileMode::IncludeSubpatterns) {
+             for (unsigned subpattern = firstSubpattern; subpattern <= lastSubpattern; subpattern++) {
++#if CPU(ARM_THUMB2)
++                // riscos: start and end one at a time on 32-bit.
++                for (unsigned half = 0; half < 2; half++) {
++                    m_jit.load32(MacroAssembler::Address(parenContextReg, ParenContext::subpatternOffset(subpattern) + half * sizeof(unsigned)), tempReg);
++                    m_jit.store32(tempReg, MacroAssembler::Address(m_regs.output, ((subpattern << 1) + half) * sizeof(unsigned)));
++                }
++#else
+                 static_assert(is64Bit());
+                 m_jit.load64(MacroAssembler::Address(parenContextReg, ParenContext::subpatternOffset(subpattern)), tempReg);
+                 m_jit.store64(tempReg, MacroAssembler::Address(m_regs.output, (subpattern << 1) * sizeof(unsigned)));
++#endif
+                 if (hasNamedCaptures) {
+                     unsigned duplicateNamedGroup = m_pattern.m_duplicateNamedGroupForSubpatternId[subpattern];
+                     if (duplicateNamedGroup)
+@@ -1207,7 +1223,7 @@
+         m_jit.storePtr(imm, frameAddress().withOffset(frameLocation * sizeof(void*)));
+     }
+ 
+-#if CPU(ARM64) || CPU(X86_64) || CPU(RISCV64)
++#if CPU(ARM64) || CPU(X86_64) || CPU(RISCV64) || (CPU(ARM_THUMB2) && OS(RISCOS)) // riscos: for nested parentheses
+     void storeToFrame(MacroAssembler::TrustedImmPtr imm, unsigned frameLocation)
+     {
+         m_jit.storePtr(imm, frameAddress().withOffset(frameLocation * sizeof(void*)));
+@@ -1853,6 +1869,14 @@
+         unsigned subpatternId = term->backReferenceSubpatternId;
+         unsigned duplicateNamedGroupId = (isNamed && m_pattern.hasDuplicateNamedCaptureGroups()) ? m_pattern.m_duplicateNamedGroupForSubpatternId[subpatternId] : 0;
+         unsigned parenthesesFrameLocation = term->frameLocation;
++#if CPU(ARM_THUMB2)
++        // riscos: no register for the subpattern id on 32-bit ARM
++        // (unicodeAndSubpatternIdTemp): the interpreter does these.
++        if (duplicateNamedGroupId) {
++            m_failureReason = JITFailureReason::BackReference;
++            return;
++        }
++#endif
+ 
+         const MacroAssembler::RegisterID characterOrTemp = m_regs.regT0;
+         const MacroAssembler::RegisterID patternTemp = m_regs.regT1;
+@@ -5075,6 +5099,12 @@
+         registers.add(ARMRegisters::r6, IgnoreVectors);
+         registers.add(ARMRegisters::r8, IgnoreVectors);
+         registers.add(ARMRegisters::r10, IgnoreVectors);
++#if ENABLE(YARR_JIT_ALL_PARENS_EXPRESSIONS)
++        if (m_containsNestedSubpatterns) {
++            registers.add(m_regs.matchingContext, IgnoreVectors);
++            registers.add(m_regs.remainingMatchCount, IgnoreVectors);
++        }
++#endif
+ #elif CPU(RISCV64)
+ #endif
+         return registers;
+@@ -5098,6 +5128,14 @@
+             size_t stackSizeForCalleeSaves = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(m_calleeSaves.registerCount() * sizeof(UCPURegister));
+ #if CPU(X86_64) || CPU(ARM64)
+             m_jit.subPtr(GPRInfo::callFrameRegister, CCallHelpers::TrustedImm32(stackSizeForCalleeSaves), MacroAssembler::stackPointerRegister);
++#elif CPU(ARM_THUMB2)
++            // riscos: regT0 is r4, the first of the callee saves: working
++            // the new stack pointer out in it (below) lost the caller's r4
++            // before emitSaveCalleeSavesFor saved it, so every regexp run
++            // by the JIT returned to C++ with r4 changed (crashes and hangs
++            // all over jsc with useRegExpJIT on). The prologue has just made
++            // sp equal to the frame pointer: move sp down directly.
++            m_jit.subPtr(CCallHelpers::TrustedImm32(stackSizeForCalleeSaves), MacroAssembler::stackPointerRegister);
+ #else
+             m_jit.subPtr(GPRInfo::callFrameRegister, CCallHelpers::TrustedImm32(stackSizeForCalleeSaves), m_regs.regT0);
+             m_jit.move(m_regs.regT0, MacroAssembler::stackPointerRegister);
+@@ -5298,7 +5336,12 @@
+             functionChecks<YarrCodeBlock::YarrJITCodeMatchOnly16>();
+ #if CPU(ARM_THUMB2)
+             // Not enough argument registers: try to load the 5th argument from the stack
++            // riscos: into r9 (saved) when nested parentheses use it later.
++#if ENABLE(YARR_JIT_ALL_PARENS_EXPRESSIONS)
++            MacroAssembler::RegisterID matchingContext = m_containsNestedSubpatterns ? m_regs.matchingContext : m_regs.regT1;
++#else
+             MacroAssembler::RegisterID matchingContext = m_regs.regT1;
++#endif
+             unsigned offset = POKE_ARGUMENT_OFFSET;
+             m_jit.loadPtr(MacroAssembler::Address(GPRInfo::callFrameRegister, offset * sizeof(void*)), matchingContext);
+ #else
+@@ -5322,6 +5365,10 @@
+ 
+ #if ENABLE(YARR_JIT_ALL_PARENS_EXPRESSIONS)
+         if (m_containsNestedSubpatterns) {
++#if CPU(ARM_THUMB2)
++            // riscos: the matching context reached r9 in the stack check above.
++            RELEASE_ASSERT(m_callFrameSizeInBytes);
++#endif
+             m_jit.move(MacroAssembler::TrustedImm32(matchLimit), m_regs.remainingMatchCount);
+ 
+             // Initialize freelist to null - contexts will be allocated from stack
+diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/dfg/DFGArrayMode.cpp webkitgtk-2.52.6/Source/JavaScriptCore/dfg/DFGArrayMode.cpp
+--- orig/webkitgtk-2.52.6/Source/JavaScriptCore/dfg/DFGArrayMode.cpp
++++ webkitgtk-2.52.6/Source/JavaScriptCore/dfg/DFGArrayMode.cpp
+@@ -211,8 +211,22 @@
+         return ArrayMode(Array::ForceExit, action());
+     }
+     
+-    if (!isInt32Speculation(index) && !mayBeLargeTypedArray())
++    if (!isInt32Speculation(index) && !mayBeLargeTypedArray()) {
++#if OS(RISCOS)
++        // riscos: an access that has never run (no array profile) and whose
++        // index has no int32 prediction either (also never run) exits, as
++        // other unprofiled accesses do below, instead of going Generic.
++        // Generic never exits, so the code was never recompiled with real
++        // profiles: NavierStokes' project() was compiled (OSR entry) in its
++        // first loop before its second had run, and that loop then went
++        // through the by-val inline caches for the whole benchmark (8 of its
++        // array accesses per element; project 10.8 ms instead of 1.6 ms
++        // without its lin_solve call, Pi 4).
++        if (type() == Array::Unprofiled)
++            return ArrayMode(Array::ForceExit, action());
++#endif
+         return ArrayMode(Array::Generic, action());
++    }
+     
+     // If we had exited because of an exotic object behavior, then don't try to specialize.
+     if (graph.hasExitSite(node->origin.semantic, ExoticObjectMode))
+diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/disassembler/Disassembler.cpp webkitgtk-2.52.6/Source/JavaScriptCore/disassembler/Disassembler.cpp
+--- orig/webkitgtk-2.52.6/Source/JavaScriptCore/disassembler/Disassembler.cpp
++++ webkitgtk-2.52.6/Source/JavaScriptCore/disassembler/Disassembler.cpp
+@@ -64,6 +64,19 @@
+         return;
+     
+     out.printf("%sdisassembly not available for range %p...%p\n", prefix, codePtr.untaggedPtr(), codePtr.untaggedPtr<char*>() + size);
++#if OS(RISCOS)
++    // riscos: built without a disassembler, so the code's halfwords are
++    // printed instead ("raw ADDRESS: hhhh hhhh ..."), for objdump -b binary
++    // -m arm -M force-thumb on another machine.
++    const uint16_t* half = reinterpret_cast<const uint16_t*>(reinterpret_cast<uintptr_t>(codePtr.untaggedPtr()) & ~static_cast<uintptr_t>(1));
++    for (size_t i = 0; i < size / 2; ++i) {
++        if (!(i % 16))
++            out.printf("%s%sraw %p:", i ? "\n" : "", prefix, half + i);
++        out.printf(" %04x", half[i]);
++    }
++    if (size / 2)
++        out.printf("\n");
++#endif
+ }
+ 
+ void registerLabel(void* thunkAddress, CString&& label)
