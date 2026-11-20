@@ -331,6 +331,26 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/dfg/DFGSpeculativeJIT.cpp 
          assembler().sub(quotientThenRemainderGPR, dividendGPR, multiplyAnswerGPR);
  #else
          assembler().sub<32>(quotientThenRemainderGPR, dividendGPR, multiplyAnswerGPR);
+@@ -11626,12 +11632,16 @@
+ #else
+     static_assert(JSValue::Int32Tag >= JSValue::LowestTag, "Int32Tag is included in >= JSValue::LowestTag range.");
+     GPRReg tagGPR = value.tagGPR();
+-    DFG_TYPE_CHECK(
+-        value.jsValueRegs(), edge, ~SpecInt32Only,
+-        branchIfInt32(tagGPR));
++    // riscos: an Int32 is a number: jump past the check, as compileDoubleRep's
++    // 32-bit NumberUse path does. Upstream made the Int32 branch itself a failed
++    // type check, so every Number check (lastIndex before String.prototype.replace,
++    // Math.max(x), ...) took a BadType OSR exit on an Int32 value.
++    Jump isInt32 = branchIfInt32(tagGPR);
++    // This check fails with Int32Tag, but the Int32 case has jumped over it.
+     DFG_TYPE_CHECK(
+         value.jsValueRegs(), edge, SpecBytecodeNumber,
+         branch32(AboveOrEqual, tagGPR, TrustedImm32(JSValue::LowestTag)));
++    isInt32.link(this);
+ #endif
+ }
+ 
 diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/heap/BlockDirectory.cpp webkitgtk-2.52.6/Source/JavaScriptCore/heap/BlockDirectory.cpp
 --- orig/webkitgtk-2.52.6/Source/JavaScriptCore/heap/BlockDirectory.cpp
 +++ webkitgtk-2.52.6/Source/JavaScriptCore/heap/BlockDirectory.cpp
@@ -19156,7 +19176,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/yarr/YarrJIT.cpp webkitgtk
  #else
              m_jit.subPtr(GPRInfo::callFrameRegister, CCallHelpers::TrustedImm32(stackSizeForCalleeSaves), m_regs.regT0);
              m_jit.move(m_regs.regT0, MacroAssembler::stackPointerRegister);
-@@ -5298,7 +5336,12 @@
+@@ -5298,9 +5336,20 @@
              functionChecks<YarrCodeBlock::YarrJITCodeMatchOnly16>();
  #if CPU(ARM_THUMB2)
              // Not enough argument registers: try to load the 5th argument from the stack
@@ -19166,10 +19186,19 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/yarr/YarrJIT.cpp webkitgtk
 +#else
              MacroAssembler::RegisterID matchingContext = m_regs.regT1;
 +#endif
++            // riscos: the frame pointer is sp after the prologue pushed the caller's fp and
++            // lr, so the 5th argument (the caller's sp + 0) is sizeof(CallerFrameAndPC)
++            // above it. Upstream read fp + 0 (the saved fp) since 2.52 moved this load from
++            // sp to fp: the stack limit came from a word in the caller's frame (folding of
++            // replace() at DFG compile time stopped early: Octane RegExp's checksum), and
++            // with nested parentheses the free list was read from and written into it.
              unsigned offset = POKE_ARGUMENT_OFFSET;
-             m_jit.loadPtr(MacroAssembler::Address(GPRInfo::callFrameRegister, offset * sizeof(void*)), matchingContext);
+-            m_jit.loadPtr(MacroAssembler::Address(GPRInfo::callFrameRegister, offset * sizeof(void*)), matchingContext);
++            m_jit.loadPtr(MacroAssembler::Address(GPRInfo::callFrameRegister, sizeof(CallerFrameAndPC) + offset * sizeof(void*)), matchingContext);
  #else
-@@ -5322,6 +5365,10 @@
+             MacroAssembler::RegisterID matchingContext = m_regs.matchingContext;
+ #endif
+@@ -5322,6 +5371,10 @@
  
  #if ENABLE(YARR_JIT_ALL_PARENS_EXPRESSIONS)
          if (m_containsNestedSubpatterns) {
@@ -19246,3 +19275,16 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/CurrentTime.cpp webkitgtk-2.52.6/
      struct timespec ts { };
      clock_gettime(CLOCK_MONOTONIC, &ts);
      return fromRawSeconds(static_cast<double>(ts.tv_sec) + ts.tv_nsec / 1.0e9);
+diff -ruN orig/webkitgtk-2.52.6/Source/ThirdParty/skia/include/private/base/SkFeatures.h webkitgtk-2.52.6/Source/ThirdParty/skia/include/private/base/SkFeatures.h
+--- orig/webkitgtk-2.52.6/Source/ThirdParty/skia/include/private/base/SkFeatures.h
++++ webkitgtk-2.52.6/Source/ThirdParty/skia/include/private/base/SkFeatures.h
+@@ -22,7 +22,8 @@
+     #elif defined(linux) || defined(__linux) || defined(__FreeBSD__) || \
+           defined(__OpenBSD__) || defined(__sun) || defined(__NetBSD__) || \
+           defined(__DragonFly__) || defined(__Fuchsia__) || \
+-          defined(__GLIBC__) || defined(__GNU__) || defined(__unix__)
++          defined(__GLIBC__) || defined(__GNU__) || defined(__unix__) || \
++          defined(__riscos__) /* riscos: UnixLib is POSIX enough (semaphores, pthreads, FreeType) */
+         #define SK_BUILD_FOR_UNIX
+     #elif TARGET_OS_IPHONE || TARGET_IPHONE_SIMULATOR
+         #define SK_BUILD_FOR_IOS
