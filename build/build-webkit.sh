@@ -73,6 +73,13 @@ if [ "${NEON:-0}" = 1 ]; then
   CPU="-mfpu=neon -mtune=cortex-a72 -mcpu=generic-armv7-a"
 fi
 SRC=$S/webkitgtk-$WEBKIT_VERSION
+# WebKitGTK 2.52 (WEBKIT=2.52 GCC16=1): Skia draws pages (Cairo is gone
+# from WebKit); it is in WebKit's own source tree. Media stays Reelcore's
+# (USE_REEL replaces GStreamer as in 2.44).
+V252=
+if [ "$WEBKIT_VERSION" = 2.52.6 ]; then
+  V252="-DUSE_SKIA=ON -DUSE_SYSPROF_CAPTURE=OFF -DUSE_FLITE=OFF -DENABLE_WEBXR=OFF"
+fi
 step=${1:-all}
 [ -f "$P/lib/libsoup-3.0.a" ] || { echo "run build/build-deps.sh first" >&2; exit 1; }
 [ -f "$P/lib/libgio-acornssl.a" ] || { echo "run build/build-gio-acornssl.sh first" >&2; exit 1; }
@@ -129,7 +136,7 @@ cmake -G Ninja -S "$SRC" -B "$B" \
   -DENABLE_WEB_CODECS=OFF -DENABLE_SPEECH_SYNTHESIS=OFF \
   -DENABLE_WEBGL=OFF -DENABLE_XSLT=OFF -DENABLE_GEOLOCATION=OFF \
   -DENABLE_ACCESSIBILITY=OFF \
-  $ENGINE \
+  $ENGINE $V252 \
   -DENABLE_WEBASSEMBLY=OFF -DENABLE_SAMPLING_PROFILER=OFF -DUSE_SYSTEM_MALLOC=ON \
   -DENABLE_API_TESTS=OFF -DDEVELOPER_MODE=OFF \
   -DCMAKE_C_FLAGS="$THUMB $CPU $GC $INC $MAP" -DCMAKE_CXX_FLAGS="$THUMB $CPU $GC $INC $MAP" \

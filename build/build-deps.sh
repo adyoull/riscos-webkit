@@ -50,7 +50,7 @@ cross_file () {
   q () { printf "'%s'" "$1"; }
   args=$(for f in $RO_CFLAGS $CPPFLAGS_RO; do printf "'%s', " "$f"; done)
   largs=$(for f in $LDFLAGS_RO; do printf "'%s', " "$f"; done)
-  cat > "$WORK/meson-cross.txt" <<EOT
+  cat > "$WORK/meson-cross-$(basename "$SYSROOT").txt" <<EOT
 [binaries]
 c = $(q "$HERE/tools/arm-riscos-gnueabihf-gcc")
 cpp = $(q "$HERE/tools/arm-riscos-gnueabihf-g++")
@@ -81,9 +81,9 @@ EOT
 
 meson_build () {   # dir, meson options...
   dir=$1; shift
-  [ -f "$WORK/meson-cross.txt" ] || cross_file
+  [ -f "$WORK/meson-cross-$(basename "$SYSROOT").txt" ] || cross_file
   (cd "$dir" &&
-   meson setup _build --cross-file "$WORK/meson-cross.txt" --prefix=$PREFIX \
+   meson setup _build --cross-file "$WORK/meson-cross-$(basename "$SYSROOT").txt" --prefix=$PREFIX \
      --buildtype=release "$@" > meson.out 2>&1 || { tail -40 meson.out; exit 1; }
    ninja -C _build -j$J > ninja.out 2>&1 || { grep -E "error|FAILED" ninja.out | head -30; exit 1; }
    DESTDIR="$SYSROOT" ninja -C _build install > install.out 2>&1 || { tail -20 install.out; exit 1; })
