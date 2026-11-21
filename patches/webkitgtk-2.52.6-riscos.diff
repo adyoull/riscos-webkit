@@ -20342,3 +20342,97 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/RAMSize.cpp webkitgtk-2.52.6/Sour
  #elif OS(UNIX) || OS(HAIKU)
      long pages = sysconf(_SC_PHYS_PAGES);
      long pageSize = sysconf(_SC_PAGE_SIZE);
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/FontCacheSkia.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/FontCacheSkia.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/FontCacheSkia.cpp
++++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/FontCacheSkia.cpp
+@@ -52,8 +52,54 @@
+ #endif
+ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
+ 
++#if OS(RISCOS)
++#include <fontconfig/fontconfig.h>
++#endif
++
+ namespace WebCore {
+ 
++#if OS(RISCOS)
++// riscos: Skia's fontconfig font manager only takes a match for a family
++// it was asked for, or for one fontconfig made a strong alias of it (and,
++// weakly, for "sans", "serif" and "monospace" alone). The fontconfig
++// setups on RISC OS (UnixFC's, and !Strada's own fonts.conf) give the
++// generic families as <prefer> aliases, which are weak: so "sans-serif",
++// "system-ui" and the like matched nothing, the page's first font was
++// Skia's empty typeface (no glyphs, ascent and descent 0) and its text was
++// drawn from the fallback for each character, sitting too high in its line.
++// For a generic family, ask fontconfig which family it chooses and match
++// that by name (as WebKit's FreeType font cache did up to 2.44).
++static bool riscosIsGenericFamily(const String& family)
++{
++    static constexpr ASCIILiteral generic[] = { "serif"_s, "sans-serif"_s, "sans"_s, "monospace"_s, "cursive"_s, "fantasy"_s, "math"_s, "system-ui"_s, "ui-sans-serif"_s, "ui-serif"_s, "ui-monospace"_s, "ui-rounded"_s, "emoji"_s, "fangsong"_s };
++    for (auto name : generic) {
++        if (equalIgnoringASCIICase(family, name))
++            return true;
++    }
++    return false;
++}
++
++static String riscosFontconfigFamily(const String& family)
++{
++    FcPattern* pattern = FcPatternCreate();
++    if (!pattern)
++        return { };
++    FcPatternAddString(pattern, FC_FAMILY, reinterpret_cast<const FcChar8*>(family.utf8().data()));
++    FcConfigSubstitute(nullptr, pattern, FcMatchPattern);
++    FcDefaultSubstitute(pattern);
++    FcResult result;
++    String chosen;
++    if (FcPattern* match = FcFontMatch(nullptr, pattern, &result)) {
++        FcChar8* name = nullptr;
++        if (FcPatternGetString(match, FC_FAMILY, 0, &name) == FcResultMatch && name)
++            chosen = String::fromUTF8(reinterpret_cast<const char*>(name));
++        FcPatternDestroy(match);
++    }
++    FcPatternDestroy(pattern);
++    return chosen;
++}
++#endif
++
+ void FontCache::platformInit()
+ {
+ }
+@@ -189,6 +235,15 @@
+ 
+     // Passing nullptr as family name makes Skia use a weak match.
+     auto typeface = fontManager().matchFamilyStyle(nullptr, skiaFontStyle(fontDescription));
++#if OS(RISCOS)
++    // riscos: and if that finds nothing either, whatever fontconfig gives
++    // for "sans-serif" rather than an empty font
++    if (!typeface) {
++        auto chosen = riscosFontconfigFamily("sans-serif"_s);
++        if (!chosen.isEmpty())
++            typeface = fontManager().matchFamilyStyle(chosen.utf8().data(), skiaFontStyle(fontDescription));
++    }
++#endif
+     if (!typeface) {
+         // LastResort is guaranteed to be non-null, so fallback to empty font with not glyphs.
+         typeface = SkTypeface::MakeEmpty();
+@@ -391,11 +446,19 @@
+     return features;
+ }
+ 
++
+ std::unique_ptr<FontPlatformData> FontCache::createFontPlatformData(const FontDescription& fontDescription, const AtomString& family, const FontCreationContext& fontCreationContext, OptionSet<FontLookupOptions> options)
+ {
+     auto familyName = getFamilyNameStringFromFamily(family);
+     auto skFontStyle = skiaFontStyle(fontDescription);
+     auto typeface = fontManager().matchFamilyStyle(familyName.utf8().data(), skFontStyle);
++#if OS(RISCOS)
++    if (!typeface && riscosIsGenericFamily(familyName)) {
++        auto chosen = riscosFontconfigFamily(familyName);
++        if (!chosen.isEmpty() && !equalIgnoringASCIICase(chosen, familyName))
++            typeface = fontManager().matchFamilyStyle(chosen.utf8().data(), skFontStyle);
++    }
++#endif
+     if (!typeface)
+         return nullptr;
+ 
