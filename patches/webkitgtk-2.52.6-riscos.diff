@@ -5610,7 +5610,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/egl/PlatformDis
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp
-@@ -0,0 +1,842 @@
+@@ -0,0 +1,886 @@
 +/*
 + * MediaPlayerPrivateReel: <video> and <audio> through reelcore (see the
 + * header). Copyright (c) 2026 Andrew Youll. BSD-2-Clause.
@@ -5949,6 +5949,10 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +        }
 +#if USE(COORDINATED_GRAPHICS)
 +        // composited: the frame goes to the video's layer, the page isn't repainted
++        // asked each frame: a player made after the page set the video's
++        // layer up (a new source, an advert) isn't told it again
++        if (player && player->renderingCanBeAccelerated() != m_canRenderingBeAccelerated)
++            acceleratedRenderingStateChanged();
 +        if (m_canRenderingBeAccelerated && reelPushFrameToCompositor(m_core, m_naturalSize, m_layerPool, *m_contentsBufferProxy))
 +            break;
 +#endif
@@ -6151,6 +6155,16 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    return m_core ? reelcore_dropped_frames(m_core) : 0;
 +}
 +
++// riscos: the video layer's log lines, with WEBKIT_MSE_LOG=1
++bool reelLayerLogging()
++{
++    static const bool on = [] {
++        const char* value = getenv("WEBKIT_MSE_LOG");
++        return value && *value == '1';
++    }();
++    return on;
++}
++
 +// riscos: memory for a video picture from a small pool: a buffer is
 +// reused once nothing else holds it (the page or the compositor has let go
 +// of the picture made from it), so a new frame normally doesn't allocate.
@@ -6312,6 +6326,11 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
 +        glBindTexture(GL_TEXTURE_2D, 0);
 +        m_planes = nullptr; // the memory back to the pool
++        static unsigned uploads;
++        if (reelLayerLogging() && (uploads++ < 3 || !(uploads % 300))) {
++            fprintf(stderr, "Media layer: YUV upload %u, %dx%d, GL error &%x, context %p, textures %u %u %u\n", uploads, m_size.width(), m_size.height(),
++                glGetError(), context, m_textures[0].name, m_textures[1].name, m_textures[2].name);
++        }
 +        return true;
 +    }
 +
@@ -6368,20 +6387,40 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +// come from the page (object-fit etc.), so the picture fills it.
 +bool reelPushFrameToCompositor(ReelCore* core, const IntSize& naturalSize, Vector<sk_sp<SkData>, 3>& pool, CoordinatedPlatformLayerBufferProxy& proxy)
 +{
-+    if (naturalSize.isEmpty())
-+        return false;
-+    if (reelPushYUVFrame(core, pool, proxy))
++    static unsigned yuvFrames, rgbFrames, failed;
++    auto log = [&](const IntSize& size) {
++        unsigned total = yuvFrames + rgbFrames + failed;
++        if (reelLayerLogging() && (total <= 3 || !(total % 300)))
++            fprintf(stderr, "Media layer: %u YUV, %u RGB frames, %u failed (natural %dx%d, last %dx%d)\n", yuvFrames, rgbFrames, failed,
++                naturalSize.width(), naturalSize.height(), size.width(), size.height());
++    };
++    if (reelPushYUVFrame(core, pool, proxy)) {
++        yuvFrames++;
++        log({ });
 +        return true;
++    }
 +    IntSize size = naturalSize;
++    if (size.isEmpty()) {
++        int width, height;
++        if (reelcore_frame_size(core, &width, &height) < 0 || width < 1 || height < 1) {
++            failed++;
++            log({ });
++            return false;
++        }
++        size = IntSize(width, height);
++    }
 +    if (size.width() > 1920 || size.height() > 1088)
 +        size = size.shrunkTo({ 1920, 1088 });
 +    auto picture = reelFramePicture(core, size, pool, REELCORE_STRETCH);
-+    if (!picture)
++    RefPtr image = picture ? NativeImage::create(WTF::move(picture)) : nullptr;
++    if (!image) {
++        failed++;
++        log(size);
 +        return false;
-+    RefPtr image = NativeImage::create(WTF::move(picture));
-+    if (!image)
-+        return false;
++    }
 +    proxy.setDisplayBuffer(CoordinatedPlatformLayerBufferNativeImage::create(image.releaseNonNull(), nullptr));
++    rgbFrames++;
++    log(size);
 +    return true;
 +}
 +#endif
@@ -6396,6 +6435,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +{
 +    RefPtr player = m_player.get();
 +    bool accelerated = player && player->renderingCanBeAccelerated();
++    if (reelLayerLogging())
++        fprintf(stderr, "Media layer: accelerated %d (was %d), natural %dx%d\n", accelerated, m_canRenderingBeAccelerated, m_naturalSize.width(), m_naturalSize.height());
 +    if (accelerated == m_canRenderingBeAccelerated)
 +        return;
 +    m_canRenderingBeAccelerated = accelerated;
@@ -6412,6 +6453,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +
 +void MediaPlayerPrivateReel::paint(GraphicsContext& context, const FloatRect& rect)
 +{
++    static unsigned paints;
++    if (reelLayerLogging() && (paints++ < 3 || !(paints % 300)))
++        fprintf(stderr, "Media painted into the page: %u (accelerated %d)\n", paints, m_canRenderingBeAccelerated);
 +    if (context.paintingDisabled() || !m_core || !m_hasVideo || rect.isEmpty())
 +        return;
 +
@@ -6456,7 +6500,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,168 @@
 +/*
 + * MediaPlayerPrivateReel: <video> and <audio> on RISC OS, played by
 + * reelcore (riscos-ffmpeg's player core: FFmpeg, the Pi's VideoCore for
@@ -6613,6 +6657,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +// Closes the Pi's hardware video decoders if the task is stopped by a
 +// signal (MediaPlayerPrivateReel.cpp); once is enough, more is harmless
 +void reelInstallHardwareDecoderCleanup();
++// WEBKIT_MSE_LOG=1: log lines about the video layer
++bool reelLayerLogging();
 +// A video picture as an SkImage drawn straight into reused memory (MediaPlayerPrivateReel.cpp)
 +sk_sp<SkImage> reelFramePicture(ReelCore*, const IntSize&, Vector<sk_sp<SkData>, 3>& pool, int reelcoreFlags);
 +#if USE(COORDINATED_GRAPHICS)
@@ -6626,7 +6672,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
-@@ -0,0 +1,1464 @@
+@@ -0,0 +1,1473 @@
 +/*
 + * Copyright (C) 2026 Andrew Youll
 + *
@@ -7847,6 +7893,10 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +        m_frameStale = true;
 +#if USE(COORDINATED_GRAPHICS)
 +        // composited: the frame goes to the video's layer, the page isn't repainted
++        // asked each frame: a player made after the page set the video's
++        // layer up (a new source, an advert) isn't told it again
++        if (player && player->renderingCanBeAccelerated() != m_canRenderingBeAccelerated)
++            acceleratedRenderingStateChanged();
 +        if (m_canRenderingBeAccelerated && reelPushFrameToCompositor(m_core, m_naturalSize, m_layerPool, *m_contentsBufferProxy))
 +            break;
 +#endif
@@ -8047,6 +8097,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +{
 +    RefPtr player = m_player.get();
 +    bool accelerated = player && player->renderingCanBeAccelerated();
++    if (reelLayerLogging())
++        fprintf(stderr, "Media layer: accelerated %d (was %d), natural %dx%d\n", accelerated, m_canRenderingBeAccelerated, m_naturalSize.width(), m_naturalSize.height());
 +    if (accelerated == m_canRenderingBeAccelerated)
 +        return;
 +    m_canRenderingBeAccelerated = accelerated;
@@ -8063,6 +8115,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +
 +void MediaPlayerPrivateReelMSE::paint(GraphicsContext& context, const FloatRect& rect)
 +{
++    static unsigned paints;
++    if (reelLayerLogging() && (paints++ < 3 || !(paints % 300)))
++        fprintf(stderr, "Media painted into the page: %u (accelerated %d)\n", paints, m_canRenderingBeAccelerated);
 +    if (context.paintingDisabled() || !m_core || reelcore_ready(m_core) != 1 || rect.isEmpty())
 +        return;
 +    FloatSize scale = context.scaleFactor();
