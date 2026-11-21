@@ -21071,3 +21071,66 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
          cairo_set_source_surface(cr, surface, 0, 0);
          cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
          cairo_fill(cr);
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/coordinated/GraphicsLayerCoordinated.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/coordinated/GraphicsLayerCoordinated.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/coordinated/GraphicsLayerCoordinated.cpp
++++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/coordinated/GraphicsLayerCoordinated.cpp
+@@ -69,7 +69,7 @@
+ GraphicsLayerCoordinated::~GraphicsLayerCoordinated()
+ {
+     if (m_contentsBufferProxy)
+-        m_contentsBufferProxy->setTargetLayer(nullptr);
++        m_contentsBufferProxy->releaseTargetLayer(m_platformLayer.ptr());
+     m_platformLayer->setOwner(nullptr);
+     if (m_parent)
+         downcast<GraphicsLayerCoordinated>(*m_parent).noteLayerPropertyChanged(Change::Children, ScheduleFlush::Yes);
+@@ -361,7 +361,7 @@
+         return;
+ 
+     if (m_contentsBufferProxy)
+-        m_contentsBufferProxy->setTargetLayer(nullptr);
++        m_contentsBufferProxy->releaseTargetLayer(m_platformLayer.ptr());
+ 
+     m_contentsBufferProxy = contentsLayer;
+ 
+@@ -384,7 +384,7 @@
+     OptionSet<Change> change = { Change::ContentsBuffer };
+     if (m_contentsDisplayDelegate) {
+         if (m_contentsBufferProxy) {
+-            m_contentsBufferProxy->setTargetLayer(nullptr);
++            m_contentsBufferProxy->releaseTargetLayer(m_platformLayer.ptr());
+             m_contentsBufferProxy = nullptr;
+         }
+         change.add(Change::ContentsBufferNeedsDisplay);
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferProxy.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferProxy.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferProxy.cpp
++++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferProxy.cpp
+@@ -68,6 +68,16 @@
+     }
+ }
+ 
++void CoordinatedPlatformLayerBufferProxy::releaseTargetLayer(CoordinatedPlatformLayer* layer)
++{
++    {
++        Locker locker { m_lock };
++        if (m_layer != layer)
++            return;
++    }
++    setTargetLayer(nullptr);
++}
++
+ void CoordinatedPlatformLayerBufferProxy::consumePendingBufferIfNeeded()
+ {
+     ASSERT(RunLoop::isMain());
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferProxy.h webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferProxy.h
+--- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferProxy.h
++++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayerBufferProxy.h
+@@ -43,6 +43,9 @@
+     ~CoordinatedPlatformLayerBufferProxy();
+ 
+     void setTargetLayer(CoordinatedPlatformLayer*);
++    // riscos: lets go of the layer only if it is still this one's: a video's
++    // proxy can be given to a new layer before the old one goes
++    void releaseTargetLayer(CoordinatedPlatformLayer*);
+     void consumePendingBufferIfNeeded();
+     void setDisplayBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&&);
+ 
