@@ -4344,7 +4344,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/PlatformGTK.cmake webkitgtk-2.52.6/Source/WebCore/PlatformGTK.cmake
 --- orig/webkitgtk-2.52.6/Source/WebCore/PlatformGTK.cmake
 +++ webkitgtk-2.52.6/Source/WebCore/PlatformGTK.cmake
-@@ -198,3 +198,62 @@
+@@ -198,3 +198,72 @@
  if (USE_LIBSECRET)
      list(APPEND WebCore_PRIVATE_LIBRARIES Secret::Secret)
  endif ()
@@ -4382,6 +4382,16 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/PlatformGTK.cmake webkitgtk-2.52.
 +            platform/audio/riscos/FFTFrameRISCOS.cpp
 +        )
 +    endif ()
++endif ()
++
++# riscos: the accessibility tree without a platform bus (no AT-SPI)
++if (CMAKE_SYSTEM_NAME STREQUAL "RISCOS" AND NOT USE_ATSPI)
++    list(APPEND WebCore_SOURCES accessibility/riscos/AccessibilityRISCOS.cpp)
++endif ()
++
++# riscos: MiniBrowser$GPU (riscos/PlatformDisplayRISCOS.h)
++if (CMAKE_SYSTEM_NAME STREQUAL "RISCOS")
++    list(APPEND WebCore_SOURCES platform/graphics/riscos/GPUModeRISCOS.cpp)
 +endif ()
 +
 +# riscos: WebRTC by libdatachannel (Modules/mediastream/libdatachannel), and
@@ -4972,9 +4982,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/audio/riscos/AudioFileRe
 +
 +} // namespace
 +
-+RefPtr<AudioBus> createBusFromInMemoryAudioFile(const void* data, size_t dataSize, bool mixToMono, float sampleRate)
++RefPtr<AudioBus> createBusFromInMemoryAudioFile(std::span<const uint8_t> data, bool mixToMono, float sampleRate)
 +{
-+    Memory memory { static_cast<const uint8_t*>(data), dataSize, 0 };
++    Memory memory { data.data(), data.size(), 0 };
 +    Decoder d;
 +
 +    constexpr int ioSize = 32768;
@@ -7818,7 +7828,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h webkitgtk-2.52.6/Source/WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h
-@@ -0,0 +1,125 @@
+@@ -0,0 +1,102 @@
 +/*
 + * Copyright (C) 2026 Andrew Youll
 + *
@@ -7877,32 +7887,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/riscos/Platform
 +
 +// 0 off, 1 pages that ask for layers, 2 every page. A C name, so that the
 +// browser's front end (C) and the files that need only this can declare it
-+// themselves; this header is included by PlatformDisplay.cpp alone.
++// themselves. Defined in GPUModeRISCOS.cpp (2.52: this header isn't
++// included by PlatformDisplay.cpp; see PORT-NOTES, display and GPU).
 +extern "C" int riscos_webkit_gpu_mode(void);
-+extern "C" int riscos_webkit_gpu_mode(void)
-+{
-+    static int mode = -1;
-+    if (mode < 0) {
-+        // getenv gives UnixLib's one buffer for a RISC OS variable: used at once.
-+        //
-+        // Off unless asked for (from 0.0.0.22). Measured on a Pi 4 under
-+        // RISC OS on Linux with Linux3D (0.0.0.21's GPU test page): 25.5
-+        // frames a second for moving boxes and 23.5 for scrolling through
-+        // the GPU, 34.0 and 34.3 painted by the processor. Reading each
-+        // frame back (16 ms for 1020x663) costs more than the GPU saves.
-+        const char* setting = getenv("MiniBrowser$GPU");
-+        bool on = setting && (!strcmp(setting, "on") || !strcmp(setting, "1"));
-+        bool force = setting && !strcmp(setting, "force");
-+        bool always = force || (setting && !strcmp(setting, "always"));
-+        bool off = !on && !always;
-+        // &30A0 is EGL_OPENGL_ES_API; 1 is RISCOS_MESA_RISC3D (EGL/eglext_riscos.h)
-+        if (off || (!force && riscos_mesa_pick_renderer(0x30A0, 2, 0) != 1))
-+            mode = 0;
-+        else
-+            mode = always ? 2 : 1;
-+    }
-+    return mode;
-+}
 +
 +#if PLATFORM(GTK)
 +
@@ -12034,7 +12021,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/Connection.h webkitgt
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.cpp webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.cpp
 --- orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.cpp
 +++ webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.cpp
-@@ -44,6 +44,37 @@
+@@ -44,6 +44,38 @@
  #include <wtf/SafeStrerror.h>
  #endif
  
@@ -12050,6 +12037,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
 +//     keeps the name; the number travels, and the receiver opens it;
 +//   - sockets: the Internet module's handle, released by the sender and
 +//     adopted by the receiver (riscos-unixlib-web W7).
++#include <fcntl.h>
 +#include <netinet/in.h>
 +#include <netinet/tcp.h>
 +#include <poll.h>
@@ -12072,7 +12060,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
  namespace IPC {
  
  static constexpr size_t s_messageMaxSize = 4096;
-@@ -82,13 +113,479 @@
+@@ -82,13 +114,480 @@
      void setType(Type type) { m_type = type; }
  #endif // OS(ANDROID)
  
@@ -12439,7 +12427,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
 +
 +    size_t done = 0;
 +    while (done < bytes.size()) {
-+        ssize_t sent = send(fd, bytes.data() + done, bytes.size() - done, 0);
++        auto rest = bytes.span().subspan(done);
++        ssize_t sent = send(fd, rest.data(), rest.size(), 0);
 +        if (sent >= 0) {
 +            done += sent;
 +            continue;
@@ -12552,7 +12541,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
  
  static_assert(sizeof(MessageInfo) + sizeof(AttachmentInfo) * s_attachmentMaxAmount <= s_messageMaxSize, "s_messageMaxSize is too small.");
  
-@@ -110,6 +607,12 @@
+@@ -110,6 +609,12 @@
  
  void Connection::platformInvalidate()
  {
@@ -12565,7 +12554,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
      GUniqueOutPtr<GError> error;
      g_socket_close(m_socket.get(), &error.outPtr());
      if (error)
-@@ -198,6 +701,74 @@
+@@ -198,6 +703,74 @@
      return Decoder::create(messageBody->mutableSpan().first(messageInfo.bodySize()), WTF::move(attachments));
  }
  
@@ -12640,7 +12629,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
  IGNORE_CLANG_WARNINGS_BEGIN("unsafe-buffer-usage")
  static ssize_t readBytesFromSocket(GSocket* socket, Vector<uint8_t>& buffer, Vector<UnixFileDescriptor>& fileDescriptors, GCancellable* cancellable, GError** error)
  {
-@@ -254,7 +825,13 @@
+@@ -254,7 +827,13 @@
          m_fileDescriptors.shrink(0);
  
          GUniqueOutPtr<GError> error;
@@ -12654,7 +12643,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
          if (bytesRead < 0) {
              if (g_error_matches(error.get(), G_IO_ERROR, G_IO_ERROR_WOULD_BLOCK))
                  return;
-@@ -288,8 +865,12 @@
+@@ -288,8 +867,12 @@
          }
  #endif // OS(ANDROID)
  
@@ -12668,7 +12657,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
      }
  }
  
-@@ -349,6 +930,12 @@
+@@ -349,6 +932,12 @@
              return false;
      }
  
@@ -12681,7 +12670,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
      return sendOutputMessage(WTF::move(outputMessage));
  }
  
-@@ -363,6 +950,63 @@
+@@ -363,6 +952,63 @@
  
      auto& messageInfo = outputMessage.messageInfo();
      const auto& attachments = outputMessage.attachments();
@@ -13857,7 +13846,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/WebPageProxy.cpp webkitg
      m_shouldReloadDueToCrashWhenVisible = false;
      m_isLockdownModeExplicitlySet = m_configuration->isLockdownModeExplicitlySet();
 +#if OS(RISCOS)
-+    RISCOS_PROCESS_LOG("page %llu uses task %llu (%s, launch reason %d)", (unsigned long long)identifier().toUInt64(), (unsigned long long)m_process->coreProcessIdentifier().toUInt64(), m_process.ptr() == (relatedPage ? &relatedPage->process() : nullptr) ? "the related page's" : "its own", (int)reason);
++    RISCOS_PROCESS_LOG("page %llu uses task %llu (%s, launch reason %d)", (unsigned long long)identifier().toUInt64(), (unsigned long long)m_legacyMainFrameProcess->coreProcessIdentifier().toUInt64(), m_legacyMainFrameProcess.ptr() == (relatedPage ? &relatedPage->legacyMainFrameProcess() : nullptr) ? "the related page's" : "its own", (int)reason);
 +#endif
  
      Ref process = m_legacyMainFrameProcess;
@@ -14130,7 +14119,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
 +        if (!noReuse && m_riscosUpdateMemory && !m_riscosUpdateMemoryInUse
 +            && m_riscosUpdateMemory->size() >= needed && m_riscosUpdateMemory->size() / 4 <= needed) {
 +            memory = m_riscosUpdateMemory;
-+            memset(memory->data(), 0, needed); // as new memory is
++            memsetSpan(memory->mutableSpan().first(needed), 0); // as new memory is
 +        } else {
 +            m_riscosUpdateMemory = nullptr;
 +            memory = SharedMemory::allocate(needed);
@@ -19983,3 +19972,134 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/jit/FPRInfo.h webkitgtk-2.
      static FPRReg toRegister(unsigned index)
      {
          return (FPRReg)index;
+diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/CMakeLists.txt webkitgtk-2.52.6/Source/JavaScriptCore/CMakeLists.txt
+--- orig/webkitgtk-2.52.6/Source/JavaScriptCore/CMakeLists.txt
++++ webkitgtk-2.52.6/Source/JavaScriptCore/CMakeLists.txt
+@@ -1431,6 +1431,7 @@
+ 
+     tools/Integrity.h
+     tools/IntegrityInlines.h
++    tools/VMInspector.h
+     tools/LLVMProfiling.h
+     tools/SourceProfiler.h
+ 
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/accessibility/riscos/AccessibilityRISCOS.cpp webkitgtk-2.52.6/Source/WebCore/accessibility/riscos/AccessibilityRISCOS.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/accessibility/riscos/AccessibilityRISCOS.cpp
++++ webkitgtk-2.52.6/Source/WebCore/accessibility/riscos/AccessibilityRISCOS.cpp
+@@ -0,0 +1,68 @@
++/*
++ * riscos: the platform side of WebCore's accessibility tree. RISC OS has no
++ * assistive technology bus (GTK's AT-SPI isn't built), so the tree is kept
++ * (it's used for the find, focus and editing code) but nothing is sent to
++ * the platform: each object gets an empty wrapper (AXCoreObject.h) and the
++ * platform notifications go nowhere.
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
++ */
++#include "config.h"
++
++#if OS(RISCOS) && !USE(ATSPI)
++
++#include "AXObjectCache.h"
++#include "AccessibilityObject.h"
++
++namespace WebCore {
++
++void AXObjectCache::attachWrapper(AccessibilityObject& object)
++{
++    object.setWrapper(adoptRef(*new AccessibilityObjectWrapper()).ptr());
++}
++
++void AXObjectCache::detachWrapper(AXCoreObject*, AccessibilityDetachmentType)
++{
++}
++
++void AXObjectCache::postPlatformNotification(AccessibilityObject&, AXNotification)
++{
++}
++
++void AXObjectCache::nodeTextChangePlatformNotification(AccessibilityObject*, AXTextChange, unsigned, const String&)
++{
++}
++
++void AXObjectCache::frameLoadingEventPlatformNotification(RenderView*, AXLoadingEvent)
++{
++}
++
++void AXObjectCache::handleScrolledToAnchor(const Node&)
++{
++}
++
++void AXObjectCache::platformHandleFocusedUIElementChanged(Element*, Element*)
++{
++}
++
++void AXObjectCache::platformPerformDeferredCacheUpdate()
++{
++}
++
++void AccessibilityObject::detachPlatformWrapper(AccessibilityDetachmentType)
++{
++}
++
++bool AccessibilityObject::accessibilityIgnoreAttachment() const
++{
++    return false;
++}
++
++AccessibilityObjectInclusion AccessibilityObject::accessibilityPlatformIncludesObject() const
++{
++    return AccessibilityObjectInclusion::DefaultBehavior;
++}
++
++} // namespace WebCore
++
++#endif
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/riscos/GPUModeRISCOS.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/riscos/GPUModeRISCOS.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/riscos/GPUModeRISCOS.cpp
++++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/riscos/GPUModeRISCOS.cpp
+@@ -0,0 +1,44 @@
++/*
++ * riscos: MiniBrowser$GPU, read once by each task (PlatformDisplayRISCOS.h
++ * says what the settings do). Out of line, so that the files that only
++ * need the setting (UIProcess/gtk/HardwareAccelerationManager.cpp) can
++ * declare it.
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
++ */
++#include "config.h"
++
++#if OS(RISCOS)
++
++#include <stdlib.h>
++#include <string.h>
++
++extern "C" int riscos_mesa_pick_renderer(unsigned api, int major, int minor);
++extern "C" int riscos_webkit_gpu_mode(void);
++
++extern "C" int riscos_webkit_gpu_mode(void)
++{
++    static int mode = -1;
++    if (mode < 0) {
++        // getenv gives UnixLib's one buffer for a RISC OS variable: used at once.
++        //
++        // Off unless asked for (from 0.0.0.22). Measured on a Pi 4 under
++        // RISC OS on Linux with Linux3D (0.0.0.21's GPU test page): 25.5
++        // frames a second for moving boxes and 23.5 for scrolling through
++        // the GPU, 34.0 and 34.3 painted by the processor. Reading each
++        // frame back (16 ms for 1020x663) costs more than the GPU saves.
++        const char* setting = getenv("MiniBrowser$GPU");
++        bool on = setting && (!strcmp(setting, "on") || !strcmp(setting, "1"));
++        bool force = setting && !strcmp(setting, "force");
++        bool always = force || (setting && !strcmp(setting, "always"));
++        bool off = !on && !always;
++        // &30A0 is EGL_OPENGL_ES_API; 1 is RISCOS_MESA_RISC3D (EGL/eglext_riscos.h)
++        if (off || (!force && riscos_mesa_pick_renderer(0x30A0, 2, 0) != 1))
++            mode = 0;
++        else
++            mode = always ? 2 : 1;
++    }
++    return mode;
++}
++
++#endif

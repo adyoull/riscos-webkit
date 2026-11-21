@@ -214,3 +214,16 @@ Profiles (Pi 4, jsc252n3, UnixLib$Profile): Splay ~90% of its time in GC (15 col
 - **jsc crashes at random in a TaskWindow natively** (aborts, illegal instructions, segfaults in C++ code at run or exit), with the JIT on, with only the baseline JIT and **with no JIT at all** (JSC_useJIT false), so not the JIT: all of WebKit is Thumb-2, and a TaskWindow task is switched out at arbitrary points; the likely cause is VFPSupport's lazy context restore restarting a Thumb instruction 2 bytes early (found 2026-11-11 for Wimp_Poll; Strada's tasks reclaim VFP after their own polls, which a TaskWindow can't). ROL doesn't show it. **Run jsc single-tasking natively** (an Obey with WimpSlot, no TaskWindow): clean every time.
 - **Full Octane natively, single-tasking, jsc252g4: 5774** (same jsc under ROL in a TaskWindow 4536). Richards 4809, DeltaBlue 4534, Crypto 5196, RayTrace 8430, EarleyBoyer 8556, RegExp 1178, Splay 3003 / 1760, NavierStokes 7489, PdfJS 6351, Mandreel 5759 / 6963, Gameboy 11198, CodeLoad 6379, Box2D 10167, zlib 12481, Typescript 10022. (Iris's 3263 was measured under ROL; not yet measured natively.)
 - Tried, not kept: the megamorphic load cache on 32-bit (InlineCacheCompiler: LoadMegamorphic for GetById with a 32-bit lookup): Typescript 10013 / 9980, PdfJS 6344 / 6343, Richards 4830 / 4822 (without / with, two runs each natively): nothing; the given-up sites in these aren't plain GetById of cacheable shapes.
+
+## The whole browser links (2026-11-21, 00:28)
+
+GTK build (work16/webkit-jit-build-media-rtc-neon) complete: MiniBrowser, WebKitWebProcess and WebKitNetworkProcess link (about 205 MB each unstripped). Not yet packaged or run on RISC OS. Fixes on the way (stages 6-10):
+- Stage 6: cc1plus killed by the OOM killer (jsc and GTK builds at once, no swap); swap on, rerun clean.
+- ConnectionGLib.cpp: `<fcntl.h>` for shm_open's flags; `Vector::data()` is private in 2.52, send() goes through `span().subspan()`.
+- WebPageProxy.cpp: our launch log used `m_process`/`process()`: 2.52 `m_legacyMainFrameProcess`/`legacyMainFrameProcess()`.
+- DrawingAreaCoordinatedGraphics.cpp: `SharedMemory::data()` gone: `memsetSpan(mutableSpan().first(needed), 0)`.
+- WebProcessMainGtk.cpp (WEBKIT_LOG_JS_STACK): VMInspector.h isn't a JSC private header in 2.52: added to JavaScriptCore/CMakeLists.txt (a new port file).
+- AudioFileReaderRISCOS.cpp: `createBusFromInMemoryAudioFile` takes a `std::span<const uint8_t>` in 2.52.
+- **accessibility/riscos/AccessibilityRISCOS.cpp (new):** with USE_ATSPI off, GTK has no platform accessibility code; ours keeps the tree (empty wrappers, as AXCoreObject.h for RISCOS) and posts nothing. Built when CMAKE_SYSTEM_NAME is RISCOS and USE_ATSPI is off.
+- **platform/graphics/riscos/GPUModeRISCOS.cpp (new):** `riscos_webkit_gpu_mode()` (MiniBrowser$GPU) moved out of PlatformDisplayRISCOS.h, which nothing includes in 2.52; HardwareAccelerationManager.cpp needs it. (2.52 has no USE_EGL CMake variable: built for every RISCOS build.)
+- PlatformDisplayRISCOS.h is now unused apart from its notes: the display/GPU design for 2.52 (above, "Display and GPU") is still to do.
