@@ -54,10 +54,19 @@ struct area
 
 static struct { u32 number; char text[124]; } error;
 
+/* Files open while loading, closed by fail (otherwise the Data or Code
+   file stayed open after an error, and couldn't be replaced) */
+static int open_data, open_code;
+
 static void
 fail (const char *text, const void *os)
 {
   int i = 0;
+
+  if (open_data)
+    os_close (open_data), open_data = 0;
+  if (open_code)
+    os_close (open_code), open_code = 0;
 
   if (os)
     os_error (os);
@@ -242,6 +251,7 @@ loader_main (void)
   data = os_open ("<MiniBrowser$Dir>.Data");
   if (!data)
     fail ("Strada can't open its Data file", 0);
+  open_data = data;
   if ((e = os_read (data, dh, sizeof dh, 0)) != 0)
     fail (0, e);
   if (dh[0] != DATA_MAGIC || dh[1] != 1)
@@ -255,6 +265,7 @@ loader_main (void)
   if ((e = os_read (data, (void *) load, size, sizeof dh)) != 0
       || (e = os_read (data, spare, lists, sizeof dh + size)) != 0)
     fail (0, e);
+  open_data = 0;
   os_close (data);
   {
     u32 *z = (u32 *) (load + size), *end = (u32 *) (load + memory);
@@ -282,6 +293,7 @@ loader_main (void)
       code = os_open ("<MiniBrowser$Dir>.Code");
       if (!code)
 	fail ("Strada can't open its Code file", 0);
+      open_code = code;
       if ((e = os_read (code, ch, sizeof ch, 0)) != 0)
 	fail (0, e);
       if (ch[0] != CODE_MAGIC || ch[1] != 1 || ch[2] != build || ch[3] != linked)
@@ -303,6 +315,7 @@ loader_main (void)
       r[8] = (u32) area_name;
       if ((e = os_dynamic_area (r)) != 0)
 	{
+	  open_code = 0;
 	  os_close (code);
 	  fail (0, e);
 	}
@@ -319,10 +332,12 @@ loader_main (void)
       if ((e = os_read (code, at, ch[4], sizeof ch)) != 0
 	  || (e = os_read (code, (void *) list, code_lists, sizeof ch + ch[4])) != 0)
 	{
+	  open_code = 0;
 	  os_close (code);
 	  remove_area (area->number);
 	  fail (0, e);
 	}
+      open_code = 0;
       os_close (code);
       delta = area->code - linked;
       high = delta >> 16;

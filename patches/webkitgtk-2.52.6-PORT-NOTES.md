@@ -227,3 +227,12 @@ GTK build (work16/webkit-jit-build-media-rtc-neon) complete: MiniBrowser, WebKit
 - **accessibility/riscos/AccessibilityRISCOS.cpp (new):** with USE_ATSPI off, GTK has no platform accessibility code; ours keeps the tree (empty wrappers, as AXCoreObject.h for RISCOS) and posts nothing. Built when CMAKE_SYSTEM_NAME is RISCOS and USE_ATSPI is off.
 - **platform/graphics/riscos/GPUModeRISCOS.cpp (new):** `riscos_webkit_gpu_mode()` (MiniBrowser$GPU) moved out of PlatformDisplayRISCOS.h, which nothing includes in 2.52; HardwareAccelerationManager.cpp needs it. (2.52 has no USE_EGL CMake variable: built for every RISCOS build.)
 - PlatformDisplayRISCOS.h is now unused apart from its notes: the display/GPU design for 2.52 (above, "Display and GPU") is still to do.
+
+## First runs on native RISC OS 5.31 (2026-11-21)
+- **IPC crash (fixed):** 2.52's `Vector::grow()` release-asserts the new size isn't smaller; `riscosReadMessage` grew m_readBuffer (already at capacity) to the message length: every helper task aborted on its first message (and a dying helper could hang the desktop on exit). Now `resize(length)`. Found with a temporary `--wrap=abort` backtrace by the unwind tables.
+- **Runs:** BBC Home draws (CPU Skia). Octane in the browser 4152-4445 (jsc standalone 5774, Iris on ROL 3263).
+- **Split build for 2.52:** `link-split.sh` takes the build's extra `--wrap` options, links one at a time (2.5 GB each; SPLIT_JOBS=3 for parallel) and puts the data at &20000 (binutils 2.45 starts the data segment on a 64 KB boundary: &18000 became &10000, over the loader). Slots 14 MB each instead of 160 MB. Loader: Data/Code closed when it stops with an error.
+- **Memory:** Octane took the web task to ~760 MB of malloc heap that never went back. Now: `RAMSize.cpp` (RISC OS: min(RAM, free/2, 512 MB), at least 64 MB) so JSC's heap grows less; `FastMalloc.cpp` JSC's 16 KB blocks from 256 KB mmap'd chunks (UnixLib-web's PMP area), unmapped when empty (2 spare kept); UnixLib-web W42 maps malloc blocks >= 64 KB. Octane: lowest free 379 -> 678 MB, afterwards 379 -> 851 MB; score 4200 -> 4337-4445.
+- Mesa: linked with riscos-mesa 20.3.5-23test2 (shared contexts natively and RISC3D 0.12 on ROL); GPU path (2.52's SHM read-back) not tried yet.
+- **TEMPORARY in the patch (to remove):** main.c `riscos_trace` (Trace file), AuxiliaryProcessMain.cpp `riscosAbortScan` and `__wrap_abort` (+ `--wrap=abort` in MiniBrowser's CMakeLists.txt).
+- To do: text sits too high in boxes (font ascent?); GPU mode test.

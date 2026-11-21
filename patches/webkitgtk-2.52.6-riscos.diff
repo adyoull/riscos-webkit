@@ -1007,25 +1007,143 @@ diff -ruN orig/webkitgtk-2.52.6/Source/ThirdParty/xdgmime/src/xdgmime.h webkitgt
 diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/FastMalloc.cpp webkitgtk-2.52.6/Source/WTF/wtf/FastMalloc.cpp
 --- orig/webkitgtk-2.52.6/Source/WTF/wtf/FastMalloc.cpp
 +++ webkitgtk-2.52.6/Source/WTF/wtf/FastMalloc.cpp
-@@ -26,6 +26,10 @@
+@@ -26,6 +26,12 @@
  #include "config.h"
  #include <wtf/FastMalloc.h>
  
 +#if OS(RISCOS)
++#include <pthread.h>
 +#include <stdio.h>
++#include <sys/mman.h>
 +#endif
 +
  #include <string.h>
  #include <wtf/CheckedArithmetic.h>
  
-@@ -186,6 +190,14 @@
+@@ -186,6 +192,130 @@
  
  #else
  
 +#if OS(RISCOS)
++// riscos: UnixLib's malloc never gives memory back to RISC OS (its heap's
++// dynamic areas only grow), so after a page that needed a big JavaScript
++// heap the task kept all of it. JavaScriptCore's heap is made of 16 KB
++// blocks from fastAlignedMalloc (MarkedBlock::blockSize, aligned to their
++// size): those come from 256 KB chunks of mmap'd memory instead, which
++// riscos-unixlib-web serves from its own Physical Memory Pool area and
++// whose pages munmap hands back. A chunk is given back when its last
++// block is freed (two empty ones are kept, so a heap that shrinks and
++// grows again doesn't map and unmap every time). Anything else, and any
++// block when mmap fails, is memalign's as before.
++static constexpr size_t riscosBlockSize = 16 * 1024;
++static constexpr size_t riscosChunkSize = 256 * 1024;
++static constexpr unsigned riscosChunkShift = 18;
++static constexpr unsigned riscosChunks = 1u << (32 - riscosChunkShift); // the whole 32-bit address space
++static constexpr unsigned riscosSlotsPerChunk = riscosChunkSize / riscosBlockSize; // 16: one bit each in a uint16_t
++static constexpr uint16_t riscosFull = 0xffff;
++static constexpr unsigned riscosSpareChunks = 2;
++
++static pthread_mutex_t riscosBlockLock = PTHREAD_MUTEX_INITIALIZER;
++static uint16_t riscosChunkUsed[riscosChunks]; // a bit per block in use
++static uint8_t riscosChunkOurs[riscosChunks]; // 1: a chunk of ours; 2: and on the list of chunks with room
++static uint16_t riscosWithRoom[riscosChunks]; // the chunks with room (riscosChunkOurs 2), each once
++static unsigned riscosWithRoomCount;
++static unsigned riscosEmptyChunks;
++
++static bool riscosNewChunk()
++{
++    // mmap twice the size and keep the aligned half
++    void* p = mmap(nullptr, 2 * riscosChunkSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
++    if (p == MAP_FAILED)
++        return false;
++    uintptr_t start = reinterpret_cast<uintptr_t>(p);
++    uintptr_t base = (start + riscosChunkSize - 1) & ~(riscosChunkSize - 1);
++    if (base > start)
++        munmap(p, base - start);
++    if (start + 2 * riscosChunkSize > base + riscosChunkSize)
++        munmap(reinterpret_cast<void*>(base + riscosChunkSize), start + 2 * riscosChunkSize - (base + riscosChunkSize));
++    unsigned index = base >> riscosChunkShift;
++    riscosChunkUsed[index] = 0;
++    riscosChunkOurs[index] = 2;
++    riscosWithRoom[riscosWithRoomCount++] = index;
++    riscosEmptyChunks++;
++    return true;
++}
++
++static void* riscosBlockMalloc()
++{
++    pthread_mutex_lock(&riscosBlockLock);
++    while (true) {
++        while (riscosWithRoomCount) {
++            unsigned index = riscosWithRoom[riscosWithRoomCount - 1];
++            if (riscosChunkOurs[index] && riscosChunkUsed[index] != riscosFull) {
++                uint16_t used = riscosChunkUsed[index];
++                unsigned slot = __builtin_ctz(static_cast<unsigned>(~used) & riscosFull);
++                if (!used)
++                    riscosEmptyChunks--;
++                used |= 1u << slot;
++                riscosChunkUsed[index] = used;
++                if (used == riscosFull) {
++                    riscosWithRoomCount--;
++                    riscosChunkOurs[index] = 1;
++                }
++                pthread_mutex_unlock(&riscosBlockLock);
++                return reinterpret_cast<void*>((static_cast<uintptr_t>(index) << riscosChunkShift) + slot * riscosBlockSize);
++            }
++            riscosWithRoomCount--; // not expected: full but still listed
++            riscosChunkOurs[index] = 1;
++        }
++        if (!riscosNewChunk()) {
++            pthread_mutex_unlock(&riscosBlockLock);
++            return nullptr;
++        }
++    }
++}
++
++// true if P was one of ours (and is now free)
++static bool riscosBlockFree(void* p)
++{
++    uintptr_t address = reinterpret_cast<uintptr_t>(p);
++    unsigned index = address >> riscosChunkShift;
++    pthread_mutex_lock(&riscosBlockLock);
++    if (!riscosChunkOurs[index]) {
++        pthread_mutex_unlock(&riscosBlockLock);
++        return false;
++    }
++    unsigned slot = (address & (riscosChunkSize - 1)) / riscosBlockSize;
++    uint16_t used = riscosChunkUsed[index] & ~(1u << slot);
++    riscosChunkUsed[index] = used;
++    if (!used && riscosEmptyChunks >= riscosSpareChunks) {
++        if (riscosChunkOurs[index] == 2) {
++            // off the list, so that it is never on it twice
++            for (unsigned i = riscosWithRoomCount; i--; ) {
++                if (riscosWithRoom[i] == index) {
++                    riscosWithRoom[i] = riscosWithRoom[--riscosWithRoomCount];
++                    break;
++                }
++            }
++        }
++        riscosChunkOurs[index] = 0;
++        munmap(reinterpret_cast<void*>(static_cast<uintptr_t>(index) << riscosChunkShift), riscosChunkSize);
++    } else {
++        if (!used)
++            riscosEmptyChunks++;
++        if (riscosChunkOurs[index] == 1) {
++            riscosChunkOurs[index] = 2;
++            riscosWithRoom[riscosWithRoomCount++] = index;
++        }
++    }
++    pthread_mutex_unlock(&riscosBlockLock);
++    return true;
++}
++
 +// riscos: UnixLib has memalign (freed with free), not C11's aligned_alloc.
 +static inline void* aligned_alloc(size_t alignment, size_t size)
 +{
++    if (alignment == riscosBlockSize && size == riscosBlockSize) {
++        if (void* p = riscosBlockMalloc())
++            return p;
++    }
 +    return memalign(alignment, size);
 +}
 +#endif
@@ -1033,7 +1151,18 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/FastMalloc.cpp webkitgtk-2.52.6/S
  void* fastAlignedMalloc(size_t alignment, size_t size) 
  {
      ASSERT_IS_WITHIN_LIMIT(size);
-@@ -215,13 +227,29 @@
+@@ -203,6 +333,10 @@
+ 
+ void fastAlignedFree(void* p) 
+ {
++#if OS(RISCOS)
++    if (p && riscosBlockFree(p))
++        return;
++#endif
+     free(p);
+ }
+ 
+@@ -215,13 +349,29 @@
      return malloc(n);
  }
  
@@ -12554,7 +12683,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
      GUniqueOutPtr<GError> error;
      g_socket_close(m_socket.get(), &error.outPtr());
      if (error)
-@@ -198,6 +703,74 @@
+@@ -198,6 +703,73 @@
      return Decoder::create(messageBody->mutableSpan().first(messageInfo.bodySize()), WTF::move(attachments));
  }
  
@@ -12591,8 +12720,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
 +            return -1;
 +        }
 +        if (length && stream.size() >= length) {
-+            buffer.grow(length);
-+            buffer.shrink(length);
++            buffer.resize(length); // 2.52: grow() crashes if the buffer is longer already
 +            memcpySpan(buffer.mutableSpan(), stream.span().first(length));
 +            stream.removeAt(0, length);
 +            return length;
@@ -12629,7 +12757,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
  IGNORE_CLANG_WARNINGS_BEGIN("unsafe-buffer-usage")
  static ssize_t readBytesFromSocket(GSocket* socket, Vector<uint8_t>& buffer, Vector<UnixFileDescriptor>& fileDescriptors, GCancellable* cancellable, GError** error)
  {
-@@ -254,7 +827,13 @@
+@@ -254,7 +826,13 @@
          m_fileDescriptors.shrink(0);
  
          GUniqueOutPtr<GError> error;
@@ -12643,7 +12771,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
          if (bytesRead < 0) {
              if (g_error_matches(error.get(), G_IO_ERROR, G_IO_ERROR_WOULD_BLOCK))
                  return;
-@@ -288,8 +867,12 @@
+@@ -288,8 +866,12 @@
          }
  #endif // OS(ANDROID)
  
@@ -12657,7 +12785,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
      }
  }
  
-@@ -349,6 +932,12 @@
+@@ -349,6 +931,12 @@
              return false;
      }
  
@@ -12670,7 +12798,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
      return sendOutputMessage(WTF::move(outputMessage));
  }
  
-@@ -363,6 +952,63 @@
+@@ -363,6 +951,63 @@
  
      auto& messageInfo = outputMessage.messageInfo();
      const auto& attachments = outputMessage.attachments();
@@ -13303,11 +13431,53 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
          return false;
  
      if (!m_parameters.processIdentifier->toRawValue() || m_parameters.connectionIdentifier.handle.value() <= 0)
-@@ -92,6 +177,180 @@
+@@ -92,6 +177,223 @@
      return true;
  }
  
 +#if OS(RISCOS)
++// TEMPORARY (2.52 network task abort): on SIGABRT, the words on this
++// thread's stack that point into the program's code (Thumb return
++// addresses among them), so the caller of abort() can be found from the
++// symbols; then abort() goes on as before (UnixLib's own report).
++extern "C" char __executable_start[], etext[];
++static void riscosAbortScan(int)
++{
++    uintptr_t lo = reinterpret_cast<uintptr_t>(__executable_start);
++    uintptr_t hi = reinterpret_cast<uintptr_t>(etext);
++    auto* sp = static_cast<uint32_t*>(__builtin_frame_address(0));
++    fprintf(stderr, "\nAbort: code words on the stack from %p (code %08x-%08x):\n", sp, unsigned(lo), unsigned(hi));
++    unsigned found = 0;
++    for (unsigned i = 0; i < 3072 && found < 80; i++) {
++        uint32_t w = sp[i];
++        if (w >= lo && w < hi) {
++            fprintf(stderr, " +%u %08x\n", i * 4, unsigned(w));
++            found++;
++        }
++    }
++    fflush(stderr);
++}
++
++} // namespace WebKit
++#include <unwind.h>
++extern "C" void __real_abort(void) __attribute__((noreturn));
++static _Unwind_Reason_Code riscosAbortFrame(_Unwind_Context* context, void* count)
++{
++    fprintf(stderr, " %08x\n", unsigned(_Unwind_GetIP(context)));
++    return ++*static_cast<unsigned*>(count) < 64 ? _URC_NO_REASON : _URC_END_OF_STACK;
++}
++extern "C" void __wrap_abort(void)
++{
++    // TEMPORARY: where abort() was called from, by the unwind tables
++    // (Thumb code has no frame pointers)
++    fprintf(stderr, "\nabort() called; backtrace (pc):\n");
++    unsigned count = 0;
++    _Unwind_Backtrace(riscosAbortFrame, &count);
++    fflush(stderr);
++    __real_abort();
++}
++namespace WebKit {
++
 +void riscosStartTask(const char* kind, const char* taskName, int argc, char** argv)
 +{
 +    // Output from a Wimp task would open a command window: it goes to a
@@ -13319,6 +13489,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +        freopen("/null:", "w", stderr);
 +    freopen("/null:", "w", stdout);
 +    setvbuf(stderr, nullptr, _IOLBF, 0);
++    signal(SIGABRT, riscosAbortScan); // TEMPORARY
 +
 +    // Fonts and GTK's shared files: the application's, as riscos-gtk's
 +    // riscos_gtk_app_init gives the program that started us (where they
@@ -18681,7 +18852,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/CMakeLists.txt webkitgtk-2
      BrowserSearchBox.c
      BrowserSearchBox.h
      BrowserSettingsDialog.c
-@@ -65,3 +73,9 @@
+@@ -65,3 +73,12 @@
  WEBKIT_ADD_TARGET_CXX_FLAGS(MiniBrowser -Wno-unused-parameter)
  
  install(TARGETS MiniBrowser DESTINATION "${LIBEXEC_INSTALL_DIR}")
@@ -18690,6 +18861,9 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/CMakeLists.txt webkitgtk-2
 +# (Linux's cacheflush on RISC OS on Linux; see there).
 +if (CMAKE_SYSTEM_NAME STREQUAL "RISCOS" OR CMAKE_C_COMPILER MATCHES "riscos")
 +    target_link_options(MiniBrowser PRIVATE "-Wl,--wrap=_kernel_swi")
++    # TEMPORARY (2.52 network task abort): AuxiliaryProcessMain.cpp's
++    # __wrap_abort prints a backtrace first
++    target_link_options(MiniBrowser PRIVATE "-Wl,--wrap=abort")
 +endif ()
 diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c
 --- orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c
@@ -19041,7 +19215,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
      if (uriArguments) {
          int i;
  
-@@ -984,10 +1245,248 @@
+@@ -984,10 +1245,268 @@
  
      gtk_widget_grab_focus(firstTab);
      gtk_widget_show(GTK_WIDGET(mainWindow));
@@ -19051,8 +19225,8 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
 +       idle call, so the window has been drawn first. */
 +    g_idle_add_full(G_PRIORITY_LOW, riscos_tell_starter, NULL, NULL);
 +#endif
-+}
-+
+ }
+ 
 +#ifdef __riscos__
 +/* riscos: settings, fonts, the Log and file names as riscos-gtk programs
 +   have them (<MiniBrowser$Dir> is set by !Run) */
@@ -19256,7 +19430,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
 +            g_free(given[i]);
 +    }
 +    g_free(given);
- }
++}
 +#endif
 +
 +#ifdef __riscos__
@@ -19276,25 +19450,46 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
 +    }
 +}
 +#endif
- 
++
++#ifdef __riscos__
++/* TEMPORARY (2.52 start-up hang): each step, with the time in cs, in
++   <Wimp$ScrapDir>.MiniBrowser.Trace */
++static void riscos_trace(const char *what)
++{
++    _kernel_swi_regs r;
++    _kernel_swi(OS_ReadMonotonicTime, &r, &r);
++    FILE *f = fopen("/<Wimp$ScrapDir>/MiniBrowser/Trace", "a");
++    if (f) {
++        fprintf(f, "%u %s\n", (unsigned) r.r[0], what);
++        fclose(f);
++    }
++}
++#endif
++
  int main(int argc, char *argv[])
  {
 +#ifdef __riscos__
++    riscos_trace(argc > 1 ? argv[1] : "main");
 +    riscos_jsc_memory(argc, argv);
++    riscos_trace("jsc memory done");
 +    gio_acornssl_register();
++    riscos_trace("acornssl done");
 +    int helper = riscos_webkit_process_main(argc, argv);
 +    if (helper != -1)
 +        return helper;
++    riscos_trace("not a helper");
 +    riscos_app_init_keeping_uris(&argc, &argv);
++    riscos_trace("app init done");
 +#endif
  #if ENABLE_DEVELOPER_MODE
      g_setenv("WEBKIT_INJECTED_BUNDLE_PATH", WEBKIT_INJECTED_BUNDLE_PATH, FALSE);
  #endif
-@@ -996,6 +1495,11 @@
+@@ -996,6 +1515,12 @@
      gtk_init();
  #else
      gtk_init(&argc, &argv);
 +#ifdef __riscos__
++    riscos_trace("gtk_init done");
 +    /* riscos: gtk_init has polled the Wimp (the icon bar icon); see
 +       "Floating point after a Wimp poll" in the README */
 +    { extern void __pthread_vfp_reclaim(void); __pthread_vfp_reclaim(); }
@@ -19302,7 +19497,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
  #endif
  
      GOptionContext *context = g_option_context_new(NULL);
-@@ -1003,7 +1507,7 @@
+@@ -1003,14 +1528,57 @@
  #if !GTK_CHECK_VERSION(3, 98, 0)
      g_option_context_add_group(context, gtk_get_option_group(TRUE));
  #endif
@@ -19311,7 +19506,13 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
      g_option_context_add_group(context, gst_init_get_option_group());
  #endif
  
-@@ -1011,6 +1515,43 @@
++#ifdef __riscos__
++    riscos_trace("options");
++#endif
+     WebKitSettings *webkitSettings = webkit_settings_new();
++#ifdef __riscos__
++    riscos_trace("settings made");
++#endif
      webkit_settings_set_enable_developer_extras(webkitSettings, TRUE);
      webkit_settings_set_enable_webgl(webkitSettings, TRUE);
      webkit_settings_set_enable_media_stream(webkitSettings, TRUE);
@@ -19355,7 +19556,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
  
      if (!addSettingsGroupToContext(context, webkitSettings))
          g_clear_object(&webkitSettings);
-@@ -1058,7 +1599,14 @@
+@@ -1058,7 +1626,14 @@
          return 0;
      }
  
@@ -20103,3 +20304,41 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/riscos/GPUModeR
 +}
 +
 +#endif
+diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/RAMSize.cpp webkitgtk-2.52.6/Source/WTF/wtf/RAMSize.cpp
+--- orig/webkitgtk-2.52.6/Source/WTF/wtf/RAMSize.cpp
++++ webkitgtk-2.52.6/Source/WTF/wtf/RAMSize.cpp
+@@ -31,6 +31,12 @@
+ #if OS(WINDOWS)
+ #include <windows.h>
+ #elif USE(SYSTEM_MALLOC)
++#if OS(RISCOS)
++#include <algorithm>
++#include <kernel.h>
++#include <swis.h>
++#endif
++
+ #if OS(LINUX) || OS(FREEBSD)
+ #include <sys/sysinfo.h>
+ #elif OS(UNIX) || OS(HAIKU)
+@@ -64,6 +70,21 @@
+     struct sysinfo si;
+     sysinfo(&si);
+     return si.totalram * si.mem_unit;
++#elif OS(RISCOS)
++    // riscos: the memory JavaScriptCore sizes its heap by (Heap.cpp: it
++    // lets the heap double after each collection until it passes a
++    // quarter of this). RISC OS has no swap, the RAM is shared by every
++    // task, and the web task's memory isn't given back before it quits,
++    // so not all of a Pi's RAM: at most 512 MB, and no more than half of
++    // what was free when the task started. *Set JSC_forceRAMSize <bytes>
++    // overrides it (Options).
++    long pages = sysconf(_SC_PHYS_PAGES);
++    long pageSize = sysconf(_SC_PAGE_SIZE);
++    size_t total = static_cast<size_t>(pages) * static_cast<size_t>(pageSize);
++    int freePool = 0;
++    if (!_swix(OS_ReadDynamicArea, _IN(0) | _OUT(1), 6, &freePool) && freePool > 0)
++        total = std::min(total, static_cast<size_t>(freePool) / 2);
++    return std::max<size_t>(std::min<size_t>(total, 512 * MB), 64 * MB);
+ #elif OS(UNIX) || OS(HAIKU)
+     long pages = sysconf(_SC_PHYS_PAGES);
+     long pageSize = sysconf(_SC_PAGE_SIZE);

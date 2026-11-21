@@ -21,8 +21,10 @@ B=$WORK/webkit-jit-build${MEDIA:+-media}${WEBRTC:+-rtc}
 [ -f "$B/build.ninja" ] || { echo "no build in $B (MEDIA and WEBRTC as for build-webkit.sh)" >&2; exit 1; }
 O=$B/split
 mkdir -p "$O"
-# The data's address in the slot: &8000 to here is the loader's
-DATA=0x18000
+# The data's address in the slot: &8000 to &18000 is the loader's. On a
+# 64 KB boundary: binutils 2.45 (GCC 16's) starts the data's segment on
+# one (max-page-size), so &18000 came out as &10000, over the loader.
+DATA=0x20000
 # GTK_LIB: take GTK and the libraries under it from another riscos-gtk
 # devkit's static libraries (its sysroot/riscos-gtk/lib) than the one the
 # build was compiled against. RC18's work with objects compiled against
@@ -67,9 +69,13 @@ for a in libs:
     out.append(a)
 open(sys.argv[2], 'w').write(' '.join(objs + out) + '\n')
 PY
+# Any --wrap options of the ordinary link (MiniBrowser's CMakeLists.txt)
+# beyond _kernel_swi's, which is always there
+WRAPS=$(sed -n '/^build bin\/MiniBrowser:/,/^$/p' "$B/build.ninja" | grep -o -- '-Wl,--wrap=[A-Za-z_0-9]*' | grep -v '=_kernel_swi$' | sort -u | tr '\n' ' ')
 # The linker's own script, with the code's base settable and the data at
 # a fixed address
 "$TC/bin/arm-riscos-gnueabihf-ld" --verbose | sed -n '/^======/,/^======/p' | grep -v '^=====' > "$O/default.ld"
+rm -f "$O"/MiniBrowser-0x*
 for base in 0x40000000 0x50000000 0x62340000; do
   sed -e "s|SEGMENT_START(\"text-segment\", 0x8000)|SEGMENT_START(\"text-segment\", $base)|g" \
       -e "s|^  \. = DATA_SEGMENT_ALIGN (0x4, 0x4);|  . = $DATA;|" \
@@ -78,8 +84,10 @@ for base in 0x40000000 0x50000000 0x62340000; do
   grep -q "\. = $DATA;" "$O/split-$base.ld" || { echo "the linker's script has changed: see build/link-split.sh" >&2; exit 1; }
   (cd "$B" && "$TC/bin/arm-riscos-gnueabihf-g++" -mthumb -mrestrict-it -O3 \
     -L"$UL_LIB" -L"$P/lib" "$P/lib/icudata-stub.o" \
-    -Wl,--gc-sections -Wl,-u,eglGetProcAddress -Wl,-u,riscos_mesa_gpu -Wl,--wrap=_kernel_swi -Wl,-u,WebKitResourcesGResourceBundle_get_resource \
+    -Wl,--gc-sections -Wl,-u,eglGetProcAddress -Wl,-u,riscos_mesa_gpu -Wl,--wrap=_kernel_swi $WRAPS -Wl,-u,WebKitResourcesGResourceBundle_get_resource \
     -Wl,--disable-new-dtags -Wl,-T,"$O/split-$base.ld" @"$O/MiniBrowser.rsp" -o "$O/MiniBrowser-$base") &
+  # 2.52's links take about 2.5 GB each: one at a time unless SPLIT_JOBS=3
+  [ "${SPLIT_JOBS:-1}" -gt 1 ] || wait $! || { echo "link at $base failed" >&2; exit 1; }
 done
 wait
 for base in 0x40000000 0x50000000 0x62340000; do [ -f "$O/MiniBrowser-$base" ] || { echo "link at $base failed" >&2; exit 1; }; done
