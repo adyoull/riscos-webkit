@@ -20259,7 +20259,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/accessibility/riscos/Accessibilit
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/riscos/GPUModeRISCOS.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/riscos/GPUModeRISCOS.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/riscos/GPUModeRISCOS.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/riscos/GPUModeRISCOS.cpp
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,55 @@
 +/*
 + * riscos: MiniBrowser$GPU, read once by each task (PlatformDisplayRISCOS.h
 + * says what the settings do). Out of line, so that the files that only
@@ -20272,11 +20272,16 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/riscos/GPUModeR
 +
 +#if OS(RISCOS)
 +
++#include <stdio.h>
 +#include <stdlib.h>
 +#include <string.h>
 +
 +extern "C" int riscos_mesa_pick_renderer(unsigned api, int major, int minor);
 +extern "C" int riscos_webkit_gpu_mode(void);
++// riscos-mesa's RISC3D switch (libOSMesa: osmesa/r3d_switch.c), for the Log
++extern "C" int r3d_available(void);
++extern "C" int r3d_driver_flags(void);
++extern "C" int r3d_in_program(void);
 +
 +extern "C" int riscos_webkit_gpu_mode(void)
 +{
@@ -20295,10 +20300,16 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/riscos/GPUModeR
 +        bool always = force || (setting && !strcmp(setting, "always"));
 +        bool off = !on && !always;
 +        // &30A0 is EGL_OPENGL_ES_API; 1 is RISCOS_MESA_RISC3D (EGL/eglext_riscos.h)
-+        if (off || (!force && riscos_mesa_pick_renderer(0x30A0, 2, 0) != 1))
++        int picked = off ? -1 : riscos_mesa_pick_renderer(0x30A0, 2, 0);
++        if (off || (!force && picked != 1))
 +            mode = 0;
 +        else
 +            mode = always ? 2 : 1;
++        if (!off) {
++            // why, in the task's log (the browser's Log, WebKitWeb<n>)
++            fprintf(stderr, "GPU: MiniBrowser$GPU %s; riscos-mesa picks %s (RISC3D available %d, driver flags &%x, GPU library in the program %d)\n",
++                setting, picked == 1 ? "RISC3D" : "software", r3d_available(), static_cast<unsigned>(r3d_driver_flags()), r3d_in_program());
++        }
 +    }
 +    return mode;
 +}
@@ -20436,3 +20447,210 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/FontCacheS
      if (!typeface)
          return nullptr;
  
+diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
+--- orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
++++ webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
+@@ -476,9 +476,37 @@
+ }
+ #endif // USE(GBM) || OS(ANDROID)
+ 
++#if OS(RISCOS)
++// riscos-mesa 20.3.5-23test4's EGL_RISCOS_image_memory (EGL/eglext_riscos.h):
++// listed only where the GPU itself draws (natively, through RISC3D)
++static constexpr EGLenum riscosEGLMemory = 0x3FFB; // EGL_MEMORY_RISCOS
++static constexpr EGLint riscosEGLRowBytes = 0x3FFC; // EGL_ROW_BYTES_RISCOS
++static constexpr EGLint riscosFourCCARGB8888 = 0x34325241; // DRM_FORMAT_ARGB8888: B,G,R,A, as cairo's ARGB32
++
++static bool riscosImageMemory()
++{
++    static int available = -1;
++    if (available < 0) {
++        const char* extensions = eglQueryString(PlatformDisplay::sharedDisplay().eglDisplay(), EGL_EXTENSIONS);
++        available = extensions && strstr(extensions, "EGL_RISCOS_image_memory");
++        WTFLogAlways("GPU: frames %s", available ? "drawn by the GPU straight into shared memory (EGL_RISCOS_image_memory)" : "read back from the GPU into shared memory");
++    }
++    return available;
++}
++#endif
++
+ std::unique_ptr<AcceleratedSurface::RenderTarget> AcceleratedSurface::RenderTargetSHMImage::create(uint64_t surfaceID, const IntSize& size)
+ {
++#if OS(RISCOS)
++    // the GPU wants rows of a multiple of 16 bytes: 64 (a row is read back
++    // whole otherwise, so then no padding)
++    unsigned rowBytes = size.width() * 4;
++    if (riscosImageMemory())
++        rowBytes = (rowBytes + 63) & ~63u;
++    RefPtr buffer = ShareableBitmap::create(ShareableBitmapConfiguration(size, std::nullopt, Headroom::None, false, 8, 4, rowBytes));
++#else
+     RefPtr buffer = ShareableBitmap::create({ size });
++#endif
+     if (!buffer) {
+         WTFLogAlways("Failed to allocate shared memory buffer of size %dx%d", size.width(), size.height());
+         return nullptr;
+@@ -499,7 +527,21 @@
+ {
+     glGenRenderbuffers(1, &m_colorBuffer);
+     glBindRenderbuffer(GL_RENDERBUFFER, m_colorBuffer);
++#if OS(RISCOS)
++    auto* pixels = m_bitmap->mutableSpan().data();
++    if (riscosImageMemory() && !(reinterpret_cast<uintptr_t>(pixels) & 4095)) {
++        const Vector<EGLAttrib> attributes { EGL_WIDTH, size.width(), EGL_HEIGHT, size.height(), riscosEGLRowBytes, static_cast<EGLAttrib>(m_bitmap->bytesPerRow()), EGL_LINUX_DRM_FOURCC_EXT, riscosFourCCARGB8888, EGL_NONE };
++        m_riscosImage = PlatformDisplay::sharedDisplay().createEGLImage(EGL_NO_CONTEXT, riscosEGLMemory, static_cast<EGLClientBuffer>(pixels), attributes);
++        if (m_riscosImage)
++            glEGLImageTargetRenderbufferStorageOES(GL_RENDERBUFFER, static_cast<GLeglImageOES>(m_riscosImage));
++        else
++            WTFLogAlways("GPU: no image of the %dx%d buffer (EGL error &%x): read back instead", size.width(), size.height(), eglGetError());
++    }
++    if (!m_riscosImage)
++        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, size.width(), size.height());
++#else
+     glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, size.width(), size.height());
++#endif
+     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, m_colorBuffer);
+ 
+     WebProcess::singleton().parentProcessConnection()->send(Messages::AcceleratedBackingStore::DidCreateSHMBuffer(m_id, WTF::move(bitmapHandle)), surfaceID);
+@@ -509,11 +551,47 @@
+ {
+     if (m_colorBuffer)
+         glDeleteRenderbuffers(1, &m_colorBuffer);
++#if OS(RISCOS)
++    // after the renderbuffer, before the memory (the bitmap) goes
++    if (m_riscosImage)
++        PlatformDisplay::sharedDisplay().destroyEGLImage(m_riscosImage);
++#endif
+ }
+ 
+ void AcceleratedSurface::RenderTargetSHMImage::didRenderFrame(Vector<IntRect, 1>&& damageRects)
+ {
++#if OS(RISCOS)
++    // riscos: with EGL_RISCOS_image_memory the GPU drew into the buffer
++    // itself: wait for it to finish. Otherwise only the rows drawn into
++    // this buffer this frame are read back (whole rows: GLES 2 has no
++    // GL_PACK_ROW_LENGTH); the rest still holds what it had. The page is
++    // drawn turned over (shouldPaintMirrored), so GL's row y is the
++    // buffer's row y, top first. TEMPORARY: the time it takes, in the log.
++    static unsigned frames, rows, us;
++    auto start = MonotonicTime::now();
++    int width = m_bitmap->size().width(), height = m_bitmap->size().height();
++    int top = 0, bottom = height;
++    if (m_riscosImage)
++        glFinish();
++    else {
++        if (m_riscosDrawn) {
++            IntRect drawn = intersection(*m_riscosDrawn, IntRect({ }, m_bitmap->size()));
++            top = drawn.y();
++            bottom = drawn.maxY();
++        }
++        if (bottom > top)
++            glReadPixels(0, top, width, bottom - top, GL_BGRA, GL_UNSIGNED_BYTE, m_bitmap->mutableSpan().subspan(static_cast<size_t>(top) * m_bitmap->bytesPerRow()).data());
++    }
++    frames++;
++    rows += bottom > top ? bottom - top : 0;
++    us += static_cast<unsigned>((MonotonicTime::now() - start).microseconds());
++    if (frames == 200) {
++        WTFLogAlways("GPU %s: %u frames of %dx%d, %u rows each, %.2f ms each", m_riscosImage ? "finish" : "read back", frames, width, height, rows / frames, us / 1000.0 / frames);
++        frames = rows = us = 0;
++    }
++#else
+     glReadPixels(0, 0, m_bitmap->size().width(), m_bitmap->size().height(), GL_BGRA, GL_UNSIGNED_BYTE, m_bitmap->mutableSpan().data());
++#endif
+     RenderTargetShareableBuffer::didRenderFrame(WTF::move(damageRects));
+ }
+ 
+@@ -1076,6 +1154,12 @@
+     // For now, we use bounding box damage for render target damage, as its only 2 consumers so far
+     // (CoordinatedBackingStore & ThreadedCompositor) only fetch bounds. Thus having damage with
+     // better resolution is pointless as the bounds are the same in such case.
++#if OS(RISCOS)
++    if (m_target->damage() && !m_target->damage()->isEmpty() && m_target->damage()->mode() != Damage::Mode::Full)
++        m_target->m_riscosDrawn = m_target->damage()->bounds();
++    else
++        m_target->m_riscosDrawn = std::nullopt;
++#endif
+     m_target->setDamage(Damage(m_swapChain.size(), Damage::Mode::BoundingBox));
+     if (m_frameDamage) {
+         damageRects = m_frameDamage->rects();
+diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h
+--- orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h
++++ webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h
+@@ -106,7 +106,11 @@
+     uint64_t surfaceID() const;
+     bool shouldPaintMirrored() const
+     {
+-#if PLATFORM(WPE) || (PLATFORM(GTK) && USE(GTK4))
++#if PLATFORM(WPE) || (PLATFORM(GTK) && USE(GTK4)) || OS(RISCOS)
++        // riscos: so that a frame's rows are in its buffer top first (the
++        // compositor turns the page over as it draws, GL's row 0 being the
++        // bottom): the browser plots the buffer as it is, and the GPU can
++        // draw straight into it (RenderTargetSHMImage)
+         return false;
+ #else
+         return true;
+@@ -166,6 +170,12 @@
+ #if ENABLE(DAMAGE_TRACKING)
+         void setDamage(WebCore::Damage&& damage) { m_damage = WTF::move(damage); }
+         const std::optional<WebCore::Damage>& damage() { return m_damage; }
++#if OS(RISCOS)
++        // riscos: the part of this buffer drawn this frame (none: all of
++        // it), noted before its damage is reset, for the shared memory
++        // buffer's read back (RenderTargetSHMImage::didRenderFrame)
++        std::optional<WebCore::IntRect> m_riscosDrawn;
++#endif
+         void addDamage(const std::optional<WebCore::Damage>&);
+ #endif
+ 
+@@ -284,6 +294,11 @@
+ 
+         unsigned m_colorBuffer { 0 };
+         const Ref<WebCore::ShareableBitmap> m_bitmap;
++#if OS(RISCOS)
++        // riscos: the shared memory itself as an EGLImage the GPU draws into
++        // (riscos-mesa's EGL_RISCOS_image_memory), so nothing is read back
++        void* m_riscosImage { nullptr };
++#endif
+     };
+ 
+     class RenderTargetTexture final : public RenderTargetShareableBuffer {
+diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp
+--- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp
++++ webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp
+@@ -203,8 +203,18 @@
+ AcceleratedBackingStore::AcceleratedBackingStore(WebPageProxy& webPage)
+     : m_webPage(webPage)
+     , m_fenceMonitor([this] {
+-        if (m_webPage)
+-            gtk_widget_queue_draw(m_webPage->viewWidget());
++        if (!m_webPage)
++            return;
++#if OS(RISCOS)
++        // riscos: only what changed is drawn again (each window redraw is
++        // copied to the screen by the Wimp); all of it when not known
++        if (!m_pendingDamageRects.isEmpty()) {
++            for (const auto& rect : m_pendingDamageRects)
++                gtk_widget_queue_draw_area(m_webPage->viewWidget(), rect.x(), rect.y(), rect.width(), rect.height());
++            return;
++        }
++#endif
++        gtk_widget_queue_draw(m_webPage->viewWidget());
+     })
+     , m_legacyMainFrameProcess(webPage.legacyMainFrameProcess())
+ {
+@@ -272,10 +282,17 @@
+ 
+     if (auto* surface = this->surface()) {
+         cairo_save(cr);
++#if OS(RISCOS)
++        // riscos: the web task puts the rows in top first (AcceleratedSurface.cpp
++        // RenderTargetSHMImage), so the buffer is plotted as it is: turning it
++        // over here made cairo take its slow path for every pixel.
++        cairo_rectangle(cr, clipRect.x(), clipRect.y(), clipRect.width(), clipRect.height());
++#else
+         cairo_matrix_t transform;
+         cairo_matrix_init(&transform, 1, 0, 0, -1, 0, static_cast<float>(m_size.height() / m_webPage->deviceScaleFactor()));
+         cairo_transform(cr, &transform);
+         cairo_rectangle(cr, clipRect.x(), clipRect.y(), clipRect.width(), clipRect.height());
++#endif
+         cairo_set_source_surface(cr, surface, 0, 0);
+         cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+         cairo_fill(cr);
