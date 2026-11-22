@@ -21161,7 +21161,18 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp
 --- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp
 +++ webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp
-@@ -203,8 +203,18 @@
+@@ -51,6 +51,10 @@
+ #include <drm_fourcc.h>
+ #endif
+ 
++#if OS(RISCOS)
++#include <gdk/gdkriscos.h>
++#endif
++
+ #if USE(GBM)
+ #include <WebCore/DRMDeviceManager.h>
+ #include <WebCore/GBMDevice.h>
+@@ -203,8 +207,21 @@
  AcceleratedBackingStore::AcceleratedBackingStore(WebPageProxy& webPage)
      : m_webPage(webPage)
      , m_fenceMonitor([this] {
@@ -21170,6 +21181,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +        if (!m_webPage)
 +            return;
 +#if OS(RISCOS)
++        // riscos: GDK shows the new frame straight from its pixels
++        if (riscosShowPixelArea())
++            return;
 +        // riscos: only what changed is drawn again (each window redraw is
 +        // copied to the screen by the Wimp); all of it when not known
 +        if (!m_pendingDamageRects.isEmpty()) {
@@ -21182,7 +21196,17 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
      })
      , m_legacyMainFrameProcess(webPage.legacyMainFrameProcess())
  {
-@@ -272,12 +282,31 @@
+@@ -212,6 +229,9 @@
+ 
+ AcceleratedBackingStore::~AcceleratedBackingStore()
+ {
++#if OS(RISCOS)
++    riscosHandBackPixelArea();
++#endif
+     if (m_surfaceID) {
+         if (RefPtr legacyMainFrameProcess = m_legacyMainFrameProcess.get())
+             legacyMainFrameProcess->removeMessageReceiver(Messages::AcceleratedBackingStore::messageReceiverName(), m_surfaceID);
+@@ -272,12 +292,31 @@
  
      if (auto* surface = this->surface()) {
          cairo_save(cr);
@@ -21214,6 +21238,129 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
          cairo_fill(cr);
          cairo_restore(cr);
      }
+@@ -721,6 +760,9 @@
+ 
+ void AcceleratedBackingStore::unrealize()
+ {
++#if OS(RISCOS)
++    riscosHandBackPixelArea();
++#endif
+     m_committedBuffer = nullptr;
+ 
+     if (m_gdkGLContext && m_gdkGLContext.get() == gdk_gl_context_get_current())
+@@ -796,6 +838,100 @@
+     return true;
+ }
+ 
++#if OS(RISCOS)
++// riscos: each new frame is shown by GDK straight from the shared memory the
++// web task drew it in (riscos-gtk 3.24.52-27): GDK copies it into screen
++// memory in the Wimp's redraw and update loops, where before the view drew it
++// with cairo into GDK's backing sprite and GDK then plotted that sprite.
++// WEBKIT_PIXEL_AREA=0: the old way. Pages with a see-through background, and
++// buffers that aren't shared memory, are drawn the old way too.
++static bool riscosPixelAreaWanted()
++{
++    static int wanted = -1;
++    if (wanted < 0) {
++        const char* value = getenv("WEBKIT_PIXEL_AREA");
++        wanted = !(value && !g_strcmp0(value, "0"));
++    }
++    return wanted;
++}
++
++bool AcceleratedBackingStore::riscosShowPixelArea()
++{
++    RefPtr webPage = m_webPage.get();
++    if (!webPage || !m_pendingBuffer || m_fenceMonitor.hasFileDescriptor())
++        return false;
++
++    auto* window = gtk_widget_get_realized(webPage->viewWidget()) ? gtk_widget_get_window(webPage->viewWidget()) : nullptr;
++    const auto& background = webPage->backgroundColor();
++    if (!riscosPixelAreaWanted() || !window || m_pendingBuffer->type() != Buffer::Type::SharedMemory || (background && !background->isOpaque())) {
++        if (m_riscosPixelAreaShown) {
++            riscosHandBackPixelArea();
++            gtk_widget_queue_draw(webPage->viewWidget());
++        }
++        return false;
++    }
++
++    RefPtr<Buffer> previous = m_committedBuffer;
++    Rects damage = WTF::move(m_pendingDamageRects);
++    m_pendingDamageRects = { };
++    m_pendingBuffer->didUpdateContents(previous.get(), damage);
++    m_committedBuffer = WTF::move(m_pendingBuffer);
++
++    auto* surface = m_committedBuffer->surface();
++    if (!surface) {
++        if (previous && previous != m_committedBuffer)
++            previous->release();
++        riscosHandBackPixelArea();
++        gtk_widget_queue_draw(webPage->viewWidget());
++        frameDone();
++        return true;
++    }
++
++    int width = cairo_image_surface_get_width(surface);
++    int height = cairo_image_surface_get_height(surface);
++    float scale = m_committedBuffer->deviceScaleFactor();
++    cairo_rectangle_int_t area = { 0, 0, static_cast<int>(width / scale + 0.5f), static_cast<int>(height / scale + 0.5f) };
++
++    if (previous == m_committedBuffer && m_riscosPixelAreaShown && area.width == m_riscosPixelArea.width && area.height == m_riscosPixelArea.height) {
++        // the same buffer again: only what changed in it
++        if (damage.isEmpty())
++            gdk_riscos_window_pixel_area_changed(window, nullptr);
++        else {
++            cairo_region_t* region = cairo_region_create();
++            for (const auto& rect : damage) {
++                cairo_rectangle_int_t r = { rect.x(), rect.y(), rect.width(), rect.height() };
++                cairo_region_union_rectangle(region, &r);
++            }
++            gdk_riscos_window_pixel_area_changed(window, region);
++            cairo_region_destroy(region);
++        }
++    } else {
++        gdk_riscos_window_set_pixel_area(window, &area, cairo_image_surface_get_data(surface), cairo_image_surface_get_stride(surface), width, height, TRUE);
++        m_riscosPixelAreaShown = true;
++        m_riscosPixelArea = area;
++        // GDK has let go of the old buffer's pixels once the call returns
++        if (previous && previous != m_committedBuffer)
++            previous->release();
++    }
++
++    frameDone();
++    return true;
++}
++
++void AcceleratedBackingStore::riscosHandBackPixelArea()
++{
++    if (!m_riscosPixelAreaShown)
++        return;
++    m_riscosPixelAreaShown = false;
++
++    RefPtr webPage = m_webPage.get();
++    if (!webPage || !webPage->viewWidget())
++        return;
++    if (auto* window = gtk_widget_get_window(webPage->viewWidget()))
++        gdk_riscos_window_set_pixel_area(window, &m_riscosPixelArea, nullptr, 0, 0, 0, TRUE);
++}
++#endif
++
+ #if USE(GTK4)
+ bool AcceleratedBackingStore::snapshot(GtkSnapshot* gtkSnapshot)
+ {
+@@ -812,6 +948,11 @@
+ #else
+ bool AcceleratedBackingStore::paint(cairo_t* cr, const IntRect& clipRect)
+ {
++#if OS(RISCOS)
++    // riscos: GDK plots the page itself, and nothing drawn here is shown
++    if (m_riscosPixelAreaShown)
++        return false;
++#endif
+     bool didSwapBuffers = swapBuffersIfNeeded();
+     if (!m_committedBuffer)
+         return false;
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/coordinated/GraphicsLayerCoordinated.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/coordinated/GraphicsLayerCoordinated.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/coordinated/GraphicsLayerCoordinated.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/coordinated/GraphicsLayerCoordinated.cpp
@@ -21981,3 +22128,30 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/dom/Document.cpp webkitgtk-2.52.6
      RefPtr scriptedAnimationController = m_scriptedAnimationController;
      if (scriptedAnimationController && window())
          scriptedAnimationController->serviceRequestAnimationFrameCallbacks(window()->frozenNowTimestamp());
+diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.h webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.h
+--- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.h
++++ webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.h
+@@ -99,6 +99,10 @@
+ 
+     void ensureGLContext();
+     bool swapBuffersIfNeeded();
++#if OS(RISCOS)
++    bool riscosShowPixelArea();
++    void riscosHandBackPixelArea();
++#endif
+ 
+     class Buffer : public RefCounted<Buffer> {
+     public:
+@@ -250,6 +254,12 @@
+     RefPtr<Buffer> m_committedBuffer;
+     Rects m_pendingDamageRects;
+     HashMap<uint64_t, RefPtr<Buffer>> m_buffers;
++#if OS(RISCOS)
++    // the committed buffer is shown by GDK straight from its pixels
++    // (gdk_riscos_window_set_pixel_area), not drawn by the view
++    bool m_riscosPixelAreaShown { false };
++    cairo_rectangle_int_t m_riscosPixelArea { };
++#endif
+ };
+ 
+ } // namespace WebKit
