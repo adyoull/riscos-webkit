@@ -20990,7 +20990,18 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/FontCacheS
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
 --- orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
 +++ webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
-@@ -476,9 +476,37 @@
+@@ -77,6 +77,10 @@
+ #include <wtf/glib/RunLoopSourcePriority.h>
+ #endif
+ 
++#if OS(RISCOS)
++#include <gdk/gdkriscos.h>
++#endif
++
+ #if USE(SKIA)
+ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+ #include <skia/gpu/ganesh/GrBackendSurface.h>
+@@ -476,9 +480,56 @@
  }
  #endif // USE(GBM) || OS(ANDROID)
  
@@ -21000,6 +21011,25 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
 +static constexpr EGLenum riscosEGLMemory = 0x3FFB; // EGL_MEMORY_RISCOS
 +static constexpr EGLint riscosEGLRowBytes = 0x3FFC; // EGL_ROW_BYTES_RISCOS
 +static constexpr EGLint riscosFourCCARGB8888 = 0x34325241; // DRM_FORMAT_ARGB8888: B,G,R,A, as cairo's ARGB32
++static constexpr EGLint riscosFourCCABGR8888 = 0x34324241; // DRM_FORMAT_ABGR8888: R,G,B,A, as the screen's &BBGGRR words
++
++// riscos: frames in the screen's own order where the browser task shows
++// them with riscos-gtk's direct plot (gdk_riscos_window_set_pixel_area,
++// AcceleratedBackingStore.cpp): on a TBGR screen (the Pi's) R,G,B,A bytes,
++// so that GDK's copy to the screen is a plain one, not one that swaps red
++// and blue. The GPU draws either order as fast. The browser task is told
++// each buffer's order (DidCreateSHMBuffer), so it is right whatever is
++// chosen here. WEBKIT_PIXEL_AREA=0 (no direct plot): B,G,R,A, as cairo's.
++static bool riscosFrameRGBA()
++{
++    static int rgba = -1;
++    if (rgba < 0) {
++        const char* pixelArea = getenv("WEBKIT_PIXEL_AREA");
++        rgba = !(pixelArea && !g_strcmp0(pixelArea, "0")) && !gdk_riscos_screen_is_trgb();
++        WTFLogAlways("GPU: frames in %s order", rgba ? "R,G,B,A (the screen's)" : "B,G,R,A");
++    }
++    return rgba;
++}
 +
 +static bool riscosImageMemory()
 +{
@@ -21028,12 +21058,13 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
      if (!buffer) {
          WTFLogAlways("Failed to allocate shared memory buffer of size %dx%d", size.width(), size.height());
          return nullptr;
-@@ -499,7 +527,27 @@
+@@ -499,21 +550,82 @@
  {
      glGenRenderbuffers(1, &m_colorBuffer);
      glBindRenderbuffer(GL_RENDERBUFFER, m_colorBuffer);
 +#if OS(RISCOS)
 +    auto* pixels = m_bitmap->mutableSpan().data();
++    m_riscosRGBA = riscosFrameRGBA();
 +    if (riscosImageMemory() && !(reinterpret_cast<uintptr_t>(pixels) & 4095)) {
 +        // Every page written first: V3DRender maps the buffer's physical
 +        // pages when the image is made, and a shared memory object can be
@@ -21041,7 +21072,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
 +        // mapped in when first touched; an untouched page went to the GPU
 +        // as page 0 (MMU errors, render jobs hanging, tiles of noise).
 +        memsetSpan(m_bitmap->mutableSpan(), 0);
-+        const Vector<EGLAttrib> attributes { EGL_WIDTH, size.width(), EGL_HEIGHT, size.height(), riscosEGLRowBytes, static_cast<EGLAttrib>(m_bitmap->bytesPerRow()), EGL_LINUX_DRM_FOURCC_EXT, riscosFourCCARGB8888, EGL_NONE };
++        const Vector<EGLAttrib> attributes { EGL_WIDTH, size.width(), EGL_HEIGHT, size.height(), riscosEGLRowBytes, static_cast<EGLAttrib>(m_bitmap->bytesPerRow()), EGL_LINUX_DRM_FOURCC_EXT, m_riscosRGBA ? riscosFourCCABGR8888 : riscosFourCCARGB8888, EGL_NONE };
 +        m_riscosImage = PlatformDisplay::sharedDisplay().createEGLImage(EGL_NO_CONTEXT, riscosEGLMemory, static_cast<EGLClientBuffer>(pixels), attributes);
 +        if (m_riscosImage)
 +            glEGLImageTargetRenderbufferStorageOES(GL_RENDERBUFFER, static_cast<GLeglImageOES>(m_riscosImage));
@@ -21055,8 +21086,14 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
 +#endif
      glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, m_colorBuffer);
  
++#if OS(RISCOS)
++    WebProcess::singleton().parentProcessConnection()->send(Messages::AcceleratedBackingStore::DidCreateSHMBuffer(m_id, WTF::move(bitmapHandle), m_riscosRGBA), surfaceID);
++#else
      WebProcess::singleton().parentProcessConnection()->send(Messages::AcceleratedBackingStore::DidCreateSHMBuffer(m_id, WTF::move(bitmapHandle)), surfaceID);
-@@ -509,11 +557,47 @@
++#endif
+ }
+ 
+ AcceleratedSurface::RenderTargetSHMImage::~RenderTargetSHMImage()
  {
      if (m_colorBuffer)
          glDeleteRenderbuffers(1, &m_colorBuffer);
@@ -21089,7 +21126,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
 +            bottom = drawn.maxY();
 +        }
 +        if (bottom > top)
-+            glReadPixels(0, top, width, bottom - top, GL_BGRA, GL_UNSIGNED_BYTE, m_bitmap->mutableSpan().subspan(static_cast<size_t>(top) * m_bitmap->bytesPerRow()).data());
++            glReadPixels(0, top, width, bottom - top, m_riscosRGBA ? GL_RGBA : GL_BGRA, GL_UNSIGNED_BYTE, m_bitmap->mutableSpan().subspan(static_cast<size_t>(top) * m_bitmap->bytesPerRow()).data());
 +    }
 +    frames++;
 +    rows += bottom > top ? bottom - top : 0;
@@ -21104,7 +21141,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
      RenderTargetShareableBuffer::didRenderFrame(WTF::move(damageRects));
  }
  
-@@ -1076,6 +1160,12 @@
+@@ -1076,6 +1188,12 @@
      // For now, we use bounding box damage for render target damage, as its only 2 consumers so far
      // (CoordinatedBackingStore & ThreadedCompositor) only fetch bounds. Thus having damage with
      // better resolution is pointless as the bounds are the same in such case.
@@ -21146,7 +21183,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
          void addDamage(const std::optional<WebCore::Damage>&);
  #endif
  
-@@ -284,6 +294,11 @@
+@@ -284,6 +294,13 @@
  
          unsigned m_colorBuffer { 0 };
          const Ref<WebCore::ShareableBitmap> m_bitmap;
@@ -21154,6 +21191,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
 +        // riscos: the shared memory itself as an EGLImage the GPU draws into
 +        // (riscos-mesa's EGL_RISCOS_image_memory), so nothing is read back
 +        void* m_riscosImage { nullptr };
++        // riscos: R,G,B,A bytes (DRM ABGR8888), not B,G,R,A (see riscosFrameRGBA)
++        bool m_riscosRGBA { false };
 +#endif
      };
  
@@ -21238,7 +21277,82 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
          cairo_fill(cr);
          cairo_restore(cr);
      }
-@@ -721,6 +760,9 @@
+@@ -617,8 +656,52 @@
+ {
+ }
+ 
++#if OS(RISCOS)
++RefPtr<AcceleratedBackingStore::Buffer> AcceleratedBackingStore::BufferSHM::create(WebPageProxy& webPage, uint64_t id, uint64_t surfaceID, RefPtr<ShareableBitmap>&& bitmap, bool rgba)
++{
++    if (!bitmap)
++        return nullptr;
++
++    auto buffer = adoptRef(*new BufferSHM(webPage, id, surfaceID, WTF::move(bitmap)));
++    buffer->m_rgba = rgba;
++    return buffer;
++}
++
++const void* AcceleratedBackingStore::BufferSHM::riscosPixels(int& stride, bool& rgba) const
++{
++    stride = m_bitmap->bytesPerRow();
++    rgba = m_rgba;
++    return m_bitmap->span().data();
++}
++#endif
++
+ void AcceleratedBackingStore::BufferSHM::didUpdateContents(Buffer*, const Rects&)
+ {
++#if OS(RISCOS)
++    // riscos: R,G,B,A frames (for GDK's direct plot) drawn with cairo, only
++    // when the direct plot isn't used for them (a see-through page): a copy
++    // with red and blue swapped
++    if (m_rgba) {
++        int width = m_size.width(), height = m_size.height(), stride = m_bitmap->bytesPerRow();
++        if (!m_surface || cairo_image_surface_get_width(m_surface.get()) != width || cairo_image_surface_get_height(m_surface.get()) != height)
++            m_surface = adoptRef(cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height));
++        cairo_surface_flush(m_surface.get());
++        auto* to = cairo_image_surface_get_data(m_surface.get());
++        int toStride = cairo_image_surface_get_stride(m_surface.get());
++        const auto* from = m_bitmap->span().data();
++        for (int y = 0; y < height; y++) {
++            const uint32_t* in = reinterpret_cast<const uint32_t*>(from + static_cast<size_t>(y) * stride);
++            uint32_t* out = reinterpret_cast<uint32_t*>(to + static_cast<size_t>(y) * toStride);
++            for (int x = 0; x < width; x++) {
++                uint32_t p = in[x];
++                out[x] = (p & 0xff00ff00) | ((p & 0xff) << 16) | ((p >> 16) & 0xff);
++            }
++        }
++        cairo_surface_mark_dirty(m_surface.get());
++        cairo_surface_set_device_scale(m_surface.get(), deviceScaleFactor(), deviceScaleFactor());
++        return;
++    }
++#endif
+ #if USE(CAIRO)
+     m_surface = m_bitmap->createCairoSurface();
+ #elif USE(SKIA)
+@@ -680,13 +763,21 @@
+         m_buffers.add(id, WTF::move(buffer));
+ }
+ 
++#if OS(RISCOS)
++void AcceleratedBackingStore::didCreateSHMBuffer(uint64_t id, ShareableBitmap::Handle&& handle, bool rgba)
++#else
+ void AcceleratedBackingStore::didCreateSHMBuffer(uint64_t id, ShareableBitmap::Handle&& handle)
++#endif
+ {
+     RefPtr webPage = m_webPage.get();
+     if (!webPage)
+         return;
+ 
++#if OS(RISCOS)
++    if (auto buffer = BufferSHM::create(*webPage, id, m_surfaceID, ShareableBitmap::create(WTF::move(handle), SharedMemory::Protection::ReadOnly), rgba))
++#else
+     if (auto buffer = BufferSHM::create(*webPage, id, m_surfaceID, ShareableBitmap::create(WTF::move(handle), SharedMemory::Protection::ReadOnly)))
++#endif
+         m_buffers.add(id, WTF::move(buffer));
+ }
+ 
+@@ -721,6 +812,9 @@
  
  void AcceleratedBackingStore::unrealize()
  {
@@ -21248,7 +21362,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
      m_committedBuffer = nullptr;
  
      if (m_gdkGLContext && m_gdkGLContext.get() == gdk_gl_context_get_current())
-@@ -796,6 +838,100 @@
+@@ -796,6 +890,103 @@
      return true;
  }
  
@@ -21280,29 +21394,32 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +    if (!riscosPixelAreaWanted() || !window || m_pendingBuffer->type() != Buffer::Type::SharedMemory || (background && !background->isOpaque())) {
 +        if (m_riscosPixelAreaShown) {
 +            riscosHandBackPixelArea();
++            if (m_committedBuffer)
++                m_committedBuffer->didUpdateContents(nullptr, { });
 +            gtk_widget_queue_draw(webPage->viewWidget());
 +        }
 +        return false;
 +    }
 +
++    int stride = 0;
++    bool rgba = false;
++    const void* pixels = m_pendingBuffer->riscosPixels(stride, rgba);
++    if (!pixels) {
++        if (m_riscosPixelAreaShown) {
++            riscosHandBackPixelArea();
++            gtk_widget_queue_draw(webPage->viewWidget());
++        }
++        return false;
++    }
++
++    // the buffer's cairo surface isn't made: GDK reads its pixels itself
 +    RefPtr<Buffer> previous = m_committedBuffer;
 +    Rects damage = WTF::move(m_pendingDamageRects);
 +    m_pendingDamageRects = { };
-+    m_pendingBuffer->didUpdateContents(previous.get(), damage);
 +    m_committedBuffer = WTF::move(m_pendingBuffer);
 +
-+    auto* surface = m_committedBuffer->surface();
-+    if (!surface) {
-+        if (previous && previous != m_committedBuffer)
-+            previous->release();
-+        riscosHandBackPixelArea();
-+        gtk_widget_queue_draw(webPage->viewWidget());
-+        frameDone();
-+        return true;
-+    }
-+
-+    int width = cairo_image_surface_get_width(surface);
-+    int height = cairo_image_surface_get_height(surface);
++    int width = m_committedBuffer->riscosSize().width();
++    int height = m_committedBuffer->riscosSize().height();
 +    float scale = m_committedBuffer->deviceScaleFactor();
 +    cairo_rectangle_int_t area = { 0, 0, static_cast<int>(width / scale + 0.5f), static_cast<int>(height / scale + 0.5f) };
 +
@@ -21320,7 +21437,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +            cairo_region_destroy(region);
 +        }
 +    } else {
-+        gdk_riscos_window_set_pixel_area(window, &area, cairo_image_surface_get_data(surface), cairo_image_surface_get_stride(surface), width, height, TRUE);
++        gdk_riscos_window_set_pixel_area(window, &area, pixels, stride, width, height, !rgba);
 +        m_riscosPixelAreaShown = true;
 +        m_riscosPixelArea = area;
 +        // GDK has let go of the old buffer's pixels once the call returns
@@ -21349,7 +21466,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
  #if USE(GTK4)
  bool AcceleratedBackingStore::snapshot(GtkSnapshot* gtkSnapshot)
  {
-@@ -812,6 +948,11 @@
+@@ -812,6 +1003,11 @@
  #else
  bool AcceleratedBackingStore::paint(cairo_t* cr, const IntRect& clipRect)
  {
@@ -22131,7 +22248,18 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/dom/Document.cpp webkitgtk-2.52.6
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.h webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.h
 --- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.h
 +++ webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.h
-@@ -99,6 +99,10 @@
+@@ -92,13 +92,21 @@
+     void didReceiveMessage(IPC::Connection&, IPC::Decoder&) override;
+ 
+     void didCreateDMABufBuffer(uint64_t id, const WebCore::IntSize&, uint32_t format, Vector<WTF::UnixFileDescriptor>&&, Vector<uint32_t>&& offsets, Vector<uint32_t>&& strides, uint64_t modifier, RendererBufferFormat::Usage);
++#if OS(RISCOS)
++    void didCreateSHMBuffer(uint64_t id, WebCore::ShareableBitmapHandle&&, bool rgba);
++#else
+     void didCreateSHMBuffer(uint64_t id, WebCore::ShareableBitmapHandle&&);
++#endif
+     void didDestroyBuffer(uint64_t id);
+     void frame(uint64_t id, Rects&&, WTF::UnixFileDescriptor&&);
+     void frameDone();
  
      void ensureGLContext();
      bool swapBuffersIfNeeded();
@@ -22142,7 +22270,41 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
  
      class Buffer : public RefCounted<Buffer> {
      public:
-@@ -250,6 +254,12 @@
+@@ -123,6 +131,12 @@
+         virtual unsigned textureID() const { return 0; }
+ #endif
+         virtual cairo_surface_t* surface() const { return nullptr; }
++#if OS(RISCOS)
++        // riscos: the buffer's own pixels for GDK's direct plot (nullptr: none),
++        // and whether they are R,G,B,A bytes rather than cairo's B,G,R,A
++        virtual const void* riscosPixels(int& stride, bool& rgba) const { stride = 0; rgba = false; return nullptr; }
++        const WebCore::IntSize& riscosSize() const { return m_size; }
++#endif
+ 
+         virtual RendererBufferDescription description() const = 0;
+         virtual RefPtr<WebCore::NativeImage> asNativeImageForTesting() const = 0;
+@@ -225,6 +239,10 @@
+     class BufferSHM final : public Buffer {
+     public:
+         static RefPtr<Buffer> create(WebPageProxy&, uint64_t id, uint64_t surfaceID, RefPtr<WebCore::ShareableBitmap>&&);
++#if OS(RISCOS)
++        static RefPtr<Buffer> create(WebPageProxy&, uint64_t id, uint64_t surfaceID, RefPtr<WebCore::ShareableBitmap>&&, bool rgba);
++        const void* riscosPixels(int& stride, bool& rgba) const override;
++#endif
+ 
+     private:
+         BufferSHM(WebPageProxy&, uint64_t id, uint64_t surfaceID, RefPtr<WebCore::ShareableBitmap>&&);
+@@ -238,6 +256,9 @@
+ 
+         RefPtr<WebCore::ShareableBitmap> m_bitmap;
+         RefPtr<cairo_surface_t> m_surface;
++#if OS(RISCOS)
++        bool m_rgba { false };
++#endif
+     };
+ 
+     WeakPtr<WebPageProxy> m_webPage;
+@@ -250,6 +271,12 @@
      RefPtr<Buffer> m_committedBuffer;
      Rects m_pendingDamageRects;
      HashMap<uint64_t, RefPtr<Buffer>> m_buffers;
@@ -22155,3 +22317,19 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
  };
  
  } // namespace WebKit
+diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/glib/AcceleratedBackingStore.messages.in webkitgtk-2.52.6/Source/WebKit/UIProcess/glib/AcceleratedBackingStore.messages.in
+--- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/glib/AcceleratedBackingStore.messages.in
++++ webkitgtk-2.52.6/Source/WebKit/UIProcess/glib/AcceleratedBackingStore.messages.in
+@@ -27,7 +27,12 @@
+ ]
+ messages -> AcceleratedBackingStore {
+     DidCreateDMABufBuffer(uint64_t id, WebCore::IntSize size, uint32_t format, Vector<UnixFileDescriptor> fds, Vector<uint32_t> offsets, Vector<uint32_t> strides, uint64_t modifier, WebKit::RendererBufferFormat::Usage usage)
++#if OS(RISCOS)
++    DidCreateSHMBuffer(uint64_t id, WebCore::ShareableBitmapHandle handle, bool rgba)
++#endif
++#if !OS(RISCOS)
+     DidCreateSHMBuffer(uint64_t id, WebCore::ShareableBitmapHandle handle)
++#endif
+ 
+ #if OS(ANDROID)
+     DidCreateAndroidBuffer(uint64_t id, RefPtr<AHardwareBuffer> androidBuffer)
