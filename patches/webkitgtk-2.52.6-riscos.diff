@@ -21913,32 +21913,46 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/dom/Document.cpp webkitgtk-2.52.6
      ScriptDisallowedScope::InMainThread scriptDisallowedScope;
  
      ASSERT(!view() || !view()->isPainting());
-@@ -4668,6 +4691,24 @@
-     if (RefPtr page = this->page())
-         alignmentInterval = std::max(alignmentInterval, page->domTimerAlignmentInterval());
- 
+@@ -4656,6 +4679,30 @@
+ Seconds Document::domTimerAlignmentInterval(bool hasReachedMaxNestingLevel) const
+ {
+     auto alignmentInterval = ScriptExecutionContext::domTimerAlignmentInterval(hasReachedMaxNestingLevel);
 +#if OS(RISCOS)
-+    // riscos: while a video plays on the page, its repeating and chained
-+    // timers (these: one-shot timers aren't throttled) fire at most every
-+    // WEBKIT_VIDEO_TIMERS ms (250 if unset; 0: not throttled). On a single
-+    // core YouTube's player scripts (~30 a second, progress bar, stats,
-+    // polling) took a quarter of the main thread from the video. The video's
-+    // own pictures don't depend on them.
++    // riscos: while a video plays on the page, its timers fire at most every
++    // WEBKIT_VIDEO_TIMERS ms (250 if unset; 0: not throttled): repeating and
++    // chained timers (those at the maximum nesting level), and with
++    // WEBKIT_VIDEO_TIMERS_ALL=1 one-shot timers too. On a single core
++    // YouTube's player scripts took a quarter of the main thread from the
++    // video. Measured on a Pi 4 (YouTube's mobile site): repeating ones only,
++    // ~34 -> ~21 firings a second, pictures ~12 -> ~13.4 a second; all of
++    // them gained nothing more (the work is batched, not saved), and would
++    // delay timers a click starts, so it isn't the default.
 +    static const Seconds playingVideoAlignment = [] {
 +        const char* value = getenv("WEBKIT_VIDEO_TIMERS");
 +        return Seconds::fromMilliseconds(value && *value ? atof(value) : 250.0);
 +    }();
-+    if (playingVideoAlignment) {
++    static const bool playingVideoAll = [] {
++        const char* value = getenv("WEBKIT_VIDEO_TIMERS_ALL");
++        return value && *value == '1';
++    }();
++    if (playingVideoAlignment && (hasReachedMaxNestingLevel || playingVideoAll)) {
 +        RefPtr page = this->page();
 +        if (page && page->mediaState().contains(MediaProducerMediaState::IsPlayingVideo))
 +            alignmentInterval = std::max(alignmentInterval, playingVideoAlignment);
 +    }
 +#endif
+     if (!hasReachedMaxNestingLevel)
+         return alignmentInterval;
+ 
+@@ -4668,6 +4715,7 @@
+     if (RefPtr page = this->page())
+         alignmentInterval = std::max(alignmentInterval, page->domTimerAlignmentInterval());
+ 
 +
      if (!topOrigin().isSameOriginDomain(securityOrigin()) && !hasHadUserInteraction())
          alignmentInterval = std::max(alignmentInterval, DOMTimer::nonInteractedCrossOriginFrameAlignmentInterval());
  
-@@ -8968,6 +9009,7 @@
+@@ -8968,6 +9016,7 @@
  
  void Document::serviceRequestAnimationFrameCallbacks()
  {
