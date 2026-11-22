@@ -21913,7 +21913,32 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/dom/Document.cpp webkitgtk-2.52.6
      ScriptDisallowedScope::InMainThread scriptDisallowedScope;
  
      ASSERT(!view() || !view()->isPainting());
-@@ -8968,6 +8991,7 @@
+@@ -4668,6 +4691,24 @@
+     if (RefPtr page = this->page())
+         alignmentInterval = std::max(alignmentInterval, page->domTimerAlignmentInterval());
+ 
++#if OS(RISCOS)
++    // riscos: while a video plays on the page, its repeating and chained
++    // timers (these: one-shot timers aren't throttled) fire at most every
++    // WEBKIT_VIDEO_TIMERS ms (250 if unset; 0: not throttled). On a single
++    // core YouTube's player scripts (~30 a second, progress bar, stats,
++    // polling) took a quarter of the main thread from the video. The video's
++    // own pictures don't depend on them.
++    static const Seconds playingVideoAlignment = [] {
++        const char* value = getenv("WEBKIT_VIDEO_TIMERS");
++        return Seconds::fromMilliseconds(value && *value ? atof(value) : 250.0);
++    }();
++    if (playingVideoAlignment) {
++        RefPtr page = this->page();
++        if (page && page->mediaState().contains(MediaProducerMediaState::IsPlayingVideo))
++            alignmentInterval = std::max(alignmentInterval, playingVideoAlignment);
++    }
++#endif
++
+     if (!topOrigin().isSameOriginDomain(securityOrigin()) && !hasHadUserInteraction())
+         alignmentInterval = std::max(alignmentInterval, DOMTimer::nonInteractedCrossOriginFrameAlignmentInterval());
+ 
+@@ -8968,6 +9009,7 @@
  
  void Document::serviceRequestAnimationFrameCallbacks()
  {
