@@ -21636,7 +21636,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/glib/RunLoopGLib.cpp webkitgtk-2.
  #include <wtf/SafeStrerror.h>
  #include <wtf/glib/ActivityObserver.h>
  #include <wtf/glib/RunLoopSourcePriority.h>
-@@ -45,6 +49,63 @@
+@@ -45,6 +49,101 @@
  
  namespace WTF {
  
@@ -21650,6 +21650,37 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/glib/RunLoopGLib.cpp webkitgtk-2.
 +{
 +    static const bool on = getenv("WEBKIT_POLL_STATS");
 +    return on;
++}
++
++// Named parts of the main thread's work (riscosMainThreadStat), printed
++// with the sources' line: "page script timers", "rendering update" and
++// what's inside it ("  of which ...", so not added to the rest)
++struct RiscosPartEntry {
++    const char* name;
++    double ms;
++    unsigned count;
++};
++static RiscosPartEntry riscosParts[16];
++static unsigned riscosPartsUsed;
++
++bool riscosMainThreadStatsOn()
++{
++    return riscosDispatchStatsOn();
++}
++
++void riscosMainThreadStat(const char* name, Seconds took)
++{
++    if (!isMainThread())
++        return;
++    for (unsigned i = 0; i < riscosPartsUsed; i++) {
++        if (riscosParts[i].name == name) {
++            riscosParts[i].ms += took.milliseconds();
++            riscosParts[i].count++;
++            return;
++        }
++    }
++    if (riscosPartsUsed < std::size(riscosParts))
++        riscosParts[riscosPartsUsed++] = { name, took.milliseconds(), 1 };
 +}
 +
 +static void riscosDispatchStat(const char* name, Seconds took)
@@ -21692,6 +21723,13 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/glib/RunLoopGLib.cpp webkitgtk-2.
 +    for (unsigned i = 0; i < used && i < 8; i++)
 +        fprintf(stderr, " %s %.0f ms (%u)%s", entries[i].name, entries[i].ms, entries[i].count, i + 1 < used && i < 7 ? ";" : "");
 +    fputc('\n', stderr);
++    if (riscosPartsUsed) {
++        fprintf(stderr, "  parts:");
++        for (unsigned i = 0; i < riscosPartsUsed; i++)
++            fprintf(stderr, " %s %.0f ms (%u)%s", riscosParts[i].name, riscosParts[i].ms, riscosParts[i].count, i + 1 < riscosPartsUsed ? ";" : "");
++        fputc('\n', stderr);
++        riscosPartsUsed = 0;
++    }
 +    used = 0;
 +    since = now;
 +}
@@ -21700,7 +21738,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/glib/RunLoopGLib.cpp webkitgtk-2.
  typedef struct {
      GSource source;
      RunLoop* runLoop;
-@@ -113,7 +174,14 @@
+@@ -113,7 +212,14 @@
          const char* name = g_source_get_name(source);
          auto& runLoopSource = *reinterpret_cast<RunLoopSource*>(source);
          runLoopSource.runLoop->notifyEvent(RunLoop::Event::WillDispatch, name);
@@ -21715,3 +21753,171 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/glib/RunLoopGLib.cpp webkitgtk-2.
          runLoopSource.runLoop->notifyEvent(RunLoop::Event::DidDispatch, name);
          return returnValue;
      },
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/page/DOMTimer.cpp webkitgtk-2.52.6/Source/WebCore/page/DOMTimer.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/page/DOMTimer.cpp
++++ webkitgtk-2.52.6/Source/WebCore/page/DOMTimer.cpp
+@@ -50,6 +50,28 @@
+ #include "DOMTimerHoldingTank.h"
+ #endif
+ 
++#ifndef RISCOS_MAIN_THREAD_TIME
++#if OS(RISCOS)
++namespace WTF {
++// riscos, WEBKIT_POLL_STATS: time in named parts of the main thread's work (RunLoopGLib.cpp)
++WTF_EXPORT_PRIVATE bool riscosMainThreadStatsOn();
++WTF_EXPORT_PRIVATE void riscosMainThreadStat(const char* name, Seconds);
++}
++namespace {
++struct RiscosMainThreadTime {
++    explicit RiscosMainThreadTime(const char* name)
++        : name(name), start(WTF::riscosMainThreadStatsOn() ? MonotonicTime::now() : MonotonicTime()) { }
++    ~RiscosMainThreadTime() { if (start) WTF::riscosMainThreadStat(name, MonotonicTime::now() - start); }
++    const char* name;
++    MonotonicTime start;
++};
++}
++#define RISCOS_MAIN_THREAD_TIME(name) RiscosMainThreadTime riscosMainThreadTime(name)
++#else
++#define RISCOS_MAIN_THREAD_TIME(name)
++#endif
++#endif
++
+ namespace WebCore {
+ 
+ static constexpr Seconds minIntervalForNonUserObservableChangeTimers { 1_s }; // Empirically determined to maximize battery life.
+@@ -303,6 +325,7 @@
+ 
+ void DOMTimer::fired()
+ {
++    RISCOS_MAIN_THREAD_TIME("page script timers (DOMTimer)");
+     // Retain this - if the timer is cancelled while this function is on the stack (implicitly and always
+     // for one-shot timers, or if removeById is called on itself from within an interval timer fire) then
+     // wait unit the end of this function to delete DOMTimer.
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/page/Page.cpp webkitgtk-2.52.6/Source/WebCore/page/Page.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/page/Page.cpp
++++ webkitgtk-2.52.6/Source/WebCore/page/Page.cpp
+@@ -261,6 +261,28 @@
+ #include "DocumentImmersive.h"
+ #endif
+ 
++#ifndef RISCOS_MAIN_THREAD_TIME
++#if OS(RISCOS)
++namespace WTF {
++// riscos, WEBKIT_POLL_STATS: time in named parts of the main thread's work (RunLoopGLib.cpp)
++WTF_EXPORT_PRIVATE bool riscosMainThreadStatsOn();
++WTF_EXPORT_PRIVATE void riscosMainThreadStat(const char* name, Seconds);
++}
++namespace {
++struct RiscosMainThreadTime {
++    explicit RiscosMainThreadTime(const char* name)
++        : name(name), start(WTF::riscosMainThreadStatsOn() ? MonotonicTime::now() : MonotonicTime()) { }
++    ~RiscosMainThreadTime() { if (start) WTF::riscosMainThreadStat(name, MonotonicTime::now() - start); }
++    const char* name;
++    MonotonicTime start;
++};
++}
++#define RISCOS_MAIN_THREAD_TIME(name) RiscosMainThreadTime riscosMainThreadTime(name)
++#else
++#define RISCOS_MAIN_THREAD_TIME(name)
++#endif
++#endif
++
+ namespace WebCore {
+ 
+ WTF_MAKE_TZONE_ALLOCATED_IMPL(Page);
+@@ -2208,6 +2230,7 @@
+ // https://html.spec.whatwg.org/multipage/webappapis.html#update-the-rendering
+ void Page::updateRendering()
+ {
++    RISCOS_MAIN_THREAD_TIME("rendering update (Page::updateRendering)");
+     LOG(EventLoop, "Page %p updateRendering() - re-entering %d", this, !m_renderingUpdateRemainingSteps.isEmpty());
+ 
+     if (m_renderingUpdateRemainingSteps.isEmpty())
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/page/LocalFrameViewLayoutContext.cpp webkitgtk-2.52.6/Source/WebCore/page/LocalFrameViewLayoutContext.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/page/LocalFrameViewLayoutContext.cpp
++++ webkitgtk-2.52.6/Source/WebCore/page/LocalFrameViewLayoutContext.cpp
+@@ -58,6 +58,28 @@
+ #include <wtf/TZoneMallocInlines.h>
+ #include <wtf/text/TextStream.h>
+ 
++#ifndef RISCOS_MAIN_THREAD_TIME
++#if OS(RISCOS)
++namespace WTF {
++// riscos, WEBKIT_POLL_STATS: time in named parts of the main thread's work (RunLoopGLib.cpp)
++WTF_EXPORT_PRIVATE bool riscosMainThreadStatsOn();
++WTF_EXPORT_PRIVATE void riscosMainThreadStat(const char* name, Seconds);
++}
++namespace {
++struct RiscosMainThreadTime {
++    explicit RiscosMainThreadTime(const char* name)
++        : name(name), start(WTF::riscosMainThreadStatsOn() ? MonotonicTime::now() : MonotonicTime()) { }
++    ~RiscosMainThreadTime() { if (start) WTF::riscosMainThreadStat(name, MonotonicTime::now() - start); }
++    const char* name;
++    MonotonicTime start;
++};
++}
++#define RISCOS_MAIN_THREAD_TIME(name) RiscosMainThreadTime riscosMainThreadTime(name)
++#else
++#define RISCOS_MAIN_THREAD_TIME(name)
++#endif
++#endif
++
+ namespace WebCore {
+ 
+ WTF_MAKE_TZONE_ALLOCATED_IMPL(LocalFrameViewLayoutContext);
+@@ -202,6 +224,7 @@
+ 
+ void LocalFrameViewLayoutContext::performLayout(bool canDeferUpdateLayerPositions)
+ {
++    RISCOS_MAIN_THREAD_TIME("  of which layout");
+     Ref frame = this->frame();
+     RELEASE_ASSERT_WITH_SECURITY_IMPLICATION(!document()->inRenderTreeUpdate());
+     ASSERT(LayoutDisallowedScope::isLayoutAllowed());
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/dom/Document.cpp webkitgtk-2.52.6/Source/WebCore/dom/Document.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/dom/Document.cpp
++++ webkitgtk-2.52.6/Source/WebCore/dom/Document.cpp
+@@ -460,6 +460,28 @@
+ #define DOCUMENT_RELEASE_LOG(channel, fmt, ...) RELEASE_LOG(channel, "%p - [pageID=%" PRIu64 ", frameID=%" PRIu64 ", isMainFrame=%d] Document::" fmt, this, pageID() ? pageID()->toUInt64() : 0, frameID() ? frameID()->toUInt64() : 0, this->isTopDocument(), ##__VA_ARGS__)
+ #define DOCUMENT_RELEASE_LOG_ERROR(channel, fmt, ...) RELEASE_LOG_ERROR(channel, "%p - [pageID=%" PRIu64 ", frameID=%" PRIu64 ", isMainFrame=%d] Document::" fmt, this, pageID() ? pageID()->toUInt64() : 0, frameID() ? frameID()->toUInt64() : 0, this->isTopDocument(), ##__VA_ARGS__)
+ 
++#ifndef RISCOS_MAIN_THREAD_TIME
++#if OS(RISCOS)
++namespace WTF {
++// riscos, WEBKIT_POLL_STATS: time in named parts of the main thread's work (RunLoopGLib.cpp)
++WTF_EXPORT_PRIVATE bool riscosMainThreadStatsOn();
++WTF_EXPORT_PRIVATE void riscosMainThreadStat(const char* name, Seconds);
++}
++namespace {
++struct RiscosMainThreadTime {
++    explicit RiscosMainThreadTime(const char* name)
++        : name(name), start(WTF::riscosMainThreadStatsOn() ? MonotonicTime::now() : MonotonicTime()) { }
++    ~RiscosMainThreadTime() { if (start) WTF::riscosMainThreadStat(name, MonotonicTime::now() - start); }
++    const char* name;
++    MonotonicTime start;
++};
++}
++#define RISCOS_MAIN_THREAD_TIME(name) RiscosMainThreadTime riscosMainThreadTime(name)
++#else
++#define RISCOS_MAIN_THREAD_TIME(name)
++#endif
++#endif
++
+ namespace WebCore {
+ 
+ WTF_MAKE_TZONE_ALLOCATED_IMPL(Document);
+@@ -2852,6 +2874,7 @@
+ 
+ void Document::resolveStyle(ResolveStyleType type)
+ {
++    RISCOS_MAIN_THREAD_TIME("  of which style");
+     ScriptDisallowedScope::InMainThread scriptDisallowedScope;
+ 
+     ASSERT(!view() || !view()->isPainting());
+@@ -8968,6 +8991,7 @@
+ 
+ void Document::serviceRequestAnimationFrameCallbacks()
+ {
++    RISCOS_MAIN_THREAD_TIME("  of which animation frames (script)");
+     RefPtr scriptedAnimationController = m_scriptedAnimationController;
+     if (scriptedAnimationController && window())
+         scriptedAnimationController->serviceRequestAnimationFrameCallbacks(window()->frozenNowTimestamp());
