@@ -21622,3 +21622,96 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/API/APIContentRuleListSt
  
      const size_t headerAndSourceSize = headerSize(data.metaData.version) + data.metaData.sourceSize;
      const size_t actionsOffset = headerAndSourceSize;
+diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/glib/RunLoopGLib.cpp webkitgtk-2.52.6/Source/WTF/wtf/glib/RunLoopGLib.cpp
+--- orig/webkitgtk-2.52.6/Source/WTF/wtf/glib/RunLoopGLib.cpp
++++ webkitgtk-2.52.6/Source/WTF/wtf/glib/RunLoopGLib.cpp
+@@ -32,6 +32,10 @@
+ #include <glib.h>
+ #include <wtf/BubbleSort.h>
+ #include <wtf/MainThread.h>
++#include <algorithm>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
+ #include <wtf/SafeStrerror.h>
+ #include <wtf/glib/ActivityObserver.h>
+ #include <wtf/glib/RunLoopSourcePriority.h>
+@@ -45,6 +49,63 @@
+ 
+ namespace WTF {
+ 
++#if OS(RISCOS)
++// riscos, WEBKIT_POLL_STATS: what the main thread spends its time on, by
++// RunLoop source (its timers are named: "MediaPlayerPrivateReelMSE::m_timer",
++// WebCore's shared timer for the page's script timers, the rendering
++// update; "[WebKit] RunLoop work" is IPC messages and posted tasks). Every
++// 5 s: the busiest names, ms in those 5 s and how many dispatches.
++static bool riscosDispatchStatsOn()
++{
++    static const bool on = getenv("WEBKIT_POLL_STATS");
++    return on;
++}
++
++static void riscosDispatchStat(const char* name, Seconds took)
++{
++    if (!isMainThread())
++        return;
++    struct Entry {
++        const char* name;
++        double ms;
++        unsigned count;
++    };
++    static Entry entries[48];
++    static unsigned used;
++    static MonotonicTime since = MonotonicTime::now();
++    if (!name)
++        name = "(no name)";
++    Entry* entry = nullptr;
++    for (unsigned i = 0; i < used; i++) {
++        if (entries[i].name == name || !strcmp(entries[i].name, name)) {
++            entry = &entries[i];
++            break;
++        }
++    }
++    if (!entry && used < std::size(entries)) {
++        entry = &entries[used++];
++        *entry = { name, 0, 0 };
++    }
++    if (entry) {
++        entry->ms += took.milliseconds();
++        entry->count++;
++    }
++    auto now = MonotonicTime::now();
++    if (now - since < 5_s)
++        return;
++    std::sort(entries, entries + used, [](const Entry& a, const Entry& b) { return a.ms > b.ms; });
++    double total = 0;
++    for (unsigned i = 0; i < used; i++)
++        total += entries[i].ms;
++    fprintf(stderr, "Main thread, %.1f s: %.0f ms in RunLoop sources;", (now - since).seconds(), total);
++    for (unsigned i = 0; i < used && i < 8; i++)
++        fprintf(stderr, " %s %.0f ms (%u)%s", entries[i].name, entries[i].ms, entries[i].count, i + 1 < used && i < 7 ? ";" : "");
++    fputc('\n', stderr);
++    used = 0;
++    since = now;
++}
++#endif
++
+ typedef struct {
+     GSource source;
+     RunLoop* runLoop;
+@@ -113,7 +174,14 @@
+         const char* name = g_source_get_name(source);
+         auto& runLoopSource = *reinterpret_cast<RunLoopSource*>(source);
+         runLoopSource.runLoop->notifyEvent(RunLoop::Event::WillDispatch, name);
++#if OS(RISCOS)
++        MonotonicTime riscosStart = riscosDispatchStatsOn() ? MonotonicTime::now() : MonotonicTime();
++#endif
+         auto returnValue = callback(userData);
++#if OS(RISCOS)
++        if (riscosStart)
++            riscosDispatchStat(name, MonotonicTime::now() - riscosStart);
++#endif
+         runLoopSource.runLoop->notifyEvent(RunLoop::Event::DidDispatch, name);
+         return returnValue;
+     },
