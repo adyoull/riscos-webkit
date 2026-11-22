@@ -5610,7 +5610,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/egl/PlatformDis
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp
-@@ -0,0 +1,948 @@
+@@ -0,0 +1,965 @@
 +/*
 + * MediaPlayerPrivateReel: <video> and <audio> through reelcore (see the
 + * header). Copyright (c) 2026 Andrew Youll. BSD-2-Clause.
@@ -5624,6 +5624,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +#include "MediaPlayer.h"
 +#include "CachedResourceLoader.h"
 +#include "Document.h"
++#include "DocumentResourceLoader.h"
 +#include "UserGestureIndicator.h"
 +#include "NativeImage.h"
 +#if USE(COORDINATED_GRAPHICS)
@@ -6182,7 +6183,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +// the two don't fight over the machine: started while a heavy page (YouTube)
 +// was still being built it showed ~1 picture a second for half a minute.
 +// Settled: the load event has been (in the video's document and the top
-+// one) and the main thread has been free for 1.5 s, measured by the gaps
++// one), nothing is still being fetched for either, and the main thread has
++// been free for 2 s, measured by the gaps
 +// between these calls (the player asks every 100 ms or sooner; a gap over
 +// 200 ms means the thread was busy with something else: script, layout,
 +// painting). YouTube's load event comes early and most of the page is built
@@ -6214,8 +6216,23 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    wait.last = now;
 +    auto* loader = player->cachedResourceLoader();
 +    RefPtr document = loader ? loader->document() : nullptr;
-+    bool loaded = !document || (document->loadEventFinished() && (!document->mainFrameDocument() || document->mainFrameDocument()->loadEventFinished()));
-+    bool settled = loaded && now - wait.quietSince >= 1500_ms;
++    RefPtr top = document ? document->mainFrameDocument() : nullptr;
++    bool loaded = !document || (document->loadEventFinished() && (!top || top->loadEventFinished()));
++    // still fetching (images, scripts, the comments and the rest a page like
++    // YouTube's mobile site loads after its load event): not settled yet.
++    // Only for the first 30 s: a page that never stops fetching (its own
++    // video's stream, a live feed) is then judged on the thread alone.
++    int pending = 0;
++    if (now - wait.start < 30_s)
++        pending = (loader ? loader->requestCount() : 0) + (top && top != document ? top->cachedResourceLoader().requestCount() : 0);
++    if (pending) {
++        if (!wait.fetching)
++            wait.busyGaps++;
++        wait.fetching = true;
++        wait.quietSince = now;
++    } else
++        wait.fetching = false;
++    bool settled = loaded && now - wait.quietSince >= 2_s;
 +    double waited = (now - wait.start).seconds();
 +    if (settled || (limit > 0 && waited >= limit)) {
 +        if (reelLayerLogging())
@@ -6562,7 +6579,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,180 @@
 +/*
 + * MediaPlayerPrivateReel: <video> and <audio> on RISC OS, played by
 + * reelcore (riscos-ffmpeg's player core: FFmpeg, the Pi's VideoCore for
@@ -6602,6 +6619,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    MonotonicTime last;
 +    MonotonicTime quietSince;
 +    unsigned busyGaps { 0 };
++    bool fetching { false };
 +    bool done { false };
 +};
 +
