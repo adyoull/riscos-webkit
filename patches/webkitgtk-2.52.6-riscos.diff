@@ -21175,7 +21175,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
      })
      , m_legacyMainFrameProcess(webPage.legacyMainFrameProcess())
  {
-@@ -272,10 +282,17 @@
+@@ -272,12 +282,31 @@
  
      if (auto* surface = this->surface()) {
          cairo_save(cr);
@@ -21191,8 +21191,22 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
          cairo_rectangle(cr, clipRect.x(), clipRect.y(), clipRect.width(), clipRect.height());
 +#endif
          cairo_set_source_surface(cr, surface, 0, 0);
++#if OS(RISCOS)
++        // riscos: a page with an opaque background (all but those given a
++        // see-through one) covers what's under it, so its pixels are copied
++        // (pixman src_8888_8888: a row copy) rather than blended over the
++        // window (over_8888_8888 reads every pixel underneath too): that blend
++        // was a third of the browser task's time while a page scrolled.
++        {
++            auto& background = m_webPage ? m_webPage->backgroundColor() : std::optional<WebCore::Color> { };
++            cairo_set_operator(cr, !background || background->isOpaque() ? CAIRO_OPERATOR_SOURCE : CAIRO_OPERATOR_OVER);
++        }
++#else
          cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
++#endif
          cairo_fill(cr);
+         cairo_restore(cr);
+     }
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/coordinated/GraphicsLayerCoordinated.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/coordinated/GraphicsLayerCoordinated.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/coordinated/GraphicsLayerCoordinated.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/coordinated/GraphicsLayerCoordinated.cpp
