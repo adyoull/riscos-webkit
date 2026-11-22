@@ -13920,7 +13920,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
          return false;
  
      if (!m_parameters.processIdentifier->toRawValue() || m_parameters.connectionIdentifier.handle.value() <= 0)
-@@ -92,6 +177,223 @@
+@@ -92,6 +177,230 @@
      return true;
  }
  
@@ -13991,6 +13991,13 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +    // A Wimp task of its own, with riscos-gtk's main loop (Wimp_PollIdle),
 +    // but no icon bar icon and none of riscos-gtk's one-copy rule.
 +    g_setenv("RISCOS_GTK_ICONBAR", "0", TRUE);
++    // A task with no windows (riscos-gtk 3.24.52-26): none of the Wimp
++    // theme's start-up (theme CSS, icon PNGs, sprites). The web content
++    // tasks still lay out text with the desktop's fonts; the network task
++    // needs none of them.
++    g_setenv("RISCOS_GTK_NO_WINDOWS", "1", TRUE);
++    if (!strcmp(kind, "Net"))
++        g_setenv("RISCOS_GTK_RISCOS_FONTS", "0", TRUE);
 +    g_set_application_name(taskName);
 +    gtk_init(nullptr, nullptr);
 +    riscosLetThreadsRunWhileWaiting();
