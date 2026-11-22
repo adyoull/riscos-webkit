@@ -5610,7 +5610,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/egl/PlatformDis
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp
-@@ -0,0 +1,886 @@
+@@ -0,0 +1,930 @@
 +/*
 + * MediaPlayerPrivateReel: <video> and <audio> through reelcore (see the
 + * header). Copyright (c) 2026 Andrew Youll. BSD-2-Clause.
@@ -5622,6 +5622,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +
 +#include "GraphicsContext.h"
 +#include "MediaPlayer.h"
++#include "CachedResourceLoader.h"
++#include "Document.h"
 +#include "NativeImage.h"
 +#if USE(COORDINATED_GRAPHICS)
 +#include "CoordinatedPlatformLayerBufferNativeImage.h"
@@ -6165,6 +6167,48 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    return on;
 +}
 +
++// riscos: a video waits to start decoding until its page has settled, so
++// the two don't fight over the machine: started while a heavy page (YouTube)
++// was still being built it showed ~1 picture a second for half a minute.
++// Settled: the load event has been (in the video's document and the top
++// one) and the main thread has been free for 1.5 s, measured by the gaps
++// between these calls (the player asks every 100 ms or sooner; a gap over
++// 200 ms means the thread was busy with something else: script, layout,
++// painting). YouTube's load event comes early and most of the page is built
++// after it, so the load event alone isn't enough. At most WEBKIT_MEDIA_WAIT
++// seconds (15 if unset; 0: don't wait).
++bool reelWaitForPage(MediaPlayer* player, ReelPageWait& wait)
++{
++    static const double limit = [] {
++        const char* value = getenv("WEBKIT_MEDIA_WAIT");
++        return value && *value ? atof(value) : 15.0;
++    }();
++    if (!player || limit <= 0 || wait.done)
++        return false;
++    auto now = MonotonicTime::now();
++    if (!wait.start) {
++        wait.start = now;
++        wait.quietSince = now;
++    } else if (now - wait.last > 200_ms) {
++        wait.quietSince = now; // the thread was busy: start counting again
++        wait.busyGaps++;
++    }
++    wait.last = now;
++    auto* loader = player->cachedResourceLoader();
++    RefPtr document = loader ? loader->document() : nullptr;
++    bool loaded = !document || (document->loadEventFinished() && (!document->mainFrameDocument() || document->mainFrameDocument()->loadEventFinished()));
++    bool settled = loaded && now - wait.quietSince >= 1500_ms;
++    double waited = (now - wait.start).seconds();
++    if (settled || waited >= limit) {
++        if (reelLayerLogging())
++            fprintf(stderr, "Media: waited %.1f s for the page to %s (%u busy spells)\n", waited,
++                settled ? "settle" : loaded ? "settle (gave up)" : "load (gave up)", wait.busyGaps);
++        wait.done = true; // not again for this player
++        return false;
++    }
++    return true;
++}
++
 +// riscos: memory for a video picture from a small pool: a buffer is
 +// reused once nothing else holds it (the page or the compositor has let go
 +// of the picture made from it), so a new frame normally doesn't allocate.
@@ -6500,7 +6544,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h
-@@ -0,0 +1,168 @@
+@@ -0,0 +1,177 @@
 +/*
 + * MediaPlayerPrivateReel: <video> and <audio> on RISC OS, played by
 + * reelcore (riscos-ffmpeg's player core: FFmpeg, the Pi's VideoCore for
@@ -6659,6 +6703,15 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +void reelInstallHardwareDecoderCleanup();
 +// WEBKIT_MSE_LOG=1: log lines about the video layer
 +bool reelLayerLogging();
++// riscos: true while a video should wait for its page to settle (MediaPlayerPrivateReel.cpp)
++struct ReelPageWait {
++    MonotonicTime start;
++    MonotonicTime last;
++    MonotonicTime quietSince;
++    unsigned busyGaps { 0 };
++    bool done { false };
++};
++bool reelWaitForPage(MediaPlayer*, ReelPageWait&);
 +// A video picture as an SkImage drawn straight into reused memory (MediaPlayerPrivateReel.cpp)
 +sk_sp<SkImage> reelFramePicture(ReelCore*, const IntSize&, Vector<sk_sp<SkData>, 3>& pool, int reelcoreFlags);
 +#if USE(COORDINATED_GRAPHICS)
@@ -7871,7 +7924,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +{
 +    Ref protectedThis { *this };
 +    auto player = m_player.get();
-+    if (!m_core && (!m_seeking || m_seekEnqueued))
++    if (!m_core && (!m_seeking || m_seekEnqueued) && !reelWaitForPage(player.get(), m_pageWait))
 +        openCore();
 +    if (!m_core) {
 +        if (m_mediaSourcePrivate)
@@ -8149,7 +8202,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.h webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.h
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.h
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.h
-@@ -0,0 +1,193 @@
+@@ -0,0 +1,195 @@
 +/*
 + * Copyright (C) 2026 Andrew Youll
 + *
@@ -8184,6 +8237,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +
 +#include "DestinationColorSpace.h"
 +#include "MediaPlayerPrivate.h"
++#include "MediaPlayerPrivateReel.h" // riscos: ReelPageWait
 +#include "PlatformTimeRanges.h"
 +#include <skia/core/SkBitmap.h>
 +#include <skia/core/SkData.h>
@@ -8323,6 +8377,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    unsigned m_droppedBefore { 0 };
 +
 +    Vector<sk_sp<SkData>, 3> m_framePool;
++    ReelPageWait m_pageWait; // riscos: reelWaitForPage
 +    sk_sp<SkImage> m_frame;
 +    IntSize m_frameSize;
 +    bool m_frameStale { true };
