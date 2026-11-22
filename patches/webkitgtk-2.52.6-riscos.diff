@@ -5610,7 +5610,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/egl/PlatformDis
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp
-@@ -0,0 +1,930 @@
+@@ -0,0 +1,948 @@
 +/*
 + * MediaPlayerPrivateReel: <video> and <audio> through reelcore (see the
 + * header). Copyright (c) 2026 Andrew Youll. BSD-2-Clause.
@@ -5624,6 +5624,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +#include "MediaPlayer.h"
 +#include "CachedResourceLoader.h"
 +#include "Document.h"
++#include "UserGestureIndicator.h"
 +#include "NativeImage.h"
 +#if USE(COORDINATED_GRAPHICS)
 +#include "CoordinatedPlatformLayerBufferNativeImage.h"
@@ -5912,7 +5913,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    setReadyState(MediaPlayer::ReadyState::HaveMetadata);
 +    // reelcore reads ahead itself and starts as soon as it has enough
 +    setReadyState(MediaPlayer::ReadyState::HaveEnoughData);
-+    if (!m_paused)
++    if (!m_paused && !reelWaitForPage(player.get(), m_pageWait))
 +        reelcore_pause(m_core, 0);
 +}
 +
@@ -5982,6 +5983,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +        if (reelcore_net(m_core, &net) && net.ended)
 +            setNetworkState(MediaPlayer::NetworkState::Loaded);
 +    }
++    // riscos: playing, held back for the page: started once it has settled
++    if (!m_paused && !m_pageWait.done && reelcore_ready(m_core) == 1 && !reelWaitForPage(player.get(), m_pageWait))
++        reelcore_pause(m_core, 0);
 +    // A seek with nothing new to show (paused on audio, say): done once reelcore says so
 +    if (m_seeking && result == REELCORE_SAME_FRAME && reelcore_ready(m_core) == 1 && !m_hasVideo) {
 +        m_seeking = false;
@@ -6013,13 +6017,20 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +
 +void MediaPlayerPrivateReel::play()
 +{
++    // riscos: a play the user started (a click) doesn't wait for the page
++    if (!m_pageWait.done && UserGestureIndicator::processingUserGesture()) {
++        if (reelLayerLogging())
++            fprintf(stderr, "Media: started by the user, not waiting for the page\n");
++        m_pageWait.done = true;
++    }
 +    if (m_ended) {
 +        m_ended = false;
 +        if (m_core)
 +            reelcore_seek(m_core, 0);
 +    }
 +    m_paused = false;
-+    if (m_core && reelcore_ready(m_core) == 1)
++    // riscos: not before the page has settled (tick starts it then)
++    if (m_core && reelcore_ready(m_core) == 1 && !reelWaitForPage(m_player.get().get(), m_pageWait))
 +        reelcore_pause(m_core, 0);
 +    if (auto player = m_player.get())
 +        player->playbackStateChanged();
@@ -6175,16 +6186,23 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +// between these calls (the player asks every 100 ms or sooner; a gap over
 +// 200 ms means the thread was busy with something else: script, layout,
 +// painting). YouTube's load event comes early and most of the page is built
-+// after it, so the load event alone isn't enough. At most WEBKIT_MEDIA_WAIT
-+// seconds (15 if unset; 0: don't wait).
++// after it, so the load event alone isn't enough. No time limit unless
++// WEBKIT_MEDIA_WAIT gives one in seconds (0: don't wait at all); a play
++// started by the user (a click) doesn't wait.
 +bool reelWaitForPage(MediaPlayer* player, ReelPageWait& wait)
 +{
 +    static const double limit = [] {
 +        const char* value = getenv("WEBKIT_MEDIA_WAIT");
-+        return value && *value ? atof(value) : 15.0;
++        return value && *value ? atof(value) : -1.0;
 +    }();
-+    if (!player || limit <= 0 || wait.done)
++    if (!player || !limit || wait.done)
 +        return false;
++    if (UserGestureIndicator::processingUserGesture()) {
++        if (reelLayerLogging())
++            fprintf(stderr, "Media: started by the user, not waiting for the page\n");
++        wait.done = true;
++        return false;
++    }
 +    auto now = MonotonicTime::now();
 +    if (!wait.start) {
 +        wait.start = now;
@@ -6199,7 +6217,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    bool loaded = !document || (document->loadEventFinished() && (!document->mainFrameDocument() || document->mainFrameDocument()->loadEventFinished()));
 +    bool settled = loaded && now - wait.quietSince >= 1500_ms;
 +    double waited = (now - wait.start).seconds();
-+    if (settled || waited >= limit) {
++    if (settled || (limit > 0 && waited >= limit)) {
 +        if (reelLayerLogging())
 +            fprintf(stderr, "Media: waited %.1f s for the page to %s (%u busy spells)\n", waited,
 +                settled ? "settle" : loaded ? "settle (gave up)" : "load (gave up)", wait.busyGaps);
@@ -6544,7 +6562,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,179 @@
 +/*
 + * MediaPlayerPrivateReel: <video> and <audio> on RISC OS, played by
 + * reelcore (riscos-ffmpeg's player core: FFmpeg, the Pi's VideoCore for
@@ -6578,6 +6596,14 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +namespace WebCore {
 +
 +class CoordinatedPlatformLayerBufferProxy;
++
++struct ReelPageWait {
++    MonotonicTime start;
++    MonotonicTime last;
++    MonotonicTime quietSince;
++    unsigned busyGaps { 0 };
++    bool done { false };
++};
 +
 +class MediaPlayerPrivateReel final
 +    : public MediaPlayerPrivateInterface
@@ -6684,6 +6710,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +
 +    // The picture as last drawn, at the size it was shown
 +    Vector<sk_sp<SkData>, 3> m_framePool;
++    ReelPageWait m_pageWait; // riscos: reelWaitForPage
 +    sk_sp<SkImage> m_frame;
 +    IntSize m_frameSize;
 +    bool m_frameStale { true };
@@ -6704,13 +6731,6 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +// WEBKIT_MSE_LOG=1: log lines about the video layer
 +bool reelLayerLogging();
 +// riscos: true while a video should wait for its page to settle (MediaPlayerPrivateReel.cpp)
-+struct ReelPageWait {
-+    MonotonicTime start;
-+    MonotonicTime last;
-+    MonotonicTime quietSince;
-+    unsigned busyGaps { 0 };
-+    bool done { false };
-+};
 +bool reelWaitForPage(MediaPlayer*, ReelPageWait&);
 +// A video picture as an SkImage drawn straight into reused memory (MediaPlayerPrivateReel.cpp)
 +sk_sp<SkImage> reelFramePicture(ReelCore*, const IntSize&, Vector<sk_sp<SkData>, 3>& pool, int reelcoreFlags);
@@ -6725,7 +6745,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
-@@ -0,0 +1,1473 @@
+@@ -0,0 +1,1480 @@
 +/*
 + * Copyright (C) 2026 Andrew Youll
 + *
@@ -6758,6 +6778,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +#include "MediaDescription.h"
 +#include "MediaPlayer.h"
 +#include "MediaPlayerPrivateReel.h"
++#include "UserGestureIndicator.h"
 +#include "MediaSample.h"
 +#include "MediaSourcePrivate.h"
 +#include "MediaSourcePrivateClient.h"
@@ -7995,6 +8016,12 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +
 +void MediaPlayerPrivateReelMSE::play()
 +{
++    // riscos: a play the user started (a click) doesn't wait for the page
++    if (!m_pageWait.done && UserGestureIndicator::processingUserGesture()) {
++        if (reelLayerLogging())
++            fprintf(stderr, "Media: started by the user, not waiting for the page\n");
++        m_pageWait.done = true;
++    }
 +    MSE_LOG("play at %.3f s", m_lastTime.toDouble());
 +    m_paused = false;
 +    if (m_ended) {
