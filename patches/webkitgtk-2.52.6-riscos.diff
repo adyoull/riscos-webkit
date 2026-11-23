@@ -21459,18 +21459,35 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp
 --- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp
 +++ webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp
-@@ -51,6 +51,10 @@
+@@ -51,6 +51,27 @@
  #include <drm_fourcc.h>
  #endif
  
 +#if OS(RISCOS)
++#include "RISCOSGPUPresent.h"
 +#include <gdk/gdkriscos.h>
++// riscos: GDK's present hook for the pixel area (asked of riscos-gtk on
++// 23 Nov 2026, Web Browser/handoffs/2026-11-23-gtk-browser-gpu-present.md).
++// A weak reference: with libraries that don't have it, it is null and GDK
++// plots the page as before.
++#ifndef GDK_RISCOS_PIXEL_AREA_PRESENT
++typedef struct {
++    int dst_x, dst_y;
++    int width, height;
++    int src_x, src_y;
++} GdkRiscosPresentRect;
++typedef gboolean (*GdkRiscosPresentFunc)(GdkWindow*, const GdkRiscosPresentRect*, int, gpointer);
++extern "C" void gdk_riscos_window_set_pixel_area_present(GdkWindow*, GdkRiscosPresentFunc, gpointer) __attribute__((weak));
++#else
++#pragma weak gdk_riscos_window_set_pixel_area_present
++#endif
++static_assert(sizeof(GdkRiscosPresentRect) == sizeof(WebKit::RISCOSPresentRect));
 +#endif
 +
  #if USE(GBM)
  #include <WebCore/DRMDeviceManager.h>
  #include <WebCore/GBMDevice.h>
-@@ -203,8 +207,21 @@
+@@ -203,8 +224,21 @@
  AcceleratedBackingStore::AcceleratedBackingStore(WebPageProxy& webPage)
      : m_webPage(webPage)
      , m_fenceMonitor([this] {
@@ -21494,7 +21511,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
      })
      , m_legacyMainFrameProcess(webPage.legacyMainFrameProcess())
  {
-@@ -212,6 +229,9 @@
+@@ -212,6 +246,9 @@
  
  AcceleratedBackingStore::~AcceleratedBackingStore()
  {
@@ -21504,7 +21521,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
      if (m_surfaceID) {
          if (RefPtr legacyMainFrameProcess = m_legacyMainFrameProcess.get())
              legacyMainFrameProcess->removeMessageReceiver(Messages::AcceleratedBackingStore::messageReceiverName(), m_surfaceID);
-@@ -272,12 +292,31 @@
+@@ -272,12 +309,31 @@
  
      if (auto* surface = this->surface()) {
          cairo_save(cr);
@@ -21536,7 +21553,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
          cairo_fill(cr);
          cairo_restore(cr);
      }
-@@ -617,8 +656,52 @@
+@@ -617,8 +673,59 @@
  {
  }
  
@@ -21549,6 +21566,13 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +    auto buffer = adoptRef(*new BufferSHM(webPage, id, surfaceID, WTF::move(bitmap)));
 +    buffer->m_rgba = rgba;
 +    return buffer;
++}
++
++AcceleratedBackingStore::BufferSHM::~BufferSHM()
++{
++    // its memory goes with the bitmap: the GPU's import of it first
++    if (m_bitmap)
++        RISCOSGPUPresent::forget(m_bitmap->span().data());
 +}
 +
 +const void* AcceleratedBackingStore::BufferSHM::riscosPixels(int& stride, bool& rgba) const
@@ -21589,7 +21613,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
  #if USE(CAIRO)
      m_surface = m_bitmap->createCairoSurface();
  #elif USE(SKIA)
-@@ -680,13 +763,21 @@
+@@ -680,13 +787,21 @@
          m_buffers.add(id, WTF::move(buffer));
  }
  
@@ -21611,7 +21635,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
          m_buffers.add(id, WTF::move(buffer));
  }
  
-@@ -721,6 +812,11 @@
+@@ -721,6 +836,11 @@
  
  void AcceleratedBackingStore::unrealize()
  {
@@ -21623,7 +21647,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
      m_committedBuffer = nullptr;
  
      if (m_gdkGLContext && m_gdkGLContext.get() == gdk_gl_context_get_current())
-@@ -796,6 +892,139 @@
+@@ -796,6 +916,177 @@
      return true;
  }
  
@@ -21706,6 +21730,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +            previous->release();
 +    }
 +
++    riscosSetPresentHook(window);
 +    frameDone();
 +    return true;
 +}
@@ -21755,15 +21780,52 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +    RefPtr webPage = m_webPage.get();
 +    if (!webPage || !webPage->viewWidget())
 +        return;
-+    if (auto* window = gtk_widget_get_window(webPage->viewWidget()))
++    if (auto* window = gtk_widget_get_window(webPage->viewWidget())) {
++        if (m_riscosPresentHook && gdk_riscos_window_set_pixel_area_present)
++            gdk_riscos_window_set_pixel_area_present(window, nullptr, nullptr);
 +        gdk_riscos_window_set_pixel_area(window, &m_riscosPixelArea, nullptr, 0, 0, 0, TRUE);
++    }
++    m_riscosPresentHook = false;
++}
++
++// riscos: the pixel area copied into the window by the GPU
++// (RISCOSGPUPresent.h), where GDK has the hook and V3DRender takes PRESENT.
++// Set again with each frame: GDK forgets it when a present isn't done (the
++// screen cached, a mode change) and plots those rectangles itself.
++static gboolean riscosPresentPixelArea(GdkWindow*, const GdkRiscosPresentRect* rects, int count, gpointer data)
++{
++    return static_cast<AcceleratedBackingStore*>(data)->riscosPresent(reinterpret_cast<const RISCOSPresentRect*>(rects), count);
++}
++
++void AcceleratedBackingStore::riscosSetPresentHook(GdkWindow* window)
++{
++    if (!gdk_riscos_window_set_pixel_area_present)
++        return;
++    bool wanted = RISCOSGPUPresent::available();
++    if (!wanted && !m_riscosPresentHook)
++        return;
++    gdk_riscos_window_set_pixel_area_present(window, wanted ? riscosPresentPixelArea : nullptr, wanted ? this : nullptr);
++    m_riscosPresentHook = wanted;
++}
++
++bool AcceleratedBackingStore::riscosPresent(const RISCOSPresentRect* rects, int count)
++{
++    if (!m_riscosPixelAreaShown || !m_committedBuffer)
++        return false;
++    int stride = 0;
++    bool rgba = false;
++    const void* pixels = m_committedBuffer->riscosPixels(stride, rgba);
++    bool done = RISCOSGPUPresent::present(pixels, stride, m_committedBuffer->riscosSize().width(), m_committedBuffer->riscosSize().height(), rgba, rects, count);
++    if (!done)
++        m_riscosPresentHook = false; // GDK has forgotten it
++    return done;
 +}
 +#endif
 +
  #if USE(GTK4)
  bool AcceleratedBackingStore::snapshot(GtkSnapshot* gtkSnapshot)
  {
-@@ -812,6 +1041,11 @@
+@@ -812,6 +1103,11 @@
  #else
  bool AcceleratedBackingStore::paint(cairo_t* cr, const IntRect& clipRect)
  {
@@ -22584,18 +22646,31 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/dom/Document.cpp webkitgtk-2.52.6
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.h webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.h
 --- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.h
 +++ webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.h
-@@ -52,6 +52,10 @@
+@@ -52,6 +52,11 @@
  class ShareableBitmapHandle;
  }
  
 +#if OS(RISCOS)
++#include "RISCOSGPUPresent.h"
 +#include "RISCOSVideoOverlay.h"
 +#endif
 +
  namespace WebKit {
  class LayerTreeContext;
  class WebPageProxy;
-@@ -92,13 +96,26 @@
+@@ -84,6 +89,11 @@
+     void unrealize();
+     RendererBufferDescription bufferDescription() const;
+     RefPtr<WebCore::NativeImage> bufferAsNativeImageForTesting() const;
++#if OS(RISCOS)
++    // the GPU copies the pixel area into the window (RISCOSGPUPresent.h):
++    // GDK's present hook
++    bool riscosPresent(const RISCOSPresentRect*, int count);
++#endif
+ 
+ private:
+     explicit AcceleratedBackingStore(WebPageProxy&);
+@@ -92,13 +102,27 @@
      void didReceiveMessage(IPC::Connection&, IPC::Decoder&) override;
  
      void didCreateDMABufBuffer(uint64_t id, const WebCore::IntSize&, uint32_t format, Vector<WTF::UnixFileDescriptor>&&, Vector<uint32_t>&& offsets, Vector<uint32_t>&& strides, uint64_t modifier, RendererBufferFormat::Usage);
@@ -22618,11 +22693,12 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +    void riscosVideoFrame(uint32_t slot, const WebCore::IntRect& target, const WebCore::IntRect& clip);
 +    void riscosVideoHide();
 +    RISCOSVideoOverlay& riscosVideoOverlay();
++    void riscosSetPresentHook(GdkWindow*);
 +#endif
  
      class Buffer : public RefCounted<Buffer> {
      public:
-@@ -123,6 +140,12 @@
+@@ -123,6 +147,12 @@
          virtual unsigned textureID() const { return 0; }
  #endif
          virtual cairo_surface_t* surface() const { return nullptr; }
@@ -22635,18 +22711,19 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
  
          virtual RendererBufferDescription description() const = 0;
          virtual RefPtr<WebCore::NativeImage> asNativeImageForTesting() const = 0;
-@@ -225,6 +248,10 @@
+@@ -225,6 +255,11 @@
      class BufferSHM final : public Buffer {
      public:
          static RefPtr<Buffer> create(WebPageProxy&, uint64_t id, uint64_t surfaceID, RefPtr<WebCore::ShareableBitmap>&&);
 +#if OS(RISCOS)
 +        static RefPtr<Buffer> create(WebPageProxy&, uint64_t id, uint64_t surfaceID, RefPtr<WebCore::ShareableBitmap>&&, bool rgba);
 +        const void* riscosPixels(int& stride, bool& rgba) const override;
++        ~BufferSHM();
 +#endif
  
      private:
          BufferSHM(WebPageProxy&, uint64_t id, uint64_t surfaceID, RefPtr<WebCore::ShareableBitmap>&&);
-@@ -238,6 +265,9 @@
+@@ -238,6 +273,9 @@
  
          RefPtr<WebCore::ShareableBitmap> m_bitmap;
          RefPtr<cairo_surface_t> m_surface;
@@ -22656,7 +22733,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
      };
  
      WeakPtr<WebPageProxy> m_webPage;
-@@ -250,6 +280,13 @@
+@@ -250,6 +288,14 @@
      RefPtr<Buffer> m_committedBuffer;
      Rects m_pendingDamageRects;
      HashMap<uint64_t, RefPtr<Buffer>> m_buffers;
@@ -22666,6 +22743,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +    bool m_riscosPixelAreaShown { false };
 +    cairo_rectangle_int_t m_riscosPixelArea { };
 +    std::unique_ptr<RISCOSVideoOverlay> m_riscosVideoOverlay;
++    bool m_riscosPresentHook { false };
 +#endif
  };
  
@@ -22820,11 +22898,12 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/SourcesGTK.txt webkitgtk-2.52.6/Source/WebKit/SourcesGTK.txt
 --- orig/webkitgtk-2.52.6/Source/WebKit/SourcesGTK.txt
 +++ webkitgtk-2.52.6/Source/WebKit/SourcesGTK.txt
-@@ -280,6 +280,7 @@
+@@ -280,6 +280,8 @@
  UIProcess/gstreamer/WebPageProxyGStreamer.cpp
  
  UIProcess/gtk/AcceleratedBackingStore.cpp @no-unify
 +UIProcess/gtk/RISCOSVideoOverlay.cpp @no-unify
++UIProcess/gtk/RISCOSGPUPresent.cpp @no-unify
  UIProcess/gtk/Clipboard.cpp
  UIProcess/gtk/ClipboardGtk3.cpp @no-unify
  UIProcess/gtk/ClipboardGtk4.cpp @no-unify
@@ -23831,3 +23910,350 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/glib/UserAgentGLib.cpp w
      auto quirks = UserAgentQuirks::quirksForURL(url);
      // The null string means we don't need a specific UA for the given URL.
      // Note: UserAgentQuirks::NeedsUnbrandedUserAgent is implemented by simply
+diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.h webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.h
+--- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.h
++++ webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.h
+@@ -0,0 +1,51 @@
++/*
++ * riscos: the page's frames copied into the window by the GPU (V3DRender's
++ * DRM_IOCTL_RISCOS_PRESENT, through RISC3D) in place of GDK's CPU plot of
++ * the pixel area.
++ *
++ * The web task draws each frame with the GPU straight into shared memory
++ * (EGL_RISCOS_image_memory). GDK's pixel area (riscos-gtk -27) then copied
++ * it into the screen with the CPU in the Wimp's redraw and update loops.
++ * With riscos-gtk's present hook (gdk_riscos_window_set_pixel_area_present)
++ * GDK gives the rectangles here instead, and the GPU copies them: the
++ * buffer is imported into this task's own RISC3D file once, and each loop
++ * is one PRESENT, waited for before GDK goes back to the Wimp, so whatever
++ * the Wimp draws next (a menu, another window) is on top.
++ *
++ * Only where RISC3D's driver is a DRM device that takes PRESENT (V3DRender
++ * 0.31 or later on a Pi 4): never on RISC OS on Linux. WEBKIT_GPU_PRESENT=0:
++ * never.
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
++ */
++#pragma once
++
++#if OS(RISCOS)
++
++#include <stdint.h>
++
++namespace WebKit {
++
++struct RISCOSPresentRect {
++    int dstX, dstY; // screen pixels, top left origin
++    int width, height;
++    int srcX, srcY; // in the buffer
++};
++
++namespace RISCOSGPUPresent {
++
++// whether presents can be tried at all (RISC3D, a DRM device, the probe for
++// this screen mode answered 0, not turned off)
++bool available();
++// the rectangles of buffer (pixels, stride bytes a row, width x height,
++// R,G,B,A bytes if rgba else B,G,R,A) copied to the screen, and finished.
++// false: not done (GDK plots them)
++bool present(const void* pixels, int stride, int width, int height, bool rgba, const RISCOSPresentRect*, int count);
++// the buffer's memory is going: its import is closed
++void forget(const void* pixels);
++
++}
++
++} // namespace WebKit
++
++#endif // OS(RISCOS)
+diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.cpp webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.cpp
+--- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.cpp
++++ webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.cpp
+@@ -0,0 +1,288 @@
++/*
++ * riscos: the page's frames copied into the window by the GPU
++ * (RISCOSGPUPresent.h).
++ *
++ * The requests are V3DRender's (its INTERFACE-0.31.md, include/drm/drm.h),
++ * in Linux's numbering, sent to the ioctl SWI RISC3D_Info names: programs
++ * reach V3DRender only through RISC3D.
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
++ */
++#include "config.h"
++#include "RISCOSGPUPresent.h"
++
++#if OS(RISCOS)
++
++#include <algorithm>
++#include <errno.h>
++#include <kernel.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <wtf/HashMap.h>
++
++namespace WebKit {
++namespace RISCOSGPUPresent {
++
++// RISC3D's SWIs (allocated chunk &5AF80)
++static constexpr int RISC3D_Info = 0x5AF80;
++static constexpr int RISC3D_Open = 0x5AF82;
++static constexpr int RISC3D_Close = 0x5AF83;
++static constexpr int OS_ReadVduVariables = 0x31;
++static constexpr int OS_ReadMonotonicTime = 0x42;
++
++// Linux's request numbers: dir << 30 | size << 16 | type << 8 | nr
++static constexpr uint32_t ioc(uint32_t dir, uint32_t type, uint32_t nr, uint32_t size) { return dir << 30 | size << 16 | type << 8 | nr; }
++static constexpr uint32_t W = 1, R = 2;
++
++struct GemClose { uint32_t handle, pad; };
++struct SyncobjCreate { uint32_t handle, flags; };
++struct SyncobjWait { uint64_t handles; int64_t timeoutNs; uint32_t count, flags, firstSignalled, pad; };
++struct ImportMemory { uint64_t address; uint32_t size, handle, offset, flags; };
++static_assert(sizeof(ImportMemory) == 24);
++struct PresentRect { int32_t dstX, dstY, width, height, srcX, srcY; };
++struct Present {
++    uint32_t handle, format, flags;
++    uint32_t width, height;
++    uint32_t strideOrUIFHeight;
++    uint32_t rectCount, pad;
++    uint64_t rects;
++    uint32_t inSync, outSync;
++};
++static_assert(sizeof(Present) == 48);
++static_assert(sizeof(PresentRect) == 24);
++static_assert(sizeof(SyncobjWait) == 32);
++
++static constexpr uint32_t gemClose = ioc(W, 'd', 0x09, sizeof(GemClose));
++static constexpr uint32_t syncobjCreate = ioc(R | W, 'd', 0xBF, sizeof(SyncobjCreate));
++static constexpr uint32_t syncobjWait = ioc(R | W, 'd', 0xC3, sizeof(SyncobjWait));
++// struct drm_riscos_import_memory is 24 bytes (u64, then four u32)
++static constexpr uint32_t importMemory = ioc(R | W, 'R', 0x02, 24);
++static constexpr uint32_t presentRequest = ioc(W, 'R', 0x04, sizeof(Present));
++
++static constexpr uint32_t fourcc(char a, char b, char c, char d) { return uint32_t(uint8_t(a)) | uint32_t(uint8_t(b)) << 8 | uint32_t(uint8_t(c)) << 16 | uint32_t(uint8_t(d)) << 24; }
++static constexpr uint32_t XRGB8888 = fourcc('X', 'R', '2', '4'); // B,G,R,x bytes
++static constexpr uint32_t XBGR8888 = fourcc('X', 'B', '2', '4'); // R,G,B,x bytes
++static constexpr uint32_t maxRects = 256;
++
++struct Import {
++    uint32_t handle { 0 };
++    uint32_t size { 0 };
++};
++
++static struct {
++    bool looked { false };
++    bool off { false }; // no RISC3D DRM device, or turned off
++    int swi { 0 };
++    int context { 0 };
++    int file { 0 };
++    uint32_t syncobj { 0 };
++    int modeVars[6] { };
++    int probed { -1 }; // for modeVars: 1 PRESENT taken, 0 not
++    bool failed { false }; // an error other than EBUSY: none until the mode changes
++    HashMap<uintptr_t, Import> imports;
++    unsigned presents { 0 }, rects { 0 }, busy { 0 };
++} s;
++
++static bool logging()
++{
++    static int on = -1;
++    if (on < 0) {
++        const char* value = getenv("WEBKIT_MSE_LOG");
++        on = value && *value == '1';
++    }
++    return on;
++}
++
++static int ioctl(uint32_t request, void* arg)
++{
++    _kernel_swi_regs r;
++    r.r[0] = s.file;
++    r.r[1] = static_cast<int>(request);
++    r.r[2] = reinterpret_cast<int>(arg);
++    if (_kernel_swi(s.swi, &r, &r))
++        return -ENOTTY; // a SWI error: not offered (RISC3D's advice)
++    return r.r[0];
++}
++
++static void closeAtExit()
++{
++    if (s.context) {
++        _kernel_swi_regs r;
++        r.r[0] = s.context;
++        _kernel_swi(RISC3D_Close, &r, &r);
++    }
++    s.context = s.file = 0;
++    s.off = true;
++}
++
++static bool open()
++{
++    if (s.looked)
++        return !s.off;
++    s.looked = true;
++    s.off = true;
++    const char* value = getenv("WEBKIT_GPU_PRESENT");
++    if (value && !strcmp(value, "0")) {
++        fprintf(stderr, "GPU present: off (WEBKIT_GPU_PRESENT 0)\n");
++        return false;
++    }
++    if (getenv("RISC3D$Disable") || getenv("LIBGL_ALWAYS_SOFTWARE"))
++        return false;
++    _kernel_swi_regs r;
++    memset(&r, 0, sizeof r);
++    // r3 the driver, r4 bit 0 a DRM device, r5 its ioctl SWI
++    if (_kernel_swi(RISC3D_Info, &r, &r) || !r.r[3] || !(r.r[4] & 1) || !r.r[5]) {
++        fprintf(stderr, "GPU present: no RISC3D DRM device (GDK plots the page)\n");
++        return false;
++    }
++    s.swi = r.r[5];
++    r.r[0] = 0;
++    if (_kernel_swi(RISC3D_Open, &r, &r) || r.r[1] <= 0) {
++        fprintf(stderr, "GPU present: RISC3D_Open failed\n");
++        return false;
++    }
++    s.context = r.r[0];
++    s.file = r.r[1];
++    atexit(closeAtExit);
++    SyncobjCreate create { 0, 0 };
++    if (int error = ioctl(syncobjCreate, &create); error < 0 || !create.handle) {
++        fprintf(stderr, "GPU present: no sync object (%d)\n", error);
++        closeAtExit();
++        return false;
++    }
++    s.syncobj = create.handle;
++    s.off = false;
++    return true;
++}
++
++// the mode, its size and where the screen is: a change means probing again
++static bool modeChanged()
++{
++    static const int which[] = { 0 /* ModeFlags */, 3 /* NColour */, 9 /* Log2BPP */, 11 /* XWindLimit */, 12 /* YWindLimit */, 149 /* DisplayStart */, -1 };
++    int values[7] { };
++    _kernel_swi_regs r;
++    r.r[0] = reinterpret_cast<int>(which);
++    r.r[1] = reinterpret_cast<int>(values);
++    if (_kernel_swi(OS_ReadVduVariables, &r, &r))
++        return false;
++    if (!memcmp(values, s.modeVars, sizeof s.modeVars))
++        return false;
++    memcpy(s.modeVars, values, sizeof s.modeVars);
++    return true;
++}
++
++bool available()
++{
++    if (!open())
++        return false;
++    if (modeChanged() || s.probed < 0) {
++        s.failed = false;
++        Present probe { };
++        int error = ioctl(presentRequest, &probe); // rect_count 0, handle 0: the screen
++        bool was = s.probed > 0;
++        s.probed = !error;
++        if (logging() || s.probed != was)
++            fprintf(stderr, "GPU present: %s (probe %d; %u presents, %u rectangles, %u busy so far)\n", s.probed ? "the GPU copies the page into the window" : "GDK plots the page", error, s.presents, s.rects, s.busy);
++    }
++    return s.probed > 0 && !s.failed;
++}
++
++static uint32_t importFor(const void* pixels, size_t bytes)
++{
++    uintptr_t address = reinterpret_cast<uintptr_t>(pixels);
++    uint32_t size = (bytes + 4095) & ~4095u;
++    auto it = s.imports.find(address);
++    if (it != s.imports.end()) {
++        if (it->value.size >= size)
++            return it->value.handle;
++        GemClose close { it->value.handle, 0 };
++        ioctl(gemClose, &close);
++        s.imports.remove(it);
++    }
++    if (address & 4095) {
++        static bool said;
++        if (!said)
++            fprintf(stderr, "GPU present: a buffer at &%08x isn't page aligned (GDK plots it)\n", static_cast<unsigned>(address));
++        said = true;
++        return 0;
++    }
++    ImportMemory import { address, size, 0, 0, 0 };
++    if (int error = ioctl(importMemory, &import); error < 0 || !import.handle) {
++        fprintf(stderr, "GPU present: importing &%08x (%u bytes) failed (%d)\n", static_cast<unsigned>(address), size, error);
++        return 0;
++    }
++    s.imports.add(address, Import { import.handle, size });
++    return import.handle;
++}
++
++bool present(const void* pixels, int stride, int width, int height, bool rgba, const RISCOSPresentRect* rects, int count)
++{
++    if (!pixels || width <= 0 || height <= 0 || stride < width * 4 || !available())
++        return false;
++    if (count <= 0)
++        return true;
++    uint32_t handle = importFor(pixels, static_cast<size_t>(stride) * height);
++    if (!handle)
++        return false;
++    PresentRect list[maxRects];
++    for (int done = 0; done < count;) {
++        int n = std::min<int>(count - done, maxRects);
++        for (int i = 0; i < n; i++) {
++            const auto& from = rects[done + i];
++            list[i] = { from.dstX, from.dstY, from.width, from.height, from.srcX, from.srcY };
++        }
++        Present request { };
++        request.handle = handle;
++        request.format = rgba ? XBGR8888 : XRGB8888;
++        request.width = width;
++        request.height = height;
++        request.strideOrUIFHeight = stride;
++        request.rectCount = n;
++        request.rects = reinterpret_cast<uintptr_t>(list);
++        request.outSync = s.syncobj;
++        int error = ioctl(presentRequest, &request);
++        if (error < 0) {
++            if (error == -EBUSY)
++                s.busy++;
++            else {
++                s.failed = true;
++                fprintf(stderr, "GPU present: refused (%d); GDK plots the page until the mode changes\n", error);
++            }
++            return false;
++        }
++        // finished before GDK goes back to the Wimp, which may then draw
++        // over these rectangles (a menu)
++        _kernel_swi_regs r;
++        _kernel_swi(OS_ReadMonotonicTime, &r, &r);
++        SyncobjWait wait { reinterpret_cast<uintptr_t>(&s.syncobj), (static_cast<int64_t>(static_cast<unsigned>(r.r[0])) + 200) * 10000000LL, 1, 0, 0, 0 };
++        if (int error = ioctl(syncobjWait, &wait); error < 0) {
++            s.failed = true;
++            fprintf(stderr, "GPU present: waiting for the copy failed (%d); GDK plots the page until the mode changes\n", error);
++            return false;
++        }
++        s.presents++;
++        s.rects += n;
++        done += n;
++    }
++    if (logging() && !(s.presents % 500))
++        fprintf(stderr, "GPU present: %u presents, %u rectangles, %u busy\n", s.presents, s.rects, s.busy);
++    return true;
++}
++
++void forget(const void* pixels)
++{
++    if (s.off || !pixels)
++        return;
++    auto it = s.imports.find(reinterpret_cast<uintptr_t>(pixels));
++    if (it == s.imports.end())
++        return;
++    GemClose close { it->value.handle, 0 };
++    ioctl(gemClose, &close);
++    s.imports.remove(it);
++}
++
++} // namespace RISCOSGPUPresent
++} // namespace WebKit
++
++#endif // OS(RISCOS)
