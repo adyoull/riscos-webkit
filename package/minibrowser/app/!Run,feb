@@ -25,6 +25,8 @@ RMEnsure CryptRandom 0 Error Strada needs the CryptRandom module. Install it wit
 | are John Duffell's and aren't included.
 RMEnsure SharedSound 1.07 IfThere System:Modules.SSound Then RMLoad System:Modules.SSound
 RMEnsure StreamManager 0.03 IfThere System:Modules.StreamMan Then RMLoad System:Modules.StreamMan
+| A playing video through a hardware overlay when there's one (optional)
+RMEnsure VideoOverlay 0 IfThere System:Modules.VideoOverlay Then RMLoad System:Modules.VideoOverlay
 Set MiniBrowser$SSB 1
 RMEnsure SharedSound 1.07 Set MiniBrowser$SSB 0
 RMEnsure StreamManager 0.03 Set MiniBrowser$SSB 0

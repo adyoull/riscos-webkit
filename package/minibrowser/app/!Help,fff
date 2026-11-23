@@ -85,7 +85,8 @@ If it goes wrong, these files say what happened (please send them):
  <Wimp$ScrapDir>.WebKitNet...      the network process
 
 Choices, bookmarks, history, saved passwords (encrypted) and the last
-session are kept in <Choices$Write>.MiniBrowser.
+session are kept in <Choices$Write>.MiniBrowser. A new browser opens at
+the home page (Choices), in a window most of the screen's size.
 
 Needs: RISC OS 5 on ARMv7 (Pi 2 and later), a 16 or 32 bpp screen mode,
 and from PackMan: SharedUnixLibrary, ARMEABISupport, CryptRandom.

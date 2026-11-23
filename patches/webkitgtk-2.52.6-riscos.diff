@@ -4473,7 +4473,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/PlatformGTK.cmake webkitgtk-2.52.6/Source/WebCore/PlatformGTK.cmake
 --- orig/webkitgtk-2.52.6/Source/WebCore/PlatformGTK.cmake
 +++ webkitgtk-2.52.6/Source/WebCore/PlatformGTK.cmake
-@@ -198,3 +198,72 @@
+@@ -198,3 +198,76 @@
  if (USE_LIBSECRET)
      list(APPEND WebCore_PRIVATE_LIBRARIES Secret::Secret)
  endif ()
@@ -4487,7 +4487,11 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/PlatformGTK.cmake webkitgtk-2.52.
 +    list(APPEND WebCore_SOURCES
 +        platform/graphics/reel/MediaPlayerPrivateReel.cpp
 +        platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
++        platform/graphics/reel/ReelOverlay.cpp
 +        platform/mediastream/riscos/VideoFrameRISCOS.cpp
++    )
++    list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
++        platform/graphics/reel/ReelOverlay.h
 +    )
 +    # getUserMedia's cameras (Linux's, natively on RISC OS for Linux; a test
 +    # pattern), silent microphone and screen, a call's decoders and encoder,
@@ -5610,7 +5614,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/egl/PlatformDis
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp
-@@ -0,0 +1,965 @@
+@@ -0,0 +1,988 @@
 +/*
 + * MediaPlayerPrivateReel: <video> and <audio> through reelcore (see the
 + * header). Copyright (c) 2026 Andrew Youll. BSD-2-Clause.
@@ -5634,6 +5638,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +#include "CoordinatedPlatformLayerBufferProxy.h"
 +#endif
 +#include "NotImplemented.h"
++#include "ReelOverlay.h"
 +#include <reelcore.h>
 +#include <stdio.h>
 +#include <stdlib.h>
@@ -6310,10 +6315,11 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +// the CPU, and under half the bytes of RGB to upload.
 +class ReelYUVLayerBuffer final : public CoordinatedPlatformLayerBuffer {
 +public:
-+    ReelYUVLayerBuffer(sk_sp<SkData>&& planes, const IntSize& size, bool bt709)
++    ReelYUVLayerBuffer(sk_sp<SkData>&& planes, const IntSize& size, bool bt709, RefPtr<ReelOverlayState>&& overlay)
 +        : CoordinatedPlatformLayerBuffer(Type::YUV, size, { }, nullptr)
 +        , m_planes(WTF::move(planes))
 +        , m_bt709(bt709)
++        , m_overlay(WTF::move(overlay))
 +    {
 +    }
 +
@@ -6329,8 +6335,26 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +private:
 +    void paintToTextureMapper(TextureMapper& textureMapper, const FloatRect& targetRect, const TransformationMatrix& modelViewMatrix, float opacity) final
 +    {
-+        if (!m_textures[0].name && !upload())
++        // riscos: the frames are going to the hardware overlay, which is
++        // over this part of the window (ReelOverlay.h): only where the
++        // video is (and anything drawn over it next) is noted
++        if (m_overlay) {
++            bool overlayActive = m_overlay->overlayActive;
++            if (overlayActive) {
++                // an overlay under the desktop shows where the page is the
++                // key colour; one over the desktop covers this part anyway
++                uint32_t key;
++                if (reelOverlayUnderDesktop(&key))
++                    textureMapper.drawSolidColor(targetRect, modelViewMatrix, Color(SRGBA<uint8_t> { static_cast<uint8_t>(key & 0xFF), static_cast<uint8_t>((key >> 8) & 0xFF), static_cast<uint8_t>((key >> 16) & 0xFF), 255 }), false);
++                textureMapper.riscosVideoPainted(*m_overlay, targetRect, modelViewMatrix, opacity);
++                return;
++            }
++        }
++        if (!m_textures[0].name && !upload()) {
++            if (m_overlay)
++                textureMapper.riscosVideoPainted(*m_overlay, targetRect, modelViewMatrix, opacity);
 +            return;
++        }
 +        // video range (16-235), as TextureMapper's own YUV buffers
 +        static constexpr std::array<GLfloat, 16> bt601 {
 +            1.164383561643836,  0.0,                1.596026785714286, -0.874202217873451,
@@ -6346,6 +6370,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +        };
 +        textureMapper.drawTexturePlanarYUV(std::array<GLuint, 3> { m_textures[0].name, m_textures[1].name, m_textures[2].name },
 +            m_bt709 ? bt709 : bt601, m_flags, targetRect, modelViewMatrix, opacity, std::nullopt, TextureMapper::TransferFunction::Bt709);
++        if (m_overlay)
++            textureMapper.riscosVideoPainted(*m_overlay, targetRect, modelViewMatrix, opacity);
 +    }
 +
 +    static ReelPlaneTexture takeTexture(GLContext* context, const IntSize& size, bool& sameSize)
@@ -6415,6 +6441,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +
 +    sk_sp<SkData> m_planes;
 +    bool m_bt709 { false };
++    RefPtr<ReelOverlayState> m_overlay;
 +    std::array<ReelPlaneTexture, 3> m_textures;
 +};
 +
@@ -6423,7 +6450,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +// The frame as 4:2:0 planes for the GPU to convert, when it is video range
 +// (TextureMapper's matrices are) and not over 1920x1088 (bigger is halved).
 +// WEBKIT_REEL_RGB_LAYER=1: RGB from the CPU instead, to compare.
-+static bool reelPushYUVFrame(ReelCore* core, Vector<sk_sp<SkData>, 3>& pool, CoordinatedPlatformLayerBufferProxy& proxy)
++static bool reelPushYUVFrame(ReelCore* core, Vector<sk_sp<SkData>, 3>& pool, CoordinatedPlatformLayerBufferProxy& proxy, ReelOverlayState* overlay)
 +{
 +    static const bool rgbOnly = [] {
 +        const char* value = getenv("WEBKIT_REEL_RGB_LAYER");
@@ -6452,7 +6479,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    const int pitch[3] = { width, width / 2, width / 2 };
 +    if (reelcore_draw_yuv420(core, planes, pitch, width, height, &colour) < 0)
 +        return false;
-+    proxy.setDisplayBuffer(makeUnique<ReelYUVLayerBuffer>(WTF::move(data), IntSize(width, height), colour & REELCORE_YUV_709));
++    proxy.setDisplayBuffer(makeUnique<ReelYUVLayerBuffer>(WTF::move(data), IntSize(width, height), colour & REELCORE_YUV_709, overlay));
 +    return true;
 +}
 +#endif
@@ -6464,7 +6491,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +// compositor, which scales it on the GPU, so
 +// the page isn't repainted for every frame. The layer's place and shape
 +// come from the page (object-fit etc.), so the picture fills it.
-+bool reelPushFrameToCompositor(ReelCore* core, const IntSize& naturalSize, Vector<sk_sp<SkData>, 3>& pool, CoordinatedPlatformLayerBufferProxy& proxy)
++bool reelPushFrameToCompositor(ReelCore* core, const IntSize& naturalSize, Vector<sk_sp<SkData>, 3>& pool, CoordinatedPlatformLayerBufferProxy& proxy, ReelOverlayState* overlay)
 +{
 +    static unsigned yuvFrames, rgbFrames, failed;
 +    auto log = [&](const IntSize& size) {
@@ -6473,7 +6500,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +            fprintf(stderr, "Media layer: %u YUV, %u RGB frames, %u failed (natural %dx%d, last %dx%d)\n", yuvFrames, rgbFrames, failed,
 +                naturalSize.width(), naturalSize.height(), size.width(), size.height());
 +    };
-+    if (reelPushYUVFrame(core, pool, proxy)) {
++    if (reelPushYUVFrame(core, pool, proxy, overlay)) {
 +        yuvFrames++;
 +        log({ });
 +        return true;
@@ -6579,7 +6606,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,182 @@
 +/*
 + * MediaPlayerPrivateReel: <video> and <audio> on RISC OS, played by
 + * reelcore (riscos-ffmpeg's player core: FFmpeg, the Pi's VideoCore for
@@ -6754,7 +6781,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +sk_sp<SkImage> reelFramePicture(ReelCore*, const IntSize&, Vector<sk_sp<SkData>, 3>& pool, int reelcoreFlags);
 +#if USE(COORDINATED_GRAPHICS)
 +// The next frame to the video's compositor layer (MediaPlayerPrivateReel.cpp)
-+bool reelPushFrameToCompositor(ReelCore*, const IntSize& naturalSize, Vector<sk_sp<SkData>, 3>& pool, CoordinatedPlatformLayerBufferProxy&);
++// overlay: where the video is drawn goes there (ReelOverlay.h), else nullptr
++class ReelOverlayState;
++bool reelPushFrameToCompositor(ReelCore*, const IntSize& naturalSize, Vector<sk_sp<SkData>, 3>& pool, CoordinatedPlatformLayerBufferProxy&, ReelOverlayState* overlay = nullptr);
 +#endif
 +
 +} // namespace WebCore
@@ -6763,7 +6792,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
-@@ -0,0 +1,1488 @@
+@@ -0,0 +1,1505 @@
 +/*
 + * Copyright (C) 2026 Andrew Youll
 + *
@@ -7915,6 +7944,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    m_droppedBefore += stats.decoded > stats.shown ? stats.decoded - stats.shown : 0;
 +    if (mseLogOn())
 +        fprintf(stderr, "Media stats: %u pictures decoded, %u shown, %u late; sound_stalled %d; decoder %d\n", stats.decoded, stats.shown, stats.late, stats.sound_stalled, stats.decoder);
++    m_overlay.stop();
 +    reelcore_close(m_core);
 +    m_core = nullptr;
 +}
@@ -7997,7 +8027,14 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +        // layer up (a new source, an advert) isn't told it again
 +        if (player && player->renderingCanBeAccelerated() != m_canRenderingBeAccelerated)
 +            acceleratedRenderingStateChanged();
-+        if (m_canRenderingBeAccelerated && reelPushFrameToCompositor(m_core, m_naturalSize, m_layerPool, *m_contentsBufferProxy))
++        // riscos: through the hardware overlay while nothing is drawn over
++        // the video (ReelOverlay.h), else to the compositor
++        if (m_canRenderingBeAccelerated && m_overlay.showFrame(m_core)) {
++            if (m_overlay.takeNeedsRepaint())
++                reelPushFrameToCompositor(m_core, m_naturalSize, m_layerPool, *m_contentsBufferProxy, &m_overlay.state());
++            break;
++        }
++        if (m_canRenderingBeAccelerated && reelPushFrameToCompositor(m_core, m_naturalSize, m_layerPool, *m_contentsBufferProxy, &m_overlay.state()))
 +            break;
 +#endif
 +        if (player)
@@ -8014,6 +8051,13 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    default:
 +        break;
 +    }
++#if USE(COORDINATED_GRAPHICS)
++    // riscos: something now drawn over the video, or the browser task
++    // unwilling (a window over it): the overlay goes, the picture back into
++    // the page (also while paused, when no new frame would do it)
++    if (m_overlay.active() && !m_overlay.stillUsable() && m_canRenderingBeAccelerated)
++        reelPushFrameToCompositor(m_core, m_naturalSize, m_layerPool, *m_contentsBufferProxy, &m_overlay.state());
++#endif
 +    if (reelcore_ready(m_core) == 1 && !m_seeking) {
 +        m_lastTime = MediaTime::createWithDouble(m_startTime + std::max(0.0, reelcore_position(m_core)));
 +        auto now = MonotonicTime::now();
@@ -8209,8 +8253,10 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +        return;
 +    m_canRenderingBeAccelerated = accelerated;
 +    // the picture there now, in the layer or the page
++    if (!accelerated)
++        m_overlay.stop();
 +    if (accelerated && m_core)
-+        reelPushFrameToCompositor(m_core, m_naturalSize, m_layerPool, *m_contentsBufferProxy);
++        reelPushFrameToCompositor(m_core, m_naturalSize, m_layerPool, *m_contentsBufferProxy, &m_overlay.state());
 +    else {
 +        m_frameStale = true;
 +        if (player)
@@ -8255,7 +8301,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.h webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.h
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.h
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.h
-@@ -0,0 +1,206 @@
+@@ -0,0 +1,208 @@
 +/*
 + * Copyright (C) 2026 Andrew Youll
 + *
@@ -8292,6 +8338,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +#include "MediaPlayerPrivate.h"
 +#include "MediaPlayerPrivateReel.h" // riscos: ReelPageWait
 +#include "PlatformTimeRanges.h"
++#include "ReelOverlay.h"
 +#include <skia/core/SkBitmap.h>
 +#include <skia/core/SkData.h>
 +#include <skia/core/SkImage.h>
@@ -8449,6 +8496,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +#if USE(COORDINATED_GRAPHICS)
 +    RefPtr<CoordinatedPlatformLayerBufferProxy> m_contentsBufferProxy;
 +    Vector<sk_sp<SkData>, 3> m_layerPool;
++    ReelOverlayRoute m_overlay; // riscos: frames through a hardware overlay (ReelOverlay.h)
 +    bool m_canRenderingBeAccelerated { false };
 +#endif
 +    mutable PlatformTimeRanges m_seekable;
@@ -19103,7 +19151,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  static const GActionEntry actions[] = {
      { "reload", reloadPage, NULL, NULL, NULL, { 0 } },
      { "reload-no-cache", reloadPageIgnoringCache, NULL, NULL, NULL, { 0 } },
-@@ -1379,14 +2173,118 @@
+@@ -1379,34 +2173,169 @@
      { "zoom-out", zoomOutCallback, NULL, NULL, NULL, { 0 } },
      { "zoom-default", defaultZoomCallback, NULL, NULL, NULL, { 0 } },
      { "find", searchCallback, NULL, NULL, NULL, { 0 } },
@@ -19222,7 +19270,31 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  static void browser_window_init(BrowserWindow *window)
  {
      window->backgroundColor.red = window->backgroundColor.green = window->backgroundColor.blue = 1.0;
-@@ -1397,16 +2295,26 @@
+     window->backgroundColor.alpha = 1.0;
+ 
+     gtk_window_set_title(GTK_WINDOW(window), defaultWindowTitle);
++#ifdef __riscos__
++    /* riscos: most of the screen (the desktop's free area, without the
++       icon bar), not less than 1024 x 768 */
++    {
++        int width = 1024, height = 768;
++        GdkDisplay *display = gdk_display_get_default();
++        GdkMonitor *monitor = display ? gdk_display_get_primary_monitor(display) : NULL;
++        if (!monitor && display)
++            monitor = gdk_display_get_monitor(display, 0);
++        if (monitor) {
++            GdkRectangle area;
++            gdk_monitor_get_workarea(monitor, &area);
++            width = MAX(width, area.width * 80 / 100);
++            height = MAX(height, area.height * 85 / 100);
++            width = MIN(width, area.width);
++            height = MIN(height, area.height);
++        }
++        gtk_window_set_default_size(GTK_WINDOW(window), width, height);
++    }
++#else
+     gtk_window_set_default_size(GTK_WINDOW(window), 1024, 768);
++#endif
  
      g_action_map_add_action_entries(G_ACTION_MAP(window), actions, G_N_ELEMENTS(actions), window);
  
@@ -19250,7 +19322,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  #else
      gtk_style_context_add_class(gtk_widget_get_style_context(navigationBox), GTK_STYLE_CLASS_LINKED);
  #endif
-@@ -1434,8 +2342,21 @@
+@@ -1434,8 +2363,21 @@
      gtk_widget_show(navigationBox);
  #endif
  
@@ -19272,7 +19344,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  
      window->uriEntry = gtk_entry_new();
      gtk_widget_set_halign(window->uriEntry, GTK_ALIGN_FILL);
-@@ -1443,6 +2364,11 @@
+@@ -1443,6 +2385,11 @@
      g_signal_connect_swapped(window->uriEntry, "activate", G_CALLBACK(activateUriEntryCallback), (gpointer)window);
      gtk_entry_set_icon_activatable(GTK_ENTRY(window->uriEntry), GTK_ENTRY_ICON_PRIMARY, FALSE);
      updateUriEntryIcon(window);
@@ -19284,7 +19356,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  #if GTK_CHECK_VERSION(3, 98, 5)
      gtk_box_append(GTK_BOX(toolbar), window->uriEntry);
  #else
-@@ -1450,9 +2376,22 @@
+@@ -1450,9 +2397,22 @@
      gtk_widget_show(window->uriEntry);
  #endif
  
@@ -19307,7 +19379,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
      browserWindowBuildPopoverMenu(window, button);
  
      GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-@@ -1470,6 +2409,24 @@
+@@ -1470,6 +2430,24 @@
      g_signal_connect(window->notebook, "page-removed", G_CALLBACK(browserWindowTabAddedOrRemoved), window);
      gtk_notebook_set_show_tabs(GTK_NOTEBOOK(window->notebook), FALSE);
      gtk_notebook_set_show_border(GTK_NOTEBOOK(window->notebook), FALSE);
@@ -19332,7 +19404,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  #if GTK_CHECK_VERSION(3, 98, 5)
      gtk_box_append(GTK_BOX(window->mainBox), window->notebook);
      gtk_window_set_child(GTK_WINDOW(window), vbox);
-@@ -1584,6 +2541,10 @@
+@@ -1584,6 +2562,10 @@
      gtk_notebook_append_page(GTK_NOTEBOOK(window->notebook), tab, browser_tab_get_title_widget(BROWSER_TAB(tab)));
  #if GTK_CHECK_VERSION(3, 98, 5)
      g_object_set(gtk_notebook_get_page(GTK_NOTEBOOK(window->notebook), tab), "tab-expand", TRUE, NULL);
@@ -19343,7 +19415,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  #else
      gtk_container_child_set(GTK_CONTAINER(window->notebook), tab, "tab-expand", TRUE, NULL);
  #endif
-@@ -1598,6 +2559,17 @@
+@@ -1598,6 +2580,17 @@
      browser_tab_load_uri(window->activeTab, uri);
  }
  
@@ -19786,7 +19858,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
      WebKitWebsiteDataManager *dataManager;
  #if GTK_CHECK_VERSION(3, 98, 0)
      dataManager = webkit_network_session_get_website_data_manager(networkSession);
-@@ -945,6 +1208,22 @@
+@@ -945,6 +1208,24 @@
          browser_window_set_background_color(mainWindow, backgroundColor);
  
      GtkWidget *firstTab = NULL;
@@ -19794,22 +19866,38 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
 +    /* riscos: the tabs open at quit are kept in <Choices$Write>.MiniBrowser.
 +       Session and opened again when the browser is started without an
 +       address (not in private or automation mode) */
++    /* (Since 0.0.0.63 a new browser opens at the home page, not at the
++       pages open at quit: they are still kept there.) */
 +    char *riscosSession = NULL;
++    gboolean riscosHome = FALSE;
 +    if (!sessionFile && !privateMode && !automationMode && !editorMode) {
 +        char *folder = g_build_filename(g_get_user_config_dir(), "MiniBrowser", NULL);
 +        g_mkdir_with_parents(folder, 0700);
 +        riscosSession = g_build_filename(folder, "Session", NULL);
 +        g_free(folder);
-+        if (uriArguments)
-+            browser_window_set_session_file(mainWindow, riscosSession);
-+        else
-+            sessionFile = riscosSession;
++        browser_window_set_session_file(mainWindow, riscosSession);
++        g_free(riscosSession);
++        riscosHome = !uriArguments;
 +    }
 +#endif
      if (uriArguments) {
          int i;
  
-@@ -984,10 +1263,268 @@
+@@ -964,6 +1245,13 @@
+         firstTab = GTK_WIDGET(webView);
+ 
+         if (!editorMode) {
++#ifdef __riscos__
++            if (riscosHome) {
++                char *home = browser_choices_home_page();
++                webkit_web_view_load_uri(webView, home);
++                g_free(home);
++            } else
++#endif
+             if (sessionFile)
+                 browser_window_load_session(mainWindow, sessionFile);
+             else if (!automationMode) {
+@@ -984,10 +1272,268 @@
  
      gtk_widget_grab_focus(firstTab);
      gtk_widget_show(GTK_WIDGET(mainWindow));
@@ -20078,7 +20166,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
  #if ENABLE_DEVELOPER_MODE
      g_setenv("WEBKIT_INJECTED_BUNDLE_PATH", WEBKIT_INJECTED_BUNDLE_PATH, FALSE);
  #endif
-@@ -996,6 +1533,12 @@
+@@ -996,6 +1542,12 @@
      gtk_init();
  #else
      gtk_init(&argc, &argv);
@@ -20091,7 +20179,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
  #endif
  
      GOptionContext *context = g_option_context_new(NULL);
-@@ -1003,14 +1546,57 @@
+@@ -1003,14 +1555,57 @@
  #if !GTK_CHECK_VERSION(3, 98, 0)
      g_option_context_add_group(context, gtk_get_option_group(TRUE));
  #endif
@@ -20150,7 +20238,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
  
      if (!addSettingsGroupToContext(context, webkitSettings))
          g_clear_object(&webkitSettings);
-@@ -1058,7 +1644,14 @@
+@@ -1058,7 +1653,14 @@
          return 0;
      }
  
@@ -21044,7 +21132,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/FontCacheS
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
 --- orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
 +++ webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
-@@ -77,6 +77,10 @@
+@@ -77,6 +77,43 @@
  #include <wtf/glib/RunLoopSourcePriority.h>
  #endif
  
@@ -21052,10 +21140,68 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
 +#include <gdk/gdkriscos.h>
 +#endif
 +
++#if OS(RISCOS) && USE(REEL)
++namespace WebKit {
++// riscos: a playing video's frames for the browser task's hardware overlay
++// (WebCore/ReelOverlay.h), as messages to its AcceleratedBackingStore
++class RiscosOverlaySink final : public WebCore::ReelOverlaySink {
++    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(RiscosOverlaySink);
++public:
++    explicit RiscosOverlaySink(uint64_t surfaceID)
++        : m_surfaceID(surfaceID)
++    {
++    }
++
++    void setBuffers(Vector<WebCore::SharedMemory::Handle>&& handles, const WebCore::IntSize& size, unsigned colour) final
++    {
++        WebProcess::singleton().parentProcessConnection()->send(Messages::AcceleratedBackingStore::RiscosVideoBuffers(WTF::move(handles), size, colour), m_surfaceID);
++    }
++
++    void showFrame(unsigned slot, const WebCore::IntRect& target, const WebCore::IntRect& clip) final
++    {
++        WebProcess::singleton().parentProcessConnection()->send(Messages::AcceleratedBackingStore::RiscosVideoFrame(slot, target, clip), m_surfaceID);
++    }
++
++    void hide() final
++    {
++        WebProcess::singleton().parentProcessConnection()->send(Messages::AcceleratedBackingStore::RiscosVideoHide(), m_surfaceID);
++    }
++
++private:
++    uint64_t m_surfaceID;
++};
++} // namespace WebKit
++#endif
++
  #if USE(SKIA)
  WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
  #include <skia/gpu/ganesh/GrBackendSurface.h>
-@@ -476,9 +480,56 @@
+@@ -123,6 +160,10 @@
+ {
+     auto color = webPage.backgroundColor();
+     m_backgroundColor = color ? color->toResolvedColorComponentsInColorSpace(WebCore::ColorSpace::SRGB) : white;
++#if OS(RISCOS) && USE(REEL)
++    m_riscosOverlaySink = makeUnique<RiscosOverlaySink>(m_id);
++    WebCore::reelSetOverlaySink(m_riscosOverlaySink.get());
++#endif
+ 
+ #if (PLATFORM(GTK) || ENABLE(WPE_PLATFORM)) && (USE(GBM) || OS(ANDROID))
+     if (m_swapChain.type() == SwapChain::Type::EGLImage)
+@@ -134,7 +175,12 @@
+ #endif
+ }
+ 
+-AcceleratedSurface::~AcceleratedSurface() = default;
++AcceleratedSurface::~AcceleratedSurface()
++{
++#if OS(RISCOS) && USE(REEL)
++    WebCore::reelSetOverlaySink(nullptr);
++#endif
++}
+ 
+ WTF_MAKE_TZONE_ALLOCATED_IMPL(AcceleratedSurface::RenderTarget);
+ 
+@@ -476,9 +522,56 @@
  }
  #endif // USE(GBM) || OS(ANDROID)
  
@@ -21112,7 +21258,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
      if (!buffer) {
          WTFLogAlways("Failed to allocate shared memory buffer of size %dx%d", size.width(), size.height());
          return nullptr;
-@@ -499,21 +550,82 @@
+@@ -499,21 +592,82 @@
  {
      glGenRenderbuffers(1, &m_colorBuffer);
      glBindRenderbuffer(GL_RENDERBUFFER, m_colorBuffer);
@@ -21195,7 +21341,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
      RenderTargetShareableBuffer::didRenderFrame(WTF::move(damageRects));
  }
  
-@@ -1076,6 +1188,12 @@
+@@ -1076,6 +1230,12 @@
      // For now, we use bounding box damage for render target damage, as its only 2 consumers so far
      // (CoordinatedBackingStore & ThreadedCompositor) only fetch bounds. Thus having damage with
      // better resolution is pointless as the bounds are the same in such case.
@@ -21208,10 +21354,48 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
      m_target->setDamage(Damage(m_swapChain.size(), Damage::Mode::BoundingBox));
      if (m_frameDamage) {
          damageRects = m_frameDamage->rects();
+@@ -1113,6 +1273,27 @@
+ }
+ #endif
+ 
++#if OS(RISCOS)
++void AcceleratedSurface::riscosVideoOverlayUnderDesktop(bool under, uint32_t keyColour)
++{
++#if USE(REEL)
++    WebCore::reelSetOverlayUnderDesktop(under, keyColour);
++#else
++    UNUSED_PARAM(under);
++    UNUSED_PARAM(keyColour);
++#endif
++}
++
++void AcceleratedSurface::riscosVideoOverlayUsable(bool usable)
++{
++#if USE(REEL)
++    WebCore::reelSetOverlayUsable(usable);
++#else
++    UNUSED_PARAM(usable);
++#endif
++}
++#endif
++
+ void AcceleratedSurface::frameDone()
+ {
+     if (m_frameCompleteHandler)
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h
 --- orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h
 +++ webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h
-@@ -106,7 +106,11 @@
+@@ -27,6 +27,9 @@
+ 
+ #if USE(COORDINATED_GRAPHICS)
+ 
++#if OS(RISCOS) && USE(REEL)
++#include <WebCore/ReelOverlay.h>
++#endif
+ #include "MessageReceiver.h"
+ #include <WebCore/ColorComponents.h>
+ #include <WebCore/ColorModels.h>
+@@ -106,7 +109,11 @@
      uint64_t surfaceID() const;
      bool shouldPaintMirrored() const
      {
@@ -21224,7 +21408,18 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
          return false;
  #else
          return true;
-@@ -166,6 +170,12 @@
+@@ -147,6 +154,10 @@
+ #endif
+     void frameDone();
+     void releaseUnusedBuffersTimerFired();
++#if OS(RISCOS)
++    void riscosVideoOverlayUsable(bool);
++    void riscosVideoOverlayUnderDesktop(bool, uint32_t keyColour);
++#endif
+ 
+     class RenderTarget {
+         WTF_MAKE_TZONE_ALLOCATED(RenderTarget);
+@@ -166,6 +177,12 @@
  #if ENABLE(DAMAGE_TRACKING)
          void setDamage(WebCore::Damage&& damage) { m_damage = WTF::move(damage); }
          const std::optional<WebCore::Damage>& damage() { return m_damage; }
@@ -21237,7 +21432,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
          void addDamage(const std::optional<WebCore::Damage>&);
  #endif
  
-@@ -284,6 +294,13 @@
+@@ -284,6 +301,13 @@
  
          unsigned m_colorBuffer { 0 };
          const Ref<WebCore::ShareableBitmap> m_bitmap;
@@ -21251,6 +21446,16 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
      };
  
      class RenderTargetTexture final : public RenderTargetShareableBuffer {
+@@ -386,6 +410,9 @@
+     WeakRef<WebPage> m_webPage;
+     Function<void()> m_frameCompleteHandler;
+     uint64_t m_id { 0 };
++#if OS(RISCOS) && USE(REEL)
++    std::unique_ptr<WebCore::ReelOverlaySink> m_riscosOverlaySink; // video frames to the browser task's overlay
++#endif
+     WebCore::IntSize m_size;
+     SwapChain m_swapChain;
+     RenderTarget* m_target { nullptr };
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp
 --- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp
 +++ webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp
@@ -21406,17 +21611,19 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
          m_buffers.add(id, WTF::move(buffer));
  }
  
-@@ -721,6 +812,9 @@
+@@ -721,6 +812,11 @@
  
  void AcceleratedBackingStore::unrealize()
  {
 +#if OS(RISCOS)
 +    riscosHandBackPixelArea();
++    if (m_riscosVideoOverlay)
++        m_riscosVideoOverlay->destroy();
 +#endif
      m_committedBuffer = nullptr;
  
      if (m_gdkGLContext && m_gdkGLContext.get() == gdk_gl_context_get_current())
-@@ -796,6 +890,103 @@
+@@ -796,6 +892,139 @@
      return true;
  }
  
@@ -21503,6 +21710,42 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +    return true;
 +}
 +
++RISCOSVideoOverlay& AcceleratedBackingStore::riscosVideoOverlay()
++{
++    if (!m_riscosVideoOverlay) {
++        RefPtr webPage = m_webPage.get();
++        m_riscosVideoOverlay = makeUnique<RISCOSVideoOverlay>(webPage ? webPage->viewWidget() : nullptr, [this](bool usable) {
++            // whether the web task may send its frames here (else it draws
++            // the video into the page)
++            if (RefPtr webPage = m_webPage.get())
++                webPage->legacyMainFrameProcess().send(Messages::AcceleratedSurface::RiscosVideoOverlayUsable(usable), m_surfaceID);
++        }, [this](bool under, uint32_t key) {
++            if (RefPtr webPage = m_webPage.get())
++                webPage->legacyMainFrameProcess().send(Messages::AcceleratedSurface::RiscosVideoOverlayUnderDesktop(under, key), m_surfaceID);
++        });
++    }
++    return *m_riscosVideoOverlay;
++}
++
++void AcceleratedBackingStore::riscosVideoBuffers(Vector<WebCore::SharedMemory::Handle>&& handles, const WebCore::IntSize& size, uint32_t colour)
++{
++    riscosVideoOverlay().setBuffers(WTF::move(handles), size, colour);
++}
++
++void AcceleratedBackingStore::riscosVideoFrame(uint32_t slot, const WebCore::IntRect& target, const WebCore::IntRect& clip)
++{
++    RefPtr webPage = m_webPage.get();
++    if (!webPage || !gtk_widget_get_realized(webPage->viewWidget()))
++        return;
++    riscosVideoOverlay().showFrame(slot, target, clip);
++}
++
++void AcceleratedBackingStore::riscosVideoHide()
++{
++    if (m_riscosVideoOverlay)
++        m_riscosVideoOverlay->hide();
++}
++
 +void AcceleratedBackingStore::riscosHandBackPixelArea()
 +{
 +    if (!m_riscosPixelAreaShown)
@@ -21520,7 +21763,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
  #if USE(GTK4)
  bool AcceleratedBackingStore::snapshot(GtkSnapshot* gtkSnapshot)
  {
-@@ -812,6 +1003,11 @@
+@@ -812,6 +1041,11 @@
  #else
  bool AcceleratedBackingStore::paint(cairo_t* cr, const IntRect& clipRect)
  {
@@ -21598,7 +21841,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/coordina
 diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserBlocker.c webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserBlocker.c
 --- orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserBlocker.c
 +++ webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserBlocker.c
-@@ -0,0 +1,304 @@
+@@ -0,0 +1,343 @@
 +/*
 + * BrowserBlocker: Strada's built-in blocker, and YouTube as its mobile
 + * site.
@@ -21717,6 +21960,33 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserBlocker.c webkitgtk
 +    "  }\n"
 +    "})();\n";
 +
++/* YouTube's desktop player and its embeds: Strada shows a playing video
++   through a hardware overlay when it can, and on RISC OS 5 that overlay
++   covers whatever the page draws over the video. While the player shows its
++   controls (the pointer over it, paused), captions or an advert, the video
++   is marked with an opacity of 0.999 (it looks the same), and a video that
++   isn't wholly opaque is drawn into the page as before, so those can be
++   seen. (Its container layers cover the whole video even when nothing is in
++   them, so the compositor can't tell this by itself.) */
++static const char youtubeOverlayScript[] =
++    "(function () {\n"
++    "  if (window.__stradaOverlay) return;\n"
++    "  window.__stradaOverlay = 1;\n"
++    "  var update = function () {\n"
++    "    var players = document.querySelectorAll('.html5-video-player');\n"
++    "    for (var i = 0; i < players.length; i++) {\n"
++    "      var p = players[i], v = p.querySelector('video');\n"
++    "      if (!v) continue;\n"
++    "      var c = p.classList;\n"
++    "      var busy = !c.contains('ytp-autohide') || c.contains('paused-mode') || c.contains('ad-showing')\n"
++    "        || c.contains('ad-interrupting') || !!p.querySelector('.ytp-caption-segment');\n"
++    "      var want = busy ? '0.999' : '';\n"
++    "      if (v.style.opacity !== want) v.style.opacity = want;\n"
++    "    }\n"
++    "  };\n"
++    "  setInterval(update, 300);\n"
++    "})();\n";
++
 +static gboolean variableIs(const char *name, const char *value)
 +{
 +    const char *set = getenv(name);
@@ -21791,6 +22061,18 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserBlocker.c webkitgtk
 +            webkit_user_content_manager_add_filter(manager, filter);
 +            webkit_user_content_filter_unref(filter);
 +        }
++    }
++    {
++        static const char *const players[] = {
++            "https://www.youtube.com/*",
++            "https://youtube.com/*",
++            "https://www.youtube-nocookie.com/*",
++            NULL
++        };
++        WebKitUserScript *script = webkit_user_script_new(youtubeOverlayScript, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
++            WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, players, NULL);
++        webkit_user_content_manager_add_script(manager, script);
++        webkit_user_script_unref(script);
 +    }
 +    if (!block)
 +        return;
@@ -22302,7 +22584,18 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/dom/Document.cpp webkitgtk-2.52.6
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.h webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.h
 --- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.h
 +++ webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.h
-@@ -92,13 +92,21 @@
+@@ -52,6 +52,10 @@
+ class ShareableBitmapHandle;
+ }
+ 
++#if OS(RISCOS)
++#include "RISCOSVideoOverlay.h"
++#endif
++
+ namespace WebKit {
+ class LayerTreeContext;
+ class WebPageProxy;
+@@ -92,13 +96,26 @@
      void didReceiveMessage(IPC::Connection&, IPC::Decoder&) override;
  
      void didCreateDMABufBuffer(uint64_t id, const WebCore::IntSize&, uint32_t format, Vector<WTF::UnixFileDescriptor>&&, Vector<uint32_t>&& offsets, Vector<uint32_t>&& strides, uint64_t modifier, RendererBufferFormat::Usage);
@@ -22320,11 +22613,16 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +#if OS(RISCOS)
 +    bool riscosShowPixelArea();
 +    void riscosHandBackPixelArea();
++    // a playing video's frames for the hardware overlay (RISCOSVideoOverlay.h)
++    void riscosVideoBuffers(Vector<WebCore::SharedMemory::Handle>&&, const WebCore::IntSize&, uint32_t colour);
++    void riscosVideoFrame(uint32_t slot, const WebCore::IntRect& target, const WebCore::IntRect& clip);
++    void riscosVideoHide();
++    RISCOSVideoOverlay& riscosVideoOverlay();
 +#endif
  
      class Buffer : public RefCounted<Buffer> {
      public:
-@@ -123,6 +131,12 @@
+@@ -123,6 +140,12 @@
          virtual unsigned textureID() const { return 0; }
  #endif
          virtual cairo_surface_t* surface() const { return nullptr; }
@@ -22337,7 +22635,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
  
          virtual RendererBufferDescription description() const = 0;
          virtual RefPtr<WebCore::NativeImage> asNativeImageForTesting() const = 0;
-@@ -225,6 +239,10 @@
+@@ -225,6 +248,10 @@
      class BufferSHM final : public Buffer {
      public:
          static RefPtr<Buffer> create(WebPageProxy&, uint64_t id, uint64_t surfaceID, RefPtr<WebCore::ShareableBitmap>&&);
@@ -22348,7 +22646,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
  
      private:
          BufferSHM(WebPageProxy&, uint64_t id, uint64_t surfaceID, RefPtr<WebCore::ShareableBitmap>&&);
-@@ -238,6 +256,9 @@
+@@ -238,6 +265,9 @@
  
          RefPtr<WebCore::ShareableBitmap> m_bitmap;
          RefPtr<cairo_surface_t> m_surface;
@@ -22358,7 +22656,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
      };
  
      WeakPtr<WebPageProxy> m_webPage;
-@@ -250,6 +271,12 @@
+@@ -250,6 +280,13 @@
      RefPtr<Buffer> m_committedBuffer;
      Rects m_pendingDamageRects;
      HashMap<uint64_t, RefPtr<Buffer>> m_buffers;
@@ -22367,6 +22665,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +    // (gdk_riscos_window_set_pixel_area), not drawn by the view
 +    bool m_riscosPixelAreaShown { false };
 +    cairo_rectangle_int_t m_riscosPixelArea { };
++    std::unique_ptr<RISCOSVideoOverlay> m_riscosVideoOverlay;
 +#endif
  };
  
@@ -22374,7 +22673,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/glib/AcceleratedBackingStore.messages.in webkitgtk-2.52.6/Source/WebKit/UIProcess/glib/AcceleratedBackingStore.messages.in
 --- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/glib/AcceleratedBackingStore.messages.in
 +++ webkitgtk-2.52.6/Source/WebKit/UIProcess/glib/AcceleratedBackingStore.messages.in
-@@ -27,7 +27,12 @@
+@@ -27,7 +27,17 @@
  ]
  messages -> AcceleratedBackingStore {
      DidCreateDMABufBuffer(uint64_t id, WebCore::IntSize size, uint32_t format, Vector<UnixFileDescriptor> fds, Vector<uint32_t> offsets, Vector<uint32_t> strides, uint64_t modifier, WebKit::RendererBufferFormat::Usage usage)
@@ -22384,6 +22683,1151 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/glib/AcceleratedBackingS
 +#if !OS(RISCOS)
      DidCreateSHMBuffer(uint64_t id, WebCore::ShareableBitmapHandle handle)
 +#endif
++#if OS(RISCOS)
++    RiscosVideoBuffers(Vector<WebCore::SharedMemory::Handle> handles, WebCore::IntSize size, uint32_t colour)
++    RiscosVideoFrame(uint32_t slot, WebCore::IntRect target, WebCore::IntRect clip)
++    RiscosVideoHide()
++#endif
  
  #if OS(ANDROID)
      DidCreateAndroidBuffer(uint64_t id, RefPtr<AHardwareBuffer> androidBuffer)
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/TextureMapper.h webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/TextureMapper.h
+--- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/TextureMapper.h
++++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/TextureMapper.h
+@@ -46,6 +46,9 @@
+ class TextureMapperGLData;
+ class TextureMapperGPUBuffer;
+ class TextureMapperShaderProgram;
++#if USE(REEL)
++class ReelOverlayState;
++#endif
+ class FilterOperations;
+ class FloatRoundedRect;
+ enum class TextureMapperFlags : uint16_t;
+@@ -114,6 +117,12 @@
+ 
+     Ref<TextureMapperGPUBuffer> acquireBufferFromPool(size_t, TextureMapperGPUBuffer::Type);
+ 
++#if USE(REEL)
++    // riscos (ReelOverlay.h): a video drawn at target; what is drawn over
++    // it afterwards in this frame, and where it was, go to its player
++    void riscosVideoPainted(ReelOverlayState&, const FloatRect& target, const TransformationMatrix& modelViewMatrix, float opacity);
++#endif
++
+ #if ENABLE(DAMAGE_TRACKING)
+     void setDamage(const std::optional<Damage>& damage) { m_damage = damage; }
+     const std::optional<Damage>& damage() const { return m_damage; }
+@@ -156,6 +165,10 @@
+ #if ENABLE(DAMAGE_TRACKING)
+     std::optional<Damage> m_damage;
+ #endif
++#if USE(REEL)
++    Vector<std::pair<RefPtr<ReelOverlayState>, IntRect>> m_riscosVideos;
++    bool m_riscosPaintingFrame { false };
++#endif
+ };
+ 
+ } // namespace WebCore
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/TextureMapper.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/TextureMapper.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/TextureMapper.cpp
++++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/TextureMapper.cpp
+@@ -36,6 +36,9 @@
+ #include "Image.h"
+ #include "TextureMapperFlags.h"
+ #include "TextureMapperShaderProgram.h"
++#if USE(REEL)
++#include "ReelOverlay.h"
++#endif
+ #include <wtf/HashMap.h>
+ #include <wtf/MathExtras.h>
+ #include <wtf/NeverDestroyed.h>
+@@ -246,10 +249,23 @@
+     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &data().targetFrameBuffer);
+     data().flipY = flipY;
+     bindSurface(surface);
++#if USE(REEL)
++    m_riscosPaintingFrame = !surface;
++    m_riscosVideos.clear();
++#endif
+ }
+ 
+ void TextureMapper::endPainting()
+ {
++#if USE(REEL)
++    if (m_riscosPaintingFrame) {
++        for (auto& video : m_riscosVideos)
++            video.first->compositeDone();
++        m_riscosVideos.clear();
++        reelOverlayCompositeDone();
++        m_riscosPaintingFrame = false;
++    }
++#endif
+     glBindFramebuffer(GL_FRAMEBUFFER, data().targetFrameBuffer);
+     if (data().didModifyStencil) {
+         glClearStencil(1);
+@@ -882,6 +898,18 @@
+     TransformationMatrix matrix(modelViewMatrix);
+     matrix.multiply(TransformationMatrix::rectToRect(FloatRect(0, 0, 1, 1), rect));
+ 
++#if USE(REEL)
++    // riscos: drawn over a video drawn earlier in this frame (ReelOverlay.h)
++    if (!m_riscosVideos.isEmpty() && !currentSurface()) {
++        IntRect drawn = enclosingIntRect(matrix.mapRect(FloatRect(0, 0, 1, 1)));
++        drawn.intersect(clipBounds());
++        for (auto& video : m_riscosVideos) {
++            if (drawn.intersects(video.second))
++                video.first->coveredInThisComposite(intersection(drawn, video.second));
++        }
++    }
++#endif
++
+     glEnableVertexAttribArray(program.vertexLocation());
+     program.setMatrix(program.modelViewMatrixLocation(), matrix);
+     program.setMatrix(program.projectionMatrixLocation(), data().projectionMatrix);
+@@ -1527,6 +1555,20 @@
+     clipStack().pop();
+ }
+ 
++#if USE(REEL)
++void TextureMapper::riscosVideoPainted(ReelOverlayState& state, const FloatRect& target, const TransformationMatrix& modelViewMatrix, float opacity)
++{
++    FloatQuad quad = modelViewMatrix.mapQuad(FloatQuad(target));
++    ReelOverlayState::Placement placement;
++    placement.target = roundedIntRect(quad.boundingBox());
++    placement.clip = intersection(placement.target, clipBounds());
++    placement.simple = m_riscosPaintingFrame && !currentSurface() && quad.isRectilinear() && opacity >= 1 && !isInMaskMode();
++    state.painted(placement);
++    if (m_riscosPaintingFrame && !currentSurface())
++        m_riscosVideos.append({ &state, placement.clip });
++}
++#endif
++
+ IntRect TextureMapper::clipBounds()
+ {
+     return clipStack().current().scissorBox;
+diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.messages.in webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.messages.in
+--- orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.messages.in
++++ webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.messages.in
+@@ -28,4 +28,8 @@
+ messages -> AcceleratedSurface {
+     ReleaseBuffer(uint64_t id, UnixFileDescriptor releaseFence)
+     FrameDone()
++#if OS(RISCOS)
++    RiscosVideoOverlayUsable(bool usable)
++    RiscosVideoOverlayUnderDesktop(bool under, uint32_t keyColour)
++#endif
+ }
+diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/SourcesGTK.txt webkitgtk-2.52.6/Source/WebKit/SourcesGTK.txt
+--- orig/webkitgtk-2.52.6/Source/WebKit/SourcesGTK.txt
++++ webkitgtk-2.52.6/Source/WebKit/SourcesGTK.txt
+@@ -280,6 +280,7 @@
+ UIProcess/gstreamer/WebPageProxyGStreamer.cpp
+ 
+ UIProcess/gtk/AcceleratedBackingStore.cpp @no-unify
++UIProcess/gtk/RISCOSVideoOverlay.cpp @no-unify
+ UIProcess/gtk/Clipboard.cpp
+ UIProcess/gtk/ClipboardGtk3.cpp @no-unify
+ UIProcess/gtk/ClipboardGtk4.cpp @no-unify
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.h webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.h
+--- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.h
++++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.h
+@@ -0,0 +1,156 @@
++/*
++ * riscos: a playing video shown through a hardware overlay (the VideoOverlay
++ * module, as Reel does), not drawn into the page.
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
++ *
++ * Each frame of a video drawn by the compositor costs a new page frame (the
++ * video's layer and everything round it composited again, the new page
++ * buffer handed to the browser task and copied to the screen). With an
++ * overlay the frame's planes go to the browser task, which copies them into
++ * an overlay buffer that the display scales and shows over the window; the
++ * page itself is composited again only when something else on it changes.
++ *
++ *   - The compositor tells the player where the video was drawn in the last
++ *     composite (ReelOverlayState), and whether anything was drawn over it
++ *     after it (a player's controls, captions, a menu in the page): a
++ *     "Basic" overlay covers everything, so then the frames go back to the
++ *     compositor until nothing is over the video again.
++ *   - The browser task tells this task whether the overlay can be used at
++ *     all (no VideoOverlay module, a window over the picture: then not).
++ *   - Anything unusual (a rotated or see-through video, video drawn into an
++ *     intermediate layer, full range colours): the compositor as before.
++ *   - WEBKIT_VIDEO_OVERLAY=0: never.
++ */
++#pragma once
++
++#if USE(REEL)
++
++#include "IntRect.h"
++#include "SharedMemory.h"
++#include <atomic>
++#include <wtf/Lock.h>
++#include <wtf/ThreadSafeRefCounted.h>
++#include <wtf/Vector.h>
++
++typedef struct ReelCore ReelCore;
++
++namespace WebCore {
++
++class FloatRect;
++class TransformationMatrix;
++
++// Where the video was drawn (compositor thread) for its player (main thread)
++class ReelOverlayState : public ThreadSafeRefCounted<ReelOverlayState> {
++public:
++    static Ref<ReelOverlayState> create() { return adoptRef(*new ReelOverlayState); }
++
++    struct Placement {
++        IntRect target; // the picture, in the page frame's pixels
++        IntRect clip; // the part of it that can be seen
++        bool simple { false }; // an upright rectangle, opaque, in the page frame itself
++        bool covered { false }; // something drawn over it after it (more than a little: see coveredBy)
++        uint64_t coveredArea { 0 }; // pixels of it drawn over
++        IntRect biggestCover; // the biggest thing drawn over it
++        uint64_t composite { 0 }; // the composite that drew it
++    };
++
++    // compositor thread, while composing a frame
++    void painted(const Placement&);
++    void coveredInThisComposite(const IntRect& drawn)
++    {
++        // a layer over most of the video is taken for a container with
++        // little or nothing in it (a player's own layers, the size of the
++        // video, are drawn whole whatever is in them): only smaller things
++        // count (a control bar, captions in a box of their own)
++        uint64_t seen = static_cast<uint64_t>(m_pending.clip.width()) * m_pending.clip.height();
++        if (static_cast<uint64_t>(drawn.width()) * drawn.height() * 2 > seen)
++            return;
++        m_pending.coveredArea += static_cast<uint64_t>(drawn.width()) * drawn.height();
++        if (static_cast<uint64_t>(drawn.width()) * drawn.height() > static_cast<uint64_t>(m_pending.biggestCover.width()) * m_pending.biggestCover.height())
++            m_pending.biggestCover = drawn;
++    }
++    const IntRect& pendingClip() const { return m_pending.clip; }
++    void compositeDone();
++
++    // main thread
++    Placement placement();
++
++    // set by the player while its frames go to the overlay: the compositor
++    // then doesn't draw the video (the overlay is over it)
++    std::atomic<bool> overlayActive { false };
++
++private:
++    ReelOverlayState() = default;
++    Lock m_lock;
++    Placement m_pending;
++    bool m_pendingPainted { false };
++    Placement m_published WTF_GUARDED_BY_LOCK(m_lock);
++};
++
++// The compositor: a frame of the page has been composited (into the page's
++// buffer, not an intermediate layer)
++WEBCORE_EXPORT void reelOverlayCompositeDone();
++uint64_t reelOverlayCompositeSerial();
++
++// The browser task's end, set by WebKit (AcceleratedSurface)
++class ReelOverlaySink {
++public:
++    virtual ~ReelOverlaySink() = default;
++    // buffers for frames of size (YV12: Y, then Cb and Cr at half size; each
++    // width x height x 1.5 bytes), colour REELCORE_YUV_*
++    virtual void setBuffers(Vector<SharedMemory::Handle>&&, const IntSize&, unsigned colour) = 0;
++    // the frame in buffer slot, shown at target (page frame pixels) clipped to clip
++    virtual void showFrame(unsigned slot, const IntRect& target, const IntRect& clip) = 0;
++    virtual void hide() = 0;
++};
++WEBCORE_EXPORT void reelSetOverlaySink(ReelOverlaySink*);
++// From the browser task: the overlay can (or can't now) be used
++WEBCORE_EXPORT void reelSetOverlayUsable(bool);
++// From the browser task: its overlay is under the desktop ("Z-Order", shown
++// where the desktop is the key colour, as on RISC OS on Linux): the page
++// then paints the video's place in the key colour, and what is drawn over
++// the video stays in front of it
++WEBCORE_EXPORT void reelSetOverlayUnderDesktop(bool, uint32_t keyColour);
++bool reelOverlayUnderDesktop(uint32_t* keyColour = nullptr);
++
++// A player's route to the overlay (main thread)
++class ReelOverlayRoute {
++public:
++    ReelOverlayRoute();
++    ~ReelOverlayRoute();
++
++    ReelOverlayState& state() { return m_state.get(); }
++    bool active() const { return m_active; }
++
++    // The current frame through the overlay: true if it went there; false
++    // means the caller gives it to the compositor (the overlay is hidden)
++    bool showFrame(ReelCore*);
++    // Still right to keep the overlay up (nothing over the video, the
++    // browser task willing)? Called on each tick while active: false =
++    // hidden now, the caller gives the current frame to the compositor
++    bool stillUsable();
++    void stop();
++    // once after the frames started going to an overlay under the desktop
++    // (or it turned out to be one): the page must be composited again, to
++    // paint the key colour where the video is
++    bool takeNeedsRepaint() { return std::exchange(m_needsRepaint, false); }
++
++private:
++    bool usableNow(ReelOverlayState::Placement&);
++
++    Ref<ReelOverlayState> m_state;
++    bool m_active { false };
++    Vector<RefPtr<SharedMemory>> m_slots;
++    IntSize m_size;
++    unsigned m_colour { 0 };
++    unsigned m_next { 0 };
++    unsigned m_shown { 0 };
++    const char* m_why { "" }; // why it isn't used (logged on change)
++    bool m_needsRepaint { false };
++    bool m_underDesktop { false };
++};
++
++} // namespace WebCore
++
++#endif // USE(REEL)
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.cpp
++++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.cpp
+@@ -0,0 +1,261 @@
++/*
++ * riscos: a playing video shown through a hardware overlay (ReelOverlay.h).
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
++ */
++#include "config.h"
++#include "ReelOverlay.h"
++
++#if USE(REEL)
++
++#include <reelcore.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++namespace WebCore {
++
++// overlay buffers in turn: the browser task copies a frame out as soon as
++// it gets it, so a slot is written again 3 frames later
++static constexpr unsigned overlaySlots = 4;
++
++static std::atomic<uint64_t> s_compositeSerial { 1 };
++static std::atomic<bool> s_usable { true };
++static std::atomic<bool> s_underDesktop { false };
++static std::atomic<uint32_t> s_keyColour { 0x080008 };
++static ReelOverlaySink* s_sink;
++
++static bool overlayWanted()
++{
++    static const bool wanted = [] {
++        const char* value = getenv("WEBKIT_VIDEO_OVERLAY");
++        return !(value && !strcmp(value, "0"));
++    }();
++    return wanted;
++}
++
++static bool overlayLogging()
++{
++    static const bool on = [] {
++        const char* value = getenv("WEBKIT_MSE_LOG");
++        return value && *value == '1';
++    }();
++    return on;
++}
++
++void reelOverlayCompositeDone()
++{
++    s_compositeSerial++;
++}
++
++uint64_t reelOverlayCompositeSerial()
++{
++    return s_compositeSerial.load();
++}
++
++void reelSetOverlaySink(ReelOverlaySink* sink)
++{
++    s_sink = sink;
++}
++
++void reelSetOverlayUsable(bool usable)
++{
++    if (s_usable.exchange(usable) != usable && overlayLogging())
++        fprintf(stderr, "Overlay: the browser task says it can%s be used\n", usable ? "" : "'t");
++}
++
++void reelSetOverlayUnderDesktop(bool under, uint32_t keyColour)
++{
++    s_keyColour = keyColour;
++    if (s_underDesktop.exchange(under) != under && overlayLogging())
++        fprintf(stderr, "Overlay: %s the desktop (key colour &%06x)\n", under ? "under" : "over", static_cast<unsigned>(keyColour));
++}
++
++bool reelOverlayUnderDesktop(uint32_t* keyColour)
++{
++    if (keyColour)
++        *keyColour = s_keyColour.load();
++    return s_underDesktop.load();
++}
++
++void ReelOverlayState::painted(const Placement& placement)
++{
++    m_pending = placement;
++    m_pending.covered = false;
++    m_pending.coveredArea = 0;
++    m_pending.biggestCover = { };
++    m_pendingPainted = true;
++}
++
++void ReelOverlayState::compositeDone()
++{
++    if (!m_pendingPainted)
++        return;
++    m_pendingPainted = false;
++    // a little drawn over the video doesn't count (a channel's logo in a
++    // corner, which YouTube keeps there): the overlay hides it. More than
++    // 2% of the picture (a player's controls, captions) does.
++    uint64_t seen = static_cast<uint64_t>(m_pending.clip.width()) * m_pending.clip.height();
++    m_pending.covered = m_pending.coveredArea * 50 > seen;
++    m_pending.composite = reelOverlayCompositeSerial();
++    Locker locker { m_lock };
++    m_published = m_pending;
++}
++
++ReelOverlayState::Placement ReelOverlayState::placement()
++{
++    Locker locker { m_lock };
++    return m_published;
++}
++
++ReelOverlayRoute::ReelOverlayRoute()
++    : m_state(ReelOverlayState::create())
++{
++}
++
++ReelOverlayRoute::~ReelOverlayRoute()
++{
++    stop();
++}
++
++// Nothing over the video in the last composite (which drew it), and the
++// browser task willing
++bool ReelOverlayRoute::usableNow(ReelOverlayState::Placement& placement)
++{
++    const char* why = nullptr;
++    placement = m_state->placement();
++    if (!overlayWanted())
++        why = "WEBKIT_VIDEO_OVERLAY 0";
++    else if (!s_sink)
++        why = "no browser task to send to";
++    else if (!s_usable.load())
++        why = "the browser task can't use it now";
++    // the composite after the last one that drew it drew it again (or
++    // didn't happen): else the video has gone from the page (scrolled
++    // away, hidden), and where it was is out of date
++    else if (placement.composite + 1 < reelOverlayCompositeSerial())
++        why = "the video wasn't drawn in the last composite";
++    else if (!placement.simple)
++        why = "the video isn't an upright opaque rectangle in the page";
++    else if (placement.covered && !s_underDesktop.load())
++        why = "something is drawn over the video";
++    else if (placement.clip.isEmpty() || placement.target.isEmpty())
++        why = "none of the video can be seen";
++    if (why != m_why) {
++        m_why = why;
++        if (overlayLogging()) {
++            fprintf(stderr, "Overlay: %s%s", why ? "not used: " : "usable", why ? why : "");
++            if (placement.coveredArea)
++                fprintf(stderr, " (%llu pixels of %dx%d drawn over; the biggest %d,%d %dx%d)", static_cast<unsigned long long>(placement.coveredArea),
++                    placement.clip.width(), placement.clip.height(), placement.biggestCover.x(), placement.biggestCover.y(),
++                    placement.biggestCover.width(), placement.biggestCover.height());
++            fprintf(stderr, "\n");
++        }
++    }
++    return !why;
++}
++
++bool ReelOverlayRoute::stillUsable()
++{
++    if (!m_active)
++        return false;
++    ReelOverlayState::Placement placement;
++    if (usableNow(placement))
++        return true;
++    stop();
++    return false;
++}
++
++void ReelOverlayRoute::stop()
++{
++    if (!m_active)
++        return;
++    m_active = false;
++    m_state->overlayActive = false;
++    if (s_sink)
++        s_sink->hide();
++    if (overlayLogging())
++        fprintf(stderr, "Overlay: hidden after %u frames; the compositor draws the video\n", m_shown);
++    m_shown = 0;
++}
++
++bool ReelOverlayRoute::showFrame(ReelCore* core)
++{
++    ReelOverlayState::Placement placement;
++    if (!core || !usableNow(placement)) {
++        stop();
++        return false;
++    }
++    int colour = 0;
++    int width, height;
++    if (reelcore_draw_yuv420(core, nullptr, nullptr, 0, 0, &colour) < 0 || reelcore_frame_size(core, &width, &height) < 0 || width < 2 || height < 2) {
++        stop();
++        return false;
++    }
++    // as the compositor's YUV frames (and Reel's overlay): bigger than HD halved
++    while (width > 1920 || height > 1088) {
++        width /= 2;
++        height /= 2;
++    }
++    width &= ~1;
++    height &= ~1;
++    IntSize size(width, height);
++    size_t luma = static_cast<size_t>(width) * height;
++    if (size != m_size || static_cast<unsigned>(colour) != m_colour || m_slots.isEmpty()) {
++        m_slots.clear();
++        Vector<SharedMemory::Handle> handles;
++        for (unsigned i = 0; i < overlaySlots; ++i) {
++            auto memory = SharedMemory::allocate(luma + luma / 2);
++            if (!memory)
++                break;
++            auto handle = memory->createHandle(SharedMemory::Protection::ReadOnly);
++            if (!handle)
++                break;
++            handles.append(WTF::move(*handle));
++            m_slots.append(WTF::move(memory));
++        }
++        if (m_slots.size() != overlaySlots) {
++            m_slots.clear();
++            stop();
++            return false;
++        }
++        m_size = size;
++        m_colour = colour;
++        m_next = 0;
++        s_sink->setBuffers(WTF::move(handles), size, colour);
++        if (overlayLogging())
++            fprintf(stderr, "Overlay: %u buffers of %dx%d (BT.%s, %s range) for the browser task\n", overlaySlots, width, height,
++                colour & REELCORE_YUV_709 ? "709" : "601", colour & REELCORE_YUV_FULL ? "full" : "video");
++    }
++    auto span = m_slots[m_next]->mutableSpan();
++    uint8_t* y = span.data();
++    uint8_t* const planes[3] = { y, y + luma, y + luma + luma / 4 };
++    const int pitch[3] = { width, width / 2, width / 2 };
++    if (reelcore_draw_yuv420(core, planes, pitch, width, height, nullptr) < 0) {
++        stop();
++        return false;
++    }
++    s_sink->showFrame(m_next, placement.target, placement.clip);
++    m_next = (m_next + 1) % overlaySlots;
++    bool underDesktop = s_underDesktop.load();
++    if (underDesktop != m_underDesktop) {
++        m_underDesktop = underDesktop;
++        if (underDesktop && m_active)
++            m_needsRepaint = true;
++    }
++    if (!m_active) {
++        m_active = true;
++        m_state->overlayActive = true;
++        m_needsRepaint = underDesktop;
++        if (overlayLogging())
++            fprintf(stderr, "Overlay: frames to the overlay, at %d,%d %dx%d (seen %d,%d %dx%d)\n",
++                placement.target.x(), placement.target.y(), placement.target.width(), placement.target.height(),
++                placement.clip.x(), placement.clip.y(), placement.clip.width(), placement.clip.height());
++    }
++    m_shown++;
++    return true;
++}
++
++} // namespace WebCore
++
++#endif // USE(REEL)
+diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.h webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.h
+--- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.h
++++ webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.h
+@@ -0,0 +1,81 @@
++/*
++ * riscos: a playing video's frames shown through a hardware overlay (the
++ * VideoOverlay module) over the web view, from frames the web task puts in
++ * shared memory (WebCore/ReelOverlay.h has the web task's side).
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
++ */
++#pragma once
++
++#if OS(RISCOS)
++
++#include <WebCore/IntRect.h>
++#include <WebCore/SharedMemory.h>
++#include <gtk/gtk.h>
++#include <wtf/Function.h>
++#include <wtf/RefPtr.h>
++#include <wtf/Vector.h>
++
++namespace WebKit {
++
++class RISCOSVideoOverlay {
++    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(RISCOSVideoOverlay);
++public:
++    // tellUsable: whether the web task may send frames here
++    // tellUnderDesktop: the overlay is under the desktop (key colour)
++    RISCOSVideoOverlay(GtkWidget* view, Function<void(bool)>&& tellUsable, Function<void(bool, uint32_t)>&& tellUnderDesktop);
++    ~RISCOSVideoOverlay();
++
++    void setBuffers(Vector<WebCore::SharedMemory::Handle>&&, const WebCore::IntSize&, unsigned colour);
++    // target and clip in the web view's pixels (device pixels)
++    void showFrame(unsigned slot, const WebCore::IntRect& target, const WebCore::IntRect& clip);
++    void hide();
++    void destroy();
++
++private:
++    struct WorkArea {
++        int window { 0 };
++        int x, y; // the picture's top left
++        int x0, y0, x1, y1; // the part seen
++        int width, height; // the picture's size, pixels
++    };
++
++    bool findSWIs();
++    bool create();
++    bool workArea(const WebCore::IntRect& target, const WebCore::IntRect& clip, WorkArea&);
++    int place(const WorkArea&);
++    bool covered(const WorkArea&);
++    void fail(const char* why);
++    void setUsable(bool);
++    void startCoverTimer();
++    static gboolean coverTimerFired(gpointer);
++
++    GtkWidget* m_view;
++    Function<void(bool)> m_tellUsable;
++    Function<void(bool, uint32_t)> m_tellUnderDesktop;
++    bool m_usable { true };
++
++    Vector<RefPtr<WebCore::SharedMemory>> m_slots;
++    WebCore::IntSize m_size;
++    unsigned m_colour { 0 };
++
++    int m_swi[9] { };
++    bool m_found { false };
++    int m_id { 0 };
++    int m_type { 1 }; // 0 Z-Order (under the desktop), 1 Basic (over it)
++    int m_banks { 0 };
++    int m_next { 0 };
++    int m_vsync { 0 };
++    int m_minWidth { 0 }, m_minHeight { 0 }, m_maxWidth { 0 }, m_maxHeight { 0 };
++    bool m_shown { false };
++    bool m_failed { false };
++    int m_placed[9] { };
++    WorkArea m_last;
++    bool m_haveLast { false };
++    unsigned m_cover { 0 }; // GLib source
++    unsigned m_frames { 0 }, m_skipped { 0 };
++};
++
++} // namespace WebKit
++
++#endif // OS(RISCOS)
+diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.cpp webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.cpp
+--- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.cpp
++++ webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.cpp
+@@ -0,0 +1,445 @@
++/*
++ * riscos: a playing video's frames shown through a hardware overlay
++ * (RISCOSVideoOverlay.h).
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
++ *
++ * As Reel 0.1.18 does (what the Pi 4 taught it, VideoOverlay 0.02 on
++ * BCMVideo): an overlay is made by trying Create (Vet fails for every
++ * format there), YV12 (planes Y, Cb, Cr: the decoder's own 4:2:0), with 3
++ * buffers or else 2; a buffer is written only after a vsync has passed
++ * since the last switch (else it tears); overlay memory is uncached, so
++ * it's only ever written, row by row. The overlay is "Basic": it covers
++ * everything, menus and windows included, so while any window is in front
++ * of the picture (walking the window stack up from ours) it is hidden and
++ * the web task is told to draw the video into the page again, until
++ * nothing is over it. Any error: hidden, and not tried again until the
++ * video's size or colours change.
++ */
++#include "config.h"
++#include "RISCOSVideoOverlay.h"
++
++#if OS(RISCOS)
++
++#include <gdk/gdkriscos.h>
++#include <kernel.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++namespace WebKit {
++using namespace WebCore;
++
++enum { OVCreate, OVDestroy, OVDisplay, OVMap, OVUnmap, OVScale, OVWindow, OVPosition, OVRedraw, OVCount };
++static const char* const swiNames[OVCount] = {
++    "VideoOverlay_Create", "VideoOverlay_Destroy", "VideoOverlay_DisplayBuffer", "VideoOverlay_MapBuffer",
++    "VideoOverlay_UnmapBuffer", "VideoOverlay_SetScale", "VideoOverlay_SetWindow", "VideoOverlay_SetPosition",
++    "VideoOverlay_RedrawWindow"
++};
++static constexpr int yv12FourCC = 0x32315659;
++static constexpr int OS_Byte = 0x06;
++static constexpr int OS_SWINumberFromString = 0x39;
++static constexpr int Wimp_GetWindowState = 0x400CB;
++static constexpr int Wimp_ReadSysInfo = 0x400F2;
++// the colour an overlay under the desktop shows through (&BBGGRR):
++// RISC OS on Linux's rol-fb (and its LinuxOverlay) key
++static constexpr uint32_t keyColour = 0x080008;
++static constexpr unsigned colour709 = 1; // REELCORE_YUV_709
++static constexpr unsigned colourFull = 2; // REELCORE_YUV_FULL
++
++// (each line is a change of state, not one a frame: always logged)
++static bool logging()
++{
++    return true;
++}
++
++static int vsyncs()
++{
++    _kernel_swi_regs r;
++    r.r[0] = 176; // the vsync counter
++    r.r[1] = 0;
++    r.r[2] = 255;
++    return _kernel_swi(OS_Byte, &r, &r) ? 0 : r.r[1] & 0xFF;
++}
++
++RISCOSVideoOverlay::RISCOSVideoOverlay(GtkWidget* view, Function<void(bool)>&& tellUsable, Function<void(bool, uint32_t)>&& tellUnderDesktop)
++    : m_view(view)
++    , m_tellUsable(WTF::move(tellUsable))
++    , m_tellUnderDesktop(WTF::move(tellUnderDesktop))
++{
++}
++
++RISCOSVideoOverlay::~RISCOSVideoOverlay()
++{
++    destroy();
++    if (m_cover)
++        g_source_remove(m_cover);
++}
++
++bool RISCOSVideoOverlay::findSWIs()
++{
++    if (m_found)
++        return true;
++    for (int i = 0; i < OVCount; ++i) {
++        _kernel_swi_regs r;
++        r.r[0] = 0;
++        r.r[1] = reinterpret_cast<intptr_t>(swiNames[i]);
++        if (_kernel_swi(OS_SWINumberFromString, &r, &r))
++            return false;
++        m_swi[i] = r.r[0] & ~0x20000;
++    }
++    m_found = true;
++    return true;
++}
++
++void RISCOSVideoOverlay::setUsable(bool usable)
++{
++    if (usable == m_usable)
++        return;
++    m_usable = usable;
++    fprintf(stderr, "Overlay: the web task told it can%s be used\n", usable ? "" : "'t");
++    if (m_tellUsable)
++        m_tellUsable(usable);
++}
++
++void RISCOSVideoOverlay::destroy()
++{
++    if (m_id && m_view && gtk_widget_get_window(m_view))
++        gdk_riscos_window_set_overlay(gtk_widget_get_window(m_view), 0);
++    if (m_id) {
++        _kernel_swi_regs r;
++        if (m_shown) {
++            r.r[0] = m_id;
++            r.r[1] = -1;
++            _kernel_swi(m_swi[OVDisplay], &r, &r);
++        }
++        r.r[0] = m_id;
++        _kernel_swi(m_swi[OVDestroy], &r, &r);
++        if (logging())
++            fprintf(stderr, "Overlay: destroyed after %u frames (%u skipped waiting for a vsync)\n", m_frames, m_skipped);
++    }
++    m_id = 0;
++    m_shown = false;
++    memset(m_placed, 0, sizeof(m_placed));
++}
++
++void RISCOSVideoOverlay::fail(const char* why)
++{
++    if (logging())
++        fprintf(stderr, "Overlay: %s: the video drawn into the page\n", why);
++    destroy();
++    m_failed = true;
++    setUsable(false);
++}
++
++void RISCOSVideoOverlay::hide()
++{
++    if (!m_shown)
++        return;
++    _kernel_swi_regs r;
++    r.r[0] = m_id;
++    r.r[1] = -1;
++    _kernel_swi(m_swi[OVDisplay], &r, &r);
++    m_shown = false;
++}
++
++void RISCOSVideoOverlay::setBuffers(Vector<SharedMemory::Handle>&& handles, const IntSize& size, unsigned colour)
++{
++    m_slots.clear();
++    for (auto& handle : handles) {
++        auto memory = SharedMemory::map(WTF::move(handle), SharedMemory::Protection::ReadOnly);
++        if (!memory) {
++            m_slots.clear();
++            break;
++        }
++        m_slots.append(WTF::move(memory));
++    }
++    if (size != m_size || colour != m_colour) {
++        destroy();
++        m_failed = false; // a new size or colours: try again
++        m_size = size;
++        m_colour = colour;
++        setUsable(true);
++    }
++}
++
++// 3 buffers, else 2; each mapped once now, so a GPU without room shows up here
++bool RISCOSVideoOverlay::create()
++{
++    _kernel_swi_regs r;
++    r.r[0] = 5; // this task's handle
++    if (_kernel_swi(Wimp_ReadSysInfo, &r, &r))
++        return false;
++    int task = r.r[0];
++    int width = m_size.width(), height = m_size.height();
++    for (int banks = 3; banks >= 2; --banks) {
++        int selector[12] = {
++            1, width, height, 7, -1, // Log2BPP 7: planar
++            0, 0x2000 | ((m_colour & colourFull) ? 0 : 0x4000) | ((m_colour & colour709) ? 0x8000 : 0), // ModeFlags: YCbCr, video range, BT.709
++            3, yv12FourCC, // NColour
++            13, banks, // MinScreenBanks
++            -1
++        };
++        r.r[0] = reinterpret_cast<intptr_t>(selector);
++        r.r[1] = (width << 16) | height;
++        r.r[2] = 1; // must scale
++        r.r[3] = task;
++        if (_kernel_swi(m_swi[OVCreate], &r, &r)) {
++            if (logging())
++                fprintf(stderr, "Overlay: Create refused YV12 %dx%d\n", width, height);
++            return false;
++        }
++        m_id = r.r[0];
++        m_type = r.r[1] & 0xFF;
++        m_minWidth = r.r[2];
++        m_minHeight = r.r[3];
++        m_maxWidth = r.r[4];
++        m_maxHeight = r.r[5];
++        int mapped = 0;
++        for (; mapped < banks; ++mapped) {
++            r.r[0] = m_id;
++            r.r[1] = mapped;
++            if (_kernel_swi(m_swi[OVMap], &r, &r))
++                break;
++            r.r[0] = m_id;
++            r.r[1] = mapped;
++            _kernel_swi(m_swi[OVUnmap], &r, &r);
++        }
++        if (mapped == banks) {
++            m_banks = banks;
++            break;
++        }
++        r.r[0] = m_id;
++        _kernel_swi(m_swi[OVDestroy], &r, &r);
++        m_id = 0;
++    }
++    if (!m_id)
++        return false;
++    m_next = 0;
++    m_vsync = vsyncs() - 1; // "a vsync has passed since"
++    memset(m_placed, 0, sizeof(m_placed));
++    // under the desktop ("Z-Order", RISC OS on Linux's planes): shown where
++    // the desktop is the key colour, which the page paints itself there (so
++    // what the page draws over the video stays in front; VideoOverlay's own
++    // fill would cover that); windows in front don't matter then
++    if (m_tellUnderDesktop)
++        m_tellUnderDesktop(!m_type, keyColour);
++    if (logging()) {
++        fprintf(stderr, "Overlay: YV12 %dx%d, BT.%s %s range, %d buffers, %s, scales %dx%d to %dx%d\n", width, height,
++            (m_colour & colour709) ? "709" : "601", (m_colour & colourFull) ? "full" : "video", m_banks,
++            m_type == 0 ? "Z-Order" : m_type == 1 ? "Basic" : "type ?", m_minWidth, m_minHeight, m_maxWidth, m_maxHeight);
++    }
++    return true;
++}
++
++// The picture and the part of it seen, in the top-level window's work area
++// (OS units, y up), as riscos-gtk works it out (3.24.52-28)
++bool RISCOSVideoOverlay::workArea(const IntRect& target, const IntRect& clip, WorkArea& area)
++{
++    GtkWidget* toplevel = gtk_widget_get_toplevel(m_view);
++    GdkWindow* window = gtk_widget_get_window(m_view);
++    if (!toplevel || !window || !gtk_widget_get_realized(toplevel))
++        return false;
++    area.window = gdk_riscos_window_get_wimp_handle(gtk_widget_get_window(toplevel));
++    if (!area.window)
++        return false;
++    int scale = std::max(1, gtk_widget_get_scale_factor(m_view));
++    // the web view's own window may not start at the widget's top left
++    GtkAllocation allocation;
++    gtk_widget_get_allocation(m_view, &allocation);
++    int ox = gtk_widget_get_has_window(m_view) ? 0 : allocation.x, oy = gtk_widget_get_has_window(m_view) ? 0 : allocation.y;
++    auto point = [&](int x, int y, int& wx, int& wy) {
++        return gdk_riscos_window_to_work_area(window, ox + x / scale, oy + y / scale, &wx, &wy);
++    };
++    if (!point(target.x(), target.y(), area.x, area.y) || !point(clip.x(), clip.y(), area.x0, area.y1) || !point(clip.maxX(), clip.maxY(), area.x1, area.y0))
++        return false;
++    area.width = target.width();
++    area.height = target.height();
++    return true;
++}
++
++// Is anything in front of the picture (or the window not open)? Each
++// window's "behind" word is the window just in front of it (-1 at the front).
++bool RISCOSVideoOverlay::covered(const WorkArea& area)
++{
++    int state[9];
++    _kernel_swi_regs r;
++    state[0] = area.window;
++    r.r[1] = reinterpret_cast<intptr_t>(state);
++    if (_kernel_swi(Wimp_GetWindowState, &r, &r) || !(state[8] & (1 << 16))) {
++        fprintf(stderr, "Overlay: the window &%x isn't open\n", area.window);
++        return true;
++    }
++    int ox = state[1] - state[5], oy = state[4] - state[6]; // the screen's place of work area (0,0)
++    int sx0 = ox + area.x0, sx1 = ox + area.x1, sy0 = oy + area.y0, sy1 = oy + area.y1;
++    int handle = state[7];
++    for (int n = 0; handle != -1 && n < 256; ++n) {
++        int other[9];
++        other[0] = handle;
++        r.r[1] = reinterpret_cast<intptr_t>(other);
++        if (_kernel_swi(Wimp_GetWindowState, &r, &r))
++            return true; // can't tell: be safe
++        if ((other[8] & (1 << 16)) && other[1] < sx1 && other[3] > sx0 && other[2] < sy1 && other[4] > sy0) {
++            static int lastHandle;
++            if (handle != lastHandle) {
++                lastHandle = handle;
++                fprintf(stderr, "Overlay: window &%x (%d,%d to %d,%d, flags &%x) is in front of the picture (%d,%d to %d,%d)\n",
++                    handle, other[1], other[2], other[3], other[4], other[8], sx0, sy0, sx1, sy1);
++            }
++            return true;
++        }
++        handle = other[7];
++    }
++    return false;
++}
++
++// 1 placed, 0 outside its scaling limits, -1 an error
++int RISCOSVideoOverlay::place(const WorkArea& area)
++{
++    if ((m_minWidth && area.width < m_minWidth) || (m_minHeight && area.height < m_minHeight)
++        || (m_maxWidth && area.width > m_maxWidth) || (m_maxHeight && area.height > m_maxHeight))
++        return 0;
++    int want[9] = { area.window, area.width, area.height, area.x, area.y, area.x0, area.y0, area.x1, area.y1 };
++    if (!memcmp(want, m_placed, sizeof(want)))
++        return 1;
++    _kernel_swi_regs r;
++    if (m_placed[0] != area.window) {
++        r.r[0] = m_id;
++        r.r[1] = area.window;
++        if (_kernel_swi(m_swi[OVWindow], &r, &r))
++            return -1;
++    }
++    r.r[0] = m_id;
++    r.r[1] = area.width;
++    r.r[2] = area.height;
++    r.r[3] = (area.width << 16) | area.height;
++    if (_kernel_swi(m_swi[OVScale], &r, &r))
++        return -1;
++    r.r[0] = m_id;
++    r.r[1] = area.x;
++    r.r[2] = area.y;
++    r.r[3] = area.x0;
++    r.r[4] = area.y0;
++    r.r[5] = area.x1;
++    r.r[6] = area.y1;
++    if (_kernel_swi(m_swi[OVPosition], &r, &r))
++        return -1;
++    memcpy(m_placed, want, sizeof(want));
++    if (logging()) {
++        fprintf(stderr, "Overlay: %dx%d pixels at %d,%d in window &%x, seen %d,%d to %d,%d\n", area.width, area.height,
++            area.x, area.y, area.window, area.x0, area.y0, area.x1, area.y1);
++    }
++    return 1;
++}
++
++gboolean RISCOSVideoOverlay::coverTimerFired(gpointer data)
++{
++    auto* overlay = static_cast<RISCOSVideoOverlay*>(data);
++    if (!overlay->m_haveLast || overlay->m_failed) {
++        overlay->m_cover = 0;
++        return G_SOURCE_REMOVE;
++    }
++    if (overlay->covered(overlay->m_last))
++        return G_SOURCE_CONTINUE;
++    overlay->m_cover = 0;
++    overlay->setUsable(true); // frames may come again
++    return G_SOURCE_REMOVE;
++}
++
++void RISCOSVideoOverlay::startCoverTimer()
++{
++    if (!m_cover)
++        m_cover = g_timeout_add(250, coverTimerFired, this);
++}
++
++void RISCOSVideoOverlay::showFrame(unsigned slot, const IntRect& target, const IntRect& clip)
++{
++    if (m_failed || slot >= m_slots.size() || m_size.isEmpty())
++        return;
++    if (!findSWIs()) {
++        fail("the VideoOverlay module isn't loaded");
++        return;
++    }
++    WorkArea area;
++    if (!workArea(target, clip, area)) {
++        hide();
++        return;
++    }
++    m_last = area;
++    m_haveLast = true;
++    if (m_type && covered(area)) {
++        // a window or menu in front: the page draws the video until it goes
++        hide();
++        setUsable(false);
++        startCoverTimer();
++        return;
++    }
++    if (!m_id && !create()) {
++        fail("no overlay could be made");
++        return;
++    }
++    int placed = place(area);
++    if (placed < 0) {
++        fail("placing it failed");
++        return;
++    }
++    if (!placed) {
++        hide();
++        setUsable(false);
++        return;
++    }
++    // a switch happens at the next vsync: don't write into a buffer until one has passed
++    if (vsyncs() == m_vsync) {
++        m_skipped++;
++        return;
++    }
++    _kernel_swi_regs r;
++    r.r[0] = m_id;
++    r.r[1] = m_next;
++    if (_kernel_swi(m_swi[OVMap], &r, &r)) {
++        fail("MapBuffer failed");
++        return;
++    }
++    const int* planes = reinterpret_cast<const int*>(static_cast<intptr_t>(r.r[0]));
++    int width = m_size.width(), height = m_size.height();
++    size_t luma = static_cast<size_t>(width) * height;
++    const uint8_t* source = m_slots[slot]->span().data();
++    const uint8_t* from[3] = { source, source + luma, source + luma + luma / 4 };
++    const int fromPitch[3] = { width, width / 2, width / 2 };
++    const int rows[3] = { height, height / 2, height / 2 };
++    for (int p = 0; p < 3; ++p) {
++        uint8_t* to = reinterpret_cast<uint8_t*>(static_cast<intptr_t>(planes[p * 2]));
++        int toPitch = planes[p * 2 + 1];
++        for (int y = 0; y < rows[p]; ++y)
++            memcpy(to + static_cast<size_t>(y) * toPitch, from[p] + static_cast<size_t>(y) * fromPitch[p], fromPitch[p]);
++    }
++    r.r[0] = m_id;
++    r.r[1] = m_next;
++    _kernel_swi(m_swi[OVUnmap], &r, &r);
++    r.r[0] = m_id;
++    r.r[1] = m_next;
++    if (_kernel_swi(m_swi[OVDisplay], &r, &r)) {
++        fail("DisplayBuffer failed");
++        return;
++    }
++    m_vsync = vsyncs();
++    m_next = (m_next + 1) % m_banks;
++    m_frames++;
++    if (!m_shown) {
++        m_shown = true;
++        // GDK calls VideoOverlay_RedrawWindow in the window's redraw and
++        // update loops (riscos-gtk 3.24.52-28), and the area is redrawn
++        // once now so that it does it there (as Reel does)
++        GdkWindow* window = gtk_widget_get_window(m_view);
++        if (window && m_type) {
++            gdk_riscos_window_set_overlay(window, m_id);
++            gdk_window_invalidate_rect(window, nullptr, FALSE);
++        }
++        if (logging())
++            fprintf(stderr, "Overlay: showing\n");
++    }
++}
++
++} // namespace WebKit
++
++#endif // OS(RISCOS)
+diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Scripts/webkit/opaque_ipc_types.tracking.in webkitgtk-2.52.6/Source/WebKit/Scripts/webkit/opaque_ipc_types.tracking.in
+--- orig/webkitgtk-2.52.6/Source/WebKit/Scripts/webkit/opaque_ipc_types.tracking.in
++++ webkitgtk-2.52.6/Source/WebKit/Scripts/webkit/opaque_ipc_types.tracking.in
+@@ -543,3 +543,4 @@
+ [Legacy] StructureParam WebCore::CertificateInfo.certificateChain() Vector<Vector<uint8_t>>
+ [Legacy] MessageParam RiceBackend.SendData data WebCore::SharedMemory::Handle
+ [Legacy] MessageParam RiceBackendProxy.NotifyIncomingData data WebCore::SharedMemory::Handle
++[Legacy] MessageParam AcceleratedBackingStore.RiscosVideoBuffers handles Vector<WebCore::SharedMemory::Handle>
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/glib/UserAgentGLib.cpp webkitgtk-2.52.6/Source/WebCore/platform/glib/UserAgentGLib.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/platform/glib/UserAgentGLib.cpp
++++ webkitgtk-2.52.6/Source/WebCore/platform/glib/UserAgentGLib.cpp
+@@ -160,8 +160,32 @@
+     return userAgent;
+ }
+ 
++#if OS(RISCOS)
++// riscos: video calls on the web. Microsoft Teams supports Safari on macOS
++// (its last two versions) and Zoom's web client Safari on macOS; both turn
++// other WebKit browsers away (WebKitGTK's own string says X11 and Safari
++// "60.5"). This browser's WebRTC is WebKit's, as Safari's is, so they're
++// told it is Safari 27 on a Mac: their pages then take the paths written
++// for WebKit. The sign-in pages they send you to get the same string, so
++// that it doesn't change half way through signing in.
++static bool riscosNeedsSafariOnMac(const URL& url)
++{
++    auto host = url.host();
++    auto is = [&](ASCIILiteral domain) {
++        return host == domain || (host.length() > domain.length() && host.endsWith(domain) && host[host.length() - domain.length() - 1] == '.');
++    };
++    return is("teams.microsoft.com"_s) || is("teams.live.com"_s) || is("teams.cloud.microsoft"_s) || is("teams.microsoft.us"_s)
++        || is("login.microsoftonline.com"_s) || is("login.live.com"_s)
++        || is("zoom.us"_s) || is("zoom.com"_s) || is("zoomgov.com"_s);
++}
++#endif
++
+ String standardUserAgentForURL(const URL& url)
+ {
++#if OS(RISCOS)
++    if (riscosNeedsSafariOnMac(url))
++        return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15"_s;
++#endif
+     auto quirks = UserAgentQuirks::quirksForURL(url);
+     // The null string means we don't need a specific UA for the given URL.
+     // Note: UserAgentQuirks::NeedsUnbrandedUserAgent is implemented by simply
