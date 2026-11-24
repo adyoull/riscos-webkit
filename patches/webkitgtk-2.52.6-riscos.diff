@@ -21683,12 +21683,13 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp
 --- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp
 +++ webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp
-@@ -51,6 +51,28 @@
+@@ -51,6 +51,29 @@
  #include <drm_fourcc.h>
  #endif
  
 +#if OS(RISCOS)
 +#include "RISCOSGPUPresent.h"
++#include <kernel.h>
 +#include "RISCOSVideoGPU.h"
 +#include <gdk/gdkriscos.h>
 +// riscos: GDK's present hook for the pixel area (asked of riscos-gtk on
@@ -21712,7 +21713,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
  #if USE(GBM)
  #include <WebCore/DRMDeviceManager.h>
  #include <WebCore/GBMDevice.h>
-@@ -203,8 +225,21 @@
+@@ -203,8 +226,21 @@
  AcceleratedBackingStore::AcceleratedBackingStore(WebPageProxy& webPage)
      : m_webPage(webPage)
      , m_fenceMonitor([this] {
@@ -21736,7 +21737,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
      })
      , m_legacyMainFrameProcess(webPage.legacyMainFrameProcess())
  {
-@@ -212,6 +247,9 @@
+@@ -212,6 +248,9 @@
  
  AcceleratedBackingStore::~AcceleratedBackingStore()
  {
@@ -21746,7 +21747,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
      if (m_surfaceID) {
          if (RefPtr legacyMainFrameProcess = m_legacyMainFrameProcess.get())
              legacyMainFrameProcess->removeMessageReceiver(Messages::AcceleratedBackingStore::messageReceiverName(), m_surfaceID);
-@@ -272,12 +310,31 @@
+@@ -272,12 +311,31 @@
  
      if (auto* surface = this->surface()) {
          cairo_save(cr);
@@ -21778,7 +21779,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
          cairo_fill(cr);
          cairo_restore(cr);
      }
-@@ -617,8 +674,59 @@
+@@ -617,8 +675,59 @@
  {
  }
  
@@ -21838,7 +21839,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
  #if USE(CAIRO)
      m_surface = m_bitmap->createCairoSurface();
  #elif USE(SKIA)
-@@ -680,13 +788,21 @@
+@@ -680,13 +789,21 @@
          m_buffers.add(id, WTF::move(buffer));
  }
  
@@ -21860,7 +21861,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
          m_buffers.add(id, WTF::move(buffer));
  }
  
-@@ -721,6 +837,12 @@
+@@ -721,6 +838,12 @@
  
  void AcceleratedBackingStore::unrealize()
  {
@@ -21873,7 +21874,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
      m_committedBuffer = nullptr;
  
      if (m_gdkGLContext && m_gdkGLContext.get() == gdk_gl_context_get_current())
-@@ -796,6 +918,259 @@
+@@ -796,6 +919,303 @@
      return true;
  }
  
@@ -21957,6 +21958,14 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +    }
 +
 +    riscosSetPresentHook(window);
++    if (m_riscosVideoHidePending) {
++        m_riscosVideoHidePending = false;
++        if (m_riscosVideoGPU && m_riscosVideoGPU->shown()) {
++            WebCore::IntRect was = m_riscosVideoGPU->clip();
++            m_riscosVideoGPU->hide();
++            riscosVideoChanged(was);
++        }
++    }
 +    frameDone();
 +    return true;
 +}
@@ -22042,6 +22051,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +            riscosVideoChanged(before);
 +            return;
 +        }
++        m_riscosVideoHidePending = false;
 +        // GDK's update loop for it: the page there, then the video
 +        if (before != m_riscosVideoGPU->clip())
 +            riscosVideoChanged(before);
@@ -22053,11 +22063,11 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +
 +void AcceleratedBackingStore::riscosVideoHide()
 +{
-+    if (m_riscosVideoGPU && m_riscosVideoGPU->shown()) {
-+        WebCore::IntRect was = m_riscosVideoGPU->clip();
-+        m_riscosVideoGPU->hide();
-+        riscosVideoChanged(was);
-+    }
++    // the last picture stays until the page's next frame, which has the
++    // video drawn in again: hiding it now showed the gap in the page in
++    // between (a flicker each time the video went back into the page)
++    if (m_riscosVideoGPU && m_riscosVideoGPU->shown())
++        m_riscosVideoHidePending = true;
 +    if (m_riscosVideoOverlay)
 +        m_riscosVideoOverlay->hide();
 +}
@@ -22118,12 +22128,47 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +    int stride = 0;
 +    bool rgba = false;
 +    const void* pixels = m_committedBuffer->riscosPixels(stride, rgba);
-+    bool done = RISCOSGPUPresent::present(pixels, stride, m_committedBuffer->riscosSize().width(), m_committedBuffer->riscosSize().height(), rgba, rects, count);
-+    // then the video over its part of the page (RISCOSVideoGPU.h)
-+    if (done && m_riscosVideoGPU && m_riscosVideoGPU->shown() && !m_riscosVideoGPU->present(rects, count)) {
-+        // (the page's part is shown): the video again with its next frame
-+        m_riscosVideoGPU->hide();
-+    }
++    // the page round the video, never under it: the page there has no
++    // picture (the GPU video layer has it), and copying it first showed
++    // that gap for a moment each time the page changed (the video flickered)
++    bool video = m_riscosVideoGPU && m_riscosVideoGPU->shown();
++    bool done;
++    if (video) {
++        // the copies start just after the screen's vertical blank, so a
++        // video picture isn't shown half old and half new (tearing);
++        // WEBKIT_VIDEO_VSYNC=0: at once
++        static const bool vsync = [] {
++            const char* value = getenv("WEBKIT_VIDEO_VSYNC");
++            return !(value && !strcmp(value, "0"));
++        }();
++        if (vsync)
++            _kernel_osbyte(19, 0, 0);
++        WebCore::IntRect hole = m_riscosVideoGPU->clip();
++        Vector<RISCOSPresentRect, 32> around;
++        for (int i = 0; i < count; ++i) {
++            const auto& rect = rects[i];
++            WebCore::IntRect source(rect.srcX, rect.srcY, rect.width, rect.height);
++            WebCore::IntRect cut = intersection(source, hole);
++            if (cut.isEmpty()) {
++                around.append(rect);
++                continue;
++            }
++            // up to four pieces: above, below, left and right of the hole
++            auto add = [&](const WebCore::IntRect& piece) {
++                if (!piece.isEmpty())
++                    around.append({ rect.dstX + piece.x() - source.x(), rect.dstY + piece.y() - source.y(), piece.width(), piece.height(), piece.x(), piece.y() });
++            };
++            add({ source.x(), source.y(), source.width(), cut.y() - source.y() });
++            add({ source.x(), cut.maxY(), source.width(), source.maxY() - cut.maxY() });
++            add({ source.x(), cut.y(), cut.x() - source.x(), cut.height() });
++            add({ cut.maxX(), cut.y(), source.maxX() - cut.maxX(), cut.height() });
++        }
++        done = RISCOSGPUPresent::present(pixels, stride, m_committedBuffer->riscosSize().width(), m_committedBuffer->riscosSize().height(), rgba, around.span().data(), around.size());
++        // then the video in the hole (RISCOSVideoGPU.h)
++        if (done && !m_riscosVideoGPU->present(rects, count))
++            done = RISCOSGPUPresent::present(pixels, stride, m_committedBuffer->riscosSize().width(), m_committedBuffer->riscosSize().height(), rgba, rects, count);
++    } else
++        done = RISCOSGPUPresent::present(pixels, stride, m_committedBuffer->riscosSize().width(), m_committedBuffer->riscosSize().height(), rgba, rects, count);
 +    if (!done)
 +        m_riscosPresentHook = false; // GDK has forgotten it
 +    return done;
@@ -22133,7 +22178,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
  #if USE(GTK4)
  bool AcceleratedBackingStore::snapshot(GtkSnapshot* gtkSnapshot)
  {
-@@ -812,6 +1187,11 @@
+@@ -812,6 +1232,11 @@
  #else
  bool AcceleratedBackingStore::paint(cairo_t* cr, const IntRect& clipRect)
  {
@@ -23044,7 +23089,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
      };
  
      WeakPtr<WebPageProxy> m_webPage;
-@@ -250,6 +291,17 @@
+@@ -250,6 +291,18 @@
      RefPtr<Buffer> m_committedBuffer;
      Rects m_pendingDamageRects;
      HashMap<uint64_t, RefPtr<Buffer>> m_buffers;
@@ -23056,6 +23101,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +    std::unique_ptr<RISCOSVideoOverlay> m_riscosVideoOverlay;
 +    std::unique_ptr<RISCOSVideoGPU> m_riscosVideoGPU;
 +    bool m_riscosVideoGPUFailed { false };
++    bool m_riscosVideoHidePending { false };
 +    std::optional<bool> m_riscosVideoToldUsable;
 +    bool m_riscosPresentHook { false };
 +#endif
