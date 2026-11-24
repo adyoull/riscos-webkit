@@ -8721,7 +8721,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h webkitgtk-2.52.6/Source/WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,104 @@
 +/*
 + * Copyright (C) 2026 Andrew Youll
 + *
@@ -8764,9 +8764,11 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/riscos/Platform
 +// GPU nothing changes: OpenGL in software would be slower than cairo.
 +//
 +// MiniBrowser$GPU (a system variable, read once by each task):
-+//   unset   never use the GPU (the default from 0.0.0.22: see below)
-+//   on      pages that ask for layers (3D transforms, some animations)
-+//           are put together by the GPU, the rest painted as before
++//   off     never use the GPU (the default from 0.0.0.22 to 0.0.0.80)
++//   on      (and unset, from 0.0.0.81) pages that ask for layers (3D
++//           transforms, some animations, a playing video) are put together
++//           by the GPU, the rest painted as before; a video can then go to
++//           the hardware overlay (GPUModeRISCOS.cpp)
 +//   always  every page is put together by the GPU
 +//   force   as always, and even when riscos-mesa would draw in software
 +//           (for testing where there is no GPU)
@@ -20206,8 +20208,8 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
 +    r.r[1] = icu_area_number;
 +    _kernel_swi(OS_DynamicArea, &r, &r);
 +    icu_area = NULL;
- }
- 
++}
++
 +/* What happened, in <Wimp$ScrapDir>.MiniBrowser.ICU (one line per task):
 +   before main there's no Log yet. */
 +static void icu_note(const char *what, unsigned n)
@@ -20369,9 +20371,9 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
 +        fprintf(f, "%u %s\n", (unsigned) r.r[0], what);
 +        fclose(f);
 +    }
-+}
+ }
 +#endif
-+
+ 
  int main(int argc, char *argv[])
  {
 +#ifdef __riscos__
@@ -20403,7 +20405,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
  #endif
  
      GOptionContext *context = g_option_context_new(NULL);
-@@ -1003,14 +1564,57 @@
+@@ -1003,14 +1564,69 @@
  #if !GTK_CHECK_VERSION(3, 98, 0)
      g_option_context_add_group(context, gtk_get_option_group(TRUE));
  #endif
@@ -20427,10 +20429,11 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
 +       uncaught JavaScript errors) go to the web task's log */
 +    if (getenv("WEBKIT_CONSOLE_LOG"))
 +        webkit_settings_set_enable_write_console_messages_to_stdout(webkitSettings, TRUE);
-+    /* riscos: with *Set MiniBrowser$GPU on (pages that ask for layers) or
-+       always (every page), and a GPU (RISC3D has a driver), WebKit's
-+       compositor uses it. Otherwise pages are painted by the processor
-+       into shared memory: the default, as it was faster on a Pi 4.
++    /* riscos: with a GPU (RISC3D has a driver) WebKit's compositor uses it
++       for pages that ask for layers (MiniBrowser$GPU unset or on: the
++       default from 0.0.0.81, so that a video can go to the overlay) or
++       for every page (always). With MiniBrowser$GPU off, or no GPU, pages
++       are painted by the processor into shared memory.
 +       (WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h) */
 +    {
 +        extern int riscos_webkit_gpu_mode(void);
@@ -20439,7 +20442,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
 +            gpu == 2 ? WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS
 +            : gpu == 1 ? WEBKIT_HARDWARE_ACCELERATION_POLICY_ON_DEMAND
 +            : WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER);
-+        g_printerr("GPU: %s\n", gpu == 2 ? "every page is put together by the GPU" : gpu == 1 ? "pages that ask for layers are put together by the GPU" : "not used (MiniBrowser$GPU not on, or no RISC3D driver): pages are painted by the processor");
++        g_printerr("GPU: %s\n", gpu == 2 ? "every page is put together by the GPU" : gpu == 1 ? "pages that ask for layers are put together by the GPU" : "not used (MiniBrowser$GPU off, or no RISC3D driver): pages are painted by the processor");
 +    }
 +    /* riscos: the person's Choices (text size, pictures, JavaScript, pop-ups) */
 +    browser_choices_init(webkitSettings);
@@ -20455,6 +20458,17 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
 +            const char *identifier = webkit_feature_get_identifier(feature);
 +            if (!g_strcmp0(identifier, "ScreenCaptureEnabled") || !g_strcmp0(identifier, "ScreenCapture"))
 +                webkit_settings_set_feature_enabled(webkitSettings, feature, TRUE);
++            /* riscos: the compositor redraws only what changed since the
++               buffer it draws into was last used, and only those rows are
++               read back from the GPU (AcceleratedSurface.cpp). Off in
++               WebKit by default: every frame was composited whole and read
++               back whole (on RISC OS on Linux 1536x819 took 46-63 ms, so a
++               page that moves anything managed 15-20 frames a second).
++               *Set WEBKIT_DAMAGE_COMPOSITING 0 turns it off. */
++            if (!g_strcmp0(identifier, "UseDamagingInformationForCompositing")) {
++                const char *damage = g_getenv("WEBKIT_DAMAGE_COMPOSITING");
++                webkit_settings_set_feature_enabled(webkitSettings, feature, !(damage && !strcmp(damage, "0")));
++            }
 +        }
 +        webkit_feature_list_unref(features);
 +    }
@@ -20462,7 +20476,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
  
      if (!addSettingsGroupToContext(context, webkitSettings))
          g_clear_object(&webkitSettings);
-@@ -1058,7 +1662,14 @@
+@@ -1058,7 +1674,14 @@
          return 0;
      }
  
@@ -21165,7 +21179,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/accessibility/riscos/Accessibilit
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/riscos/GPUModeRISCOS.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/riscos/GPUModeRISCOS.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/riscos/GPUModeRISCOS.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/riscos/GPUModeRISCOS.cpp
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,63 @@
 +/*
 + * riscos: MiniBrowser$GPU, read once by each task (PlatformDisplayRISCOS.h
 + * says what the settings do). Out of line, so that the files that only
@@ -21193,17 +21207,25 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/riscos/GPUModeR
 +{
 +    static int mode = -1;
 +    if (mode < 0) {
-+        // getenv gives UnixLib's one buffer for a RISC OS variable: used at once.
++        // getenv gives UnixLib's one buffer for a RISC OS variable: copied
++        // at once (the calls below reuse it; the Log showed it empty).
 +        //
-+        // Off unless asked for (from 0.0.0.22). Measured on a Pi 4 under
-+        // RISC OS on Linux with Linux3D (0.0.0.21's GPU test page): 25.5
-+        // frames a second for moving boxes and 23.5 for scrolling through
-+        // the GPU, 34.0 and 34.3 painted by the processor. Reading each
-+        // frame back (16 ms for 1020x663) costs more than the GPU saves.
-+        const char* setting = getenv("MiniBrowser$GPU");
-+        bool on = setting && (!strcmp(setting, "on") || !strcmp(setting, "1"));
-+        bool force = setting && !strcmp(setting, "force");
-+        bool always = force || (setting && !strcmp(setting, "always"));
++        // From 0.0.0.81 unset means "on" (the owner's choice, 24 Nov): pages
++        // that ask for layers, a playing video among them, are put
++        // together by the GPU, so the video can go to the hardware overlay
++        // (on RISC OS on Linux, painted by the processor it was jerky: 7%
++        // late, no overlay). Plain pages are still painted by the processor,
++        // which was faster for them (0.0.0.21, Pi 4 under RISC OS on Linux:
++        // 34 frames a second against 25 through the GPU, from reading each
++        // frame back). "off" (or 0) is the old default.
++        char setting[16] = "on";
++        if (const char* value = getenv("MiniBrowser$GPU"); value && *value) {
++            strncpy(setting, value, sizeof setting - 1);
++            setting[sizeof setting - 1] = 0;
++        }
++        bool on = !strcmp(setting, "on") || !strcmp(setting, "1");
++        bool force = !strcmp(setting, "force");
++        bool always = force || !strcmp(setting, "always");
 +        bool off = !on && !always;
 +        // &30A0 is EGL_OPENGL_ES_API; 1 is RISCOS_MESA_RISC3D (EGL/eglext_riscos.h)
 +        int picked = off ? -1 : riscos_mesa_pick_renderer(0x30A0, 2, 0);
@@ -21482,7 +21504,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
      if (!buffer) {
          WTFLogAlways("Failed to allocate shared memory buffer of size %dx%d", size.width(), size.height());
          return nullptr;
-@@ -499,21 +592,82 @@
+@@ -499,21 +592,83 @@
  {
      glGenRenderbuffers(1, &m_colorBuffer);
      glBindRenderbuffer(GL_RENDERBUFFER, m_colorBuffer);
@@ -21537,7 +21559,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
 +    // GL_PACK_ROW_LENGTH); the rest still holds what it had. The page is
 +    // drawn turned over (shouldPaintMirrored), so GL's row y is the
 +    // buffer's row y, top first. TEMPORARY: the time it takes, in the log.
-+    static unsigned frames, rows, us;
++    static unsigned frames, rows, us, partial;
 +    auto start = MonotonicTime::now();
 +    int width = m_bitmap->size().width(), height = m_bitmap->size().height();
 +    int top = 0, bottom = height;
@@ -21545,6 +21567,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
 +        glFinish();
 +    else {
 +        if (m_riscosDrawn) {
++            partial++;
 +            IntRect drawn = intersection(*m_riscosDrawn, IntRect({ }, m_bitmap->size()));
 +            top = drawn.y();
 +            bottom = drawn.maxY();
@@ -21556,8 +21579,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
 +    rows += bottom > top ? bottom - top : 0;
 +    us += static_cast<unsigned>((MonotonicTime::now() - start).microseconds());
 +    if (frames == 200) {
-+        WTFLogAlways("GPU %s: %u frames of %dx%d, %u rows each, %.2f ms each", m_riscosImage ? "finish" : "read back", frames, width, height, rows / frames, us / 1000.0 / frames);
-+        frames = rows = us = 0;
++        WTFLogAlways("GPU %s: %u frames of %dx%d, %u rows each, %.2f ms each (%u with the damage known, the rest whole)", m_riscosImage ? "finish" : "read back", frames, width, height, rows / frames, us / 1000.0 / frames, partial);
++        frames = rows = us = partial = 0;
 +    }
 +#else
      glReadPixels(0, 0, m_bitmap->size().width(), m_bitmap->size().height(), GL_BGRA, GL_UNSIGNED_BYTE, m_bitmap->mutableSpan().data());
@@ -21565,7 +21588,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
      RenderTargetShareableBuffer::didRenderFrame(WTF::move(damageRects));
  }
  
-@@ -1076,6 +1230,12 @@
+@@ -1076,6 +1231,12 @@
      // For now, we use bounding box damage for render target damage, as its only 2 consumers so far
      // (CoordinatedBackingStore & ThreadedCompositor) only fetch bounds. Thus having damage with
      // better resolution is pointless as the bounds are the same in such case.
@@ -21578,7 +21601,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
      m_target->setDamage(Damage(m_swapChain.size(), Damage::Mode::BoundingBox));
      if (m_frameDamage) {
          damageRects = m_frameDamage->rects();
-@@ -1113,6 +1273,27 @@
+@@ -1113,6 +1274,27 @@
  }
  #endif
  
@@ -25186,3 +25209,122 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/html/HTMLMediaElement.cpp webkitg
  
      m_temporarilyAllowingInlinePlaybackAfterFullscreen = false;
  
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/PlatformDisplaySkia.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/PlatformDisplaySkia.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/PlatformDisplaySkia.cpp
++++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/PlatformDisplaySkia.cpp
+@@ -278,8 +278,82 @@
+ };
+ #endif
+ 
++#if OS(RISCOS)
++} // namespace WebCore
++#include <stdio.h>
++#if USE(LIBEPOXY)
++#include <epoxy/gl.h>
++#else
++#include <GLES2/gl2.h>
++#endif
++#include <skia/core/SkCanvas.h>
++#include <wtf/Threading.h>
++namespace WebCore {
++
++// riscos: Skia paints tiles into textures on threads of their own, and the
++// compositor draws those textures with its own context, so every one of
++// these contexts must see the others' objects. Where RISC3D's driver can't
++// do that (RISC OS on Linux with RISC3D 0.05 and Linux3D, although
++// r3d_can_share() says it can), a painting thread got no surface for the
++// tile and the web task crashed (SkSurface::getCanvas, then
++// completePainting). So the first time a Skia context is asked for, a
++// texture is made in this thread's context and wrapped as a surface from
++// another thread's context, as tile painting does. If that fails Skia gets
++// no context: tiles and canvases are painted by the processor and still
++// put together by the GPU (every caller checks for null, or only runs for
++// GPU-made images, which then never exist).
++static thread_local bool s_riscosProbing;
++
++static bool riscosSkiaContextsShare(PlatformDisplay& display)
++{
++    static int state = -1; // -1 not yet, 0 no, 1 yes
++    if (state >= 0 || s_riscosProbing)
++        return state != 0;
++    s_riscosProbing = true;
++    bool result = false;
++    unsigned texture = 0;
++    auto* context = display.skiaGLContext();
++    if (context && context->makeContextCurrent()) {
++        glGenTextures(1, &texture);
++        glBindTexture(GL_TEXTURE_2D, texture);
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++        glFinish();
++        Thread::create("Skia probe"_s, [&display, texture, &result] {
++            s_riscosProbing = true;
++            if (auto* other = display.skiaGLContext(); other && other->makeContextCurrent()) {
++                GrGLTextureInfo info;
++                info.fTarget = GL_TEXTURE_2D;
++                info.fID = texture;
++                info.fFormat = GL_RGBA8;
++                auto backendTexture = GrBackendTextures::MakeGL(64, 64, skgpu::Mipmapped::kNo, info);
++                auto surface = SkSurfaces::WrapBackendTexture(display.skiaGrContext(), backendTexture, kTopLeft_GrSurfaceOrigin, 0, kRGBA_8888_SkColorType, SkColorSpace::MakeSRGB(), nullptr);
++                if (surface && surface->getCanvas()) {
++                    surface->getCanvas()->clear(SK_ColorWHITE);
++                    if (auto* grContext = display.skiaGrContext())
++                        grContext->flushAndSubmit(surface.get(), GrSyncCpu::kYes);
++                    result = true;
++                }
++            }
++            s_skiaGLContext = nullptr; // this thread's (clearSkiaGLContext is private)
++        })->waitForCompletion();
++        context->makeContextCurrent();
++        glDeleteTextures(1, &texture);
++    }
++    state = result ? 1 : 0;
++    s_riscosProbing = false;
++    fprintf(stderr, "GPU: %s\n", result ? "Skia's contexts share textures: tiles are painted by the GPU" : "Skia's contexts can't share textures: tiles are painted by the processor, put together by the GPU");
++    if (!result)
++        s_skiaGLContext = nullptr;
++    return result;
++}
++#endif
++
+ GLContext* PlatformDisplay::skiaGLContext()
+ {
++#if OS(RISCOS)
++    if (!riscosSkiaContextsShare(*this))
++        return nullptr;
++#endif
+ #if PLATFORM(GTK) || PLATFORM(WPE) || (PLATFORM(PLAYSTATION) && !USE(COORDINATED_GRAPHICS))
+     if (!s_skiaGLContext) {
+         s_skiaGLContext = SkiaGLContext::create(*this);
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedTileBuffer.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedTileBuffer.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedTileBuffer.cpp
++++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedTileBuffer.cpp
+@@ -181,7 +181,8 @@
+     if (m_surface)
+         return true;
+ 
+-    if (!PlatformDisplay::sharedDisplay().skiaGLContext()->makeContextCurrent())
++    auto* glContext = PlatformDisplay::sharedDisplay().skiaGLContext();
++    if (!glContext || !glContext->makeContextCurrent())
+         return false;
+ 
+     GrGLTextureInfo externalTexture;
+@@ -209,11 +210,18 @@
+         SkColorSpace::MakeSRGB(),
+         &properties);
+ 
+-    return true;
++    // riscos (and anywhere): no surface (a painting thread's context can't
++    // see the texture) means no canvas, not a crash in canvas()
++    return !!m_surface;
+ }
+ 
+ void CoordinatedAcceleratedTileBuffer::completePainting()
+ {
++    // riscos (and anywhere): no surface was made (tryEnsureSurface failed)
++    if (!m_surface) {
++        CoordinatedTileBuffer::completePainting();
++        return;
++    }
+     auto* recordingContext = m_surface->recordingContext();
+     auto* grContext = recordingContext ? recordingContext->asDirectContext() : nullptr;
+     if (!grContext) {
