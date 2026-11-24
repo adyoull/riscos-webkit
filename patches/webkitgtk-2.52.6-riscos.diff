@@ -19552,7 +19552,24 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
  #include <gst/gst.h>
  #endif
  
-@@ -96,7 +106,22 @@
+@@ -47,7 +57,16 @@
+ 
+ static const gchar **uriArguments = NULL;
+ static const gchar **ignoreHosts = NULL;
++#ifdef __riscos__
++/* riscos: videos may start themselves with sound, as in the other
++   browsers people use with YouTube (with "without sound", YouTube's
++   desktop site never started a video it resumed part way through: WebKit
++   paused it once it knew the video had sound, and refused YouTube's
++   play). --autoplay-policy still chooses. */
++static WebKitAutoplayPolicy autoplayPolicy = WEBKIT_AUTOPLAY_ALLOW;
++#else
+ static WebKitAutoplayPolicy autoplayPolicy = WEBKIT_AUTOPLAY_ALLOW_WITHOUT_SOUND;
++#endif
+ static GdkRGBA *backgroundColor;
+ static gboolean editorMode;
+ static const char *sessionFile;
+@@ -96,7 +115,22 @@
  
  static WebKitWebView *createBrowserTab(BrowserWindow *window, WebKitSettings *webkitSettings, WebKitUserContentManager *userContentManager, WebKitWebsitePolicies *defaultWebsitePolicies)
  {
@@ -19576,7 +19593,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
          "web-context", browser_window_get_web_context(window),
  #if GTK_CHECK_VERSION(3, 98, 0)
          "network-session", browser_window_get_network_session(window),
-@@ -107,6 +132,12 @@
+@@ -107,6 +141,12 @@
          "website-policies", defaultWebsitePolicies,
          NULL));
  
@@ -19589,7 +19606,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
      if (editorMode)
          webkit_web_view_set_editable(webView, TRUE);
  
-@@ -646,7 +677,13 @@
+@@ -646,7 +686,13 @@
  
      path = webkit_uri_scheme_request_get_path(request);
      if (!g_strcmp0(path, "minibrowser")) {
@@ -19604,7 +19621,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
              webkit_get_major_version(),
              webkit_get_minor_version(),
              webkit_get_micro_version());
-@@ -655,6 +692,59 @@
+@@ -655,6 +701,59 @@
  
          webkit_uri_scheme_request_finish(request, stream, streamLength, "text/html");
          g_object_unref(stream);
@@ -19664,7 +19681,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
      } else if (!g_strcmp0(path, "data"))
          aboutDataHandleRequest(request);
      else if (!g_strcmp0(path, "itp"))
-@@ -729,9 +819,99 @@
+@@ -729,9 +828,99 @@
      g_main_loop_quit(data->mainLoop);
  }
  
@@ -19764,7 +19781,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
          "win.reload", "F5", "<Ctrl>R", NULL,
          "win.reload-no-cache", "<Ctrl>F5", "<Ctrl><Shift>R", NULL,
          "win.toggle-inspector", "<Ctrl><Shift>I", "F12", NULL,
-@@ -750,13 +930,75 @@
+@@ -750,12 +939,74 @@
          "win.quit", "<Ctrl>Q", NULL,
          "find.next", "F3", "<Ctrl>G", NULL,
          "find.previous", "<Shift>F3", "<Ctrl><Shift>G", NULL,
@@ -19783,8 +19800,8 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
 +    g_action_map_add_action(G_ACTION_MAP(application), G_ACTION(preferences));
 +    g_object_unref(preferences);
 +#endif
- }
- 
++}
++
 +#ifdef __riscos__
 +#include <kernel.h>
 +
@@ -19824,7 +19841,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
 +        }
 +    }
 +    return __real__kernel_swi(number, in, out);
-+}
+ }
 +#endif
 +
 +#ifdef __riscos__
@@ -19836,11 +19853,10 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
 +    return G_SOURCE_REMOVE;
 +}
 +#endif
-+
+ 
  static void colorSchemeChanged(GtkSettings *settings)
  {
-     gboolean useDarkMode = g_settings_get_enum(interfaceSettings, "color-scheme") == 1;
-@@ -882,6 +1124,21 @@
+@@ -882,6 +1133,21 @@
          g_type_class_unref(enumClass);
      }
  
@@ -19862,7 +19878,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
      if (cookiesFile && !webkit_web_context_is_ephemeral(webContext)) {
          WebKitCookieManager *cookieManager = webkit_web_context_get_cookie_manager(webContext);
          WebKitCookiePersistentStorage storageType = g_str_has_suffix(cookiesFile, ".txt") ? WEBKIT_COOKIE_PERSISTENT_STORAGE_TEXT : WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE;
-@@ -895,6 +1152,12 @@
+@@ -895,6 +1161,12 @@
      webkit_web_context_register_uri_scheme(webContext, BROWSER_ABOUT_SCHEME, (WebKitURISchemeRequestCallback)aboutURISchemeRequestCallback, NULL, NULL);
  
      WebKitUserContentManager *userContentManager = webkit_user_content_manager_new();
@@ -19875,7 +19891,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
      WebKitWebsiteDataManager *dataManager;
  #if GTK_CHECK_VERSION(3, 98, 0)
      dataManager = webkit_network_session_get_website_data_manager(networkSession);
-@@ -945,6 +1208,24 @@
+@@ -945,6 +1217,24 @@
          browser_window_set_background_color(mainWindow, backgroundColor);
  
      GtkWidget *firstTab = NULL;
@@ -19900,7 +19916,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
      if (uriArguments) {
          int i;
  
-@@ -964,6 +1245,13 @@
+@@ -964,6 +1254,13 @@
          firstTab = GTK_WIDGET(webView);
  
          if (!editorMode) {
@@ -19914,7 +19930,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
              if (sessionFile)
                  browser_window_load_session(mainWindow, sessionFile);
              else if (!automationMode) {
-@@ -984,10 +1272,268 @@
+@@ -984,10 +1281,268 @@
  
      gtk_widget_grab_focus(firstTab);
      gtk_widget_show(GTK_WIDGET(mainWindow));
@@ -19999,8 +20015,8 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
 +    r.r[1] = icu_area_number;
 +    _kernel_swi(OS_DynamicArea, &r, &r);
 +    icu_area = NULL;
-+}
-+
+ }
+ 
 +/* What happened, in <Wimp$ScrapDir>.MiniBrowser.ICU (one line per task):
 +   before main there's no Log yet. */
 +static void icu_note(const char *what, unsigned n)
@@ -20129,7 +20145,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
 +            g_free(given[i]);
 +    }
 +    g_free(given);
- }
++}
 +#endif
 +
 +#ifdef __riscos__
@@ -20164,7 +20180,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
 +    }
 +}
 +#endif
- 
++
  int main(int argc, char *argv[])
  {
 +#ifdef __riscos__
@@ -20183,7 +20199,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
  #if ENABLE_DEVELOPER_MODE
      g_setenv("WEBKIT_INJECTED_BUNDLE_PATH", WEBKIT_INJECTED_BUNDLE_PATH, FALSE);
  #endif
-@@ -996,6 +1542,12 @@
+@@ -996,6 +1551,12 @@
      gtk_init();
  #else
      gtk_init(&argc, &argv);
@@ -20196,7 +20212,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
  #endif
  
      GOptionContext *context = g_option_context_new(NULL);
-@@ -1003,14 +1555,57 @@
+@@ -1003,14 +1564,57 @@
  #if !GTK_CHECK_VERSION(3, 98, 0)
      g_option_context_add_group(context, gtk_get_option_group(TRUE));
  #endif
@@ -20255,7 +20271,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
  
      if (!addSettingsGroupToContext(context, webkitSettings))
          g_clear_object(&webkitSettings);
-@@ -1058,7 +1653,14 @@
+@@ -1058,7 +1662,14 @@
          return 0;
      }
  
@@ -24860,3 +24876,72 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoGPU.cpp w
 +} // namespace WebKit
 +
 +#endif // OS(RISCOS)
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/html/HTMLMediaElement.cpp webkitgtk-2.52.6/Source/WebCore/html/HTMLMediaElement.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/html/HTMLMediaElement.cpp
++++ webkitgtk-2.52.6/Source/WebCore/html/HTMLMediaElement.cpp
+@@ -26,6 +26,8 @@
+ 
+ #include "config.h"
+ #include "HTMLMediaElement.h"
++#include <stdio.h>
++#include <stdlib.h>
+ 
+ #if ENABLE(VIDEO)
+ 
+@@ -1284,6 +1286,23 @@
+     checkForAudioAndVideo();
+ }
+ 
++#if OS(RISCOS)
++// riscos: what a page does with its video and what it is told (with
++// WEBKIT_MSE_LOG=1), to see why a page doesn't start a video
++static bool riscosMediaLog()
++{
++    static int on = -1;
++    if (on < 0) {
++        const char* value = getenv("WEBKIT_MSE_LOG");
++        on = value && *value == '1';
++    }
++    return on;
++}
++#define RISCOS_MEDIA_LOG(...) do { if (riscosMediaLog()) { fprintf(stderr, "Element: " __VA_ARGS__); fputc('\n', stderr); } } while (0)
++#else
++#define RISCOS_MEDIA_LOG(...) do { } while (0)
++#endif
++
+ void HTMLMediaElement::scheduleEvent(const AtomString& eventName)
+ {
+     scheduleEvent(Event::create(eventName, Event::CanBubble::No, Event::IsCancelable::Yes));
+@@ -1291,6 +1310,8 @@
+ 
+ void HTMLMediaElement::scheduleEvent(Ref<Event>&& event)
+ {
++    if (event->type() != eventNames().timeupdateEvent && event->type() != eventNames().progressEvent)
++        RISCOS_MEDIA_LOG("event %s at %.3f s, ready state %d, %s%s", event->type().string().utf8().data(), currentTime(), static_cast<int>(m_readyState), paused() ? "paused" : "playing", seeking() ? ", seeking" : "");
+     queueCancellableTaskToDispatchEvent(*this, TaskSource::MediaElement, m_asyncEventsCancellationGroup, WTF::move(event));
+ }
+ 
+@@ -4434,6 +4455,7 @@
+ 
+     Ref mediaSession = this->mediaSession();
+     auto permitted = mediaSession->playbackStateChangePermitted(MediaPlaybackState::Playing);
++    RISCOS_MEDIA_LOG("play() asked at %.3f s (%s, ready state %d)%s", currentTime(), permitted ? "permitted" : "NOT permitted", static_cast<int>(m_readyState), processingUserGestureForMedia() ? " with a user gesture" : "");
+     if (!permitted) {
+         if (permitted.error() == MediaPlaybackDenialReason::UserGestureRequired)
+             setAutoplayEventPlaybackState(AutoplayEventPlaybackState::PreventedAutoplay);
+@@ -4466,6 +4488,7 @@
+     HTMLMEDIAELEMENT_RELEASE_LOG(PLAY);
+ 
+     auto permitted = protectedMediaSession()->playbackStateChangePermitted(MediaPlaybackState::Playing);
++    RISCOS_MEDIA_LOG("play (internal) at %.3f s (%s)", currentTime(), permitted ? "permitted" : "NOT permitted");
+     if (!permitted) {
+         ERROR_LOG(LOGIDENTIFIER, "playback not permitted: ", permitted.error());
+         if (permitted.error() == MediaPlaybackDenialReason::UserGestureRequired)
+@@ -4565,6 +4588,7 @@
+ void HTMLMediaElement::pause()
+ {
+     HTMLMEDIAELEMENT_RELEASE_LOG(PAUSE);
++    RISCOS_MEDIA_LOG("pause() asked at %.3f s", currentTime());
+ 
+     m_temporarilyAllowingInlinePlaybackAfterFullscreen = false;
+ 
