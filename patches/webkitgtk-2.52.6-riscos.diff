@@ -6794,7 +6794,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
-@@ -0,0 +1,1519 @@
+@@ -0,0 +1,1682 @@
 +/*
 + * Copyright (C) 2026 Andrew Youll
 + *
@@ -6840,11 +6840,14 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +#include "SourceBufferPrivate.h"
 +#include "SourceBufferPrivateClient.h"
 +#include "VideoTrackPrivate.h"
++#include <pthread.h>
 +#include <reelcore.h>
 +#include <stdio.h>
 +#include <stdlib.h>
++#include <string.h>
 +#include <wtf/Lock.h>
 +#include <wtf/MainThread.h>
++#include <wtf/Seconds.h>
 +#include <wtf/NativePromise.h>
 +#include <wtf/NeverDestroyed.h>
 +#include <wtf/text/CString.h>
@@ -7934,12 +7937,138 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +        return;
 +    }
 +    MSE_LOG("reelcore opened (video %u samples, sound %u)", video->samples(), audio ? audio->samples() : 0);
++    startDecodeThread();
++}
++
++// riscos: reelcore_update() on a thread of its own (MediaPlayerPrivateReelMSE.h).
++// Its results come to the main thread as events, taken at the next tick;
++// frames go straight to the GPU video layer or overlay from the thread.
++// WEBKIT_MEDIA_THREAD=0: decoded at the main thread's ticks, as before.
++enum : unsigned {
++    DecodeEventReady = 1,
++    DecodeEventFrame = 2, // a frame for the compositor
++    DecodeEventEnd = 4,
++    DecodeEventFailed = 8,
++};
++
++static bool decodeThreadWanted()
++{
++    static const bool wanted = [] {
++        const char* value = getenv("WEBKIT_MEDIA_THREAD");
++        return !(value && !strcmp(value, "0"));
++    }();
++    return wanted;
++}
++
++void MediaPlayerPrivateReelMSE::startDecodeThread()
++{
++    if (m_decodeThread || !m_core || !decodeThreadWanted())
++        return;
++    m_decodeStop = false;
++    m_decodeEvents = 0;
++    m_decodeWaitReady = false;
++    m_threadPlaying = !m_paused;
++#if USE(COORDINATED_GRAPHICS)
++    m_threadMayOverlay = m_canRenderingBeAccelerated;
++#endif
++    m_decodeThread = Thread::create("Reel decoder"_s, [this] {
++        decodeThreadLoop();
++    }, ThreadType::Audio, Thread::QOS::UserInteractive);
++    MSE_LOG("decoding on a thread of its own");
++}
++
++void MediaPlayerPrivateReelMSE::stopDecodeThread()
++{
++    if (!m_decodeThread)
++        return;
++    m_decodeStop = true;
++    m_decodeThread->waitForCompletion();
++    m_decodeThread = nullptr;
++    m_decodeEvents = 0;
++}
++
++// riscos-unixlib-web W45: chosen first whenever it can run (UnixLib's
++// threads otherwise take centisecond turns, and with a busy page's threads
++// this one woke late and its pictures were dropped)
++extern "C" int pthread_set_urgent_np(pthread_t, int);
++
++void MediaPlayerPrivateReelMSE::decodeThreadLoop()
++{
++    pthread_set_urgent_np(pthread_self(), 1);
++    double idle = 0.004;
++    while (!m_decodeStop) {
++        // (tried, not waited for: the main thread may hold it while it
++        // stops this thread)
++        if (m_coreLock.tryLock()) {
++            if (m_core && !m_decodeWaitReady) {
++                int result = reelcore_update(m_core);
++                switch (result) {
++                case REELCORE_READY:
++                    // the main thread sets the stream up first (coreReady)
++                    m_decodeWaitReady = true;
++                    m_decodeEvents |= DecodeEventReady;
++                    break;
++                case REELCORE_NEW_FRAME:
++#if USE(COORDINATED_GRAPHICS)
++                    if (m_threadMayOverlay && m_overlay.showFrame(m_core)) {
++                        if (m_overlay.takeNeedsRepaint())
++                            m_decodeEvents |= DecodeEventFrame;
++                        break;
++                    }
++#endif
++                    m_decodeEvents |= DecodeEventFrame;
++                    break;
++                case REELCORE_END:
++                    m_decodeEvents |= DecodeEventEnd;
++                    break;
++                case REELCORE_FAILED:
++                    m_decodeWaitReady = true; // nothing more
++                    m_decodeEvents |= DecodeEventFailed;
++                    break;
++                default:
++                    break;
++                }
++                idle = reelcore_idle_time(m_core);
++            }
++            m_coreLock.unlock();
++        }
++        // until the next picture is due (reelcore decodes ahead before
++        // saying so), 2-10 ms while playing
++        WTF::sleep(m_threadPlaying ? Seconds(std::clamp(idle, 0.002, 0.010)) : 20_ms);
++    }
++}
++
++// the thread's events as reelcore_update()'s result would have been (the
++// most important first); 0: nothing
++int MediaPlayerPrivateReelMSE::takeDecodeEvents()
++{
++    unsigned events = m_decodeEvents.exchange(0);
++    if (events & DecodeEventFailed)
++        return REELCORE_FAILED;
++    if (events & DecodeEventReady) {
++        coreReady();
++        m_decodeWaitReady = false;
++        events &= ~DecodeEventReady;
++        if (events)
++            m_decodeEvents |= events; // the rest at the next tick
++        return 0;
++    }
++    if (events & DecodeEventFrame) {
++        if (events & DecodeEventEnd)
++            m_decodeEvents |= DecodeEventEnd;
++        return REELCORE_NEW_FRAME;
++    }
++    if (events & DecodeEventEnd)
++        return REELCORE_END;
++    return 0;
 +}
 +
 +void MediaPlayerPrivateReelMSE::closeCore()
 +{
 +    if (!m_core)
 +        return;
++    stopDecodeThread();
++    Locker locker { m_coreLock };
 +    ReelCoreStats stats { };
 +    reelcore_stats(m_core, &stats);
 +    m_decodedBefore += stats.decoded;
@@ -8012,7 +8141,14 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +            scheduleTick();
 +        return;
 +    }
-+    int result = reelcore_update(m_core);
++    Locker locker { m_coreLock };
++    m_threadPlaying = !m_paused;
++    int result = m_decodeThread ? takeDecodeEvents() : reelcore_update(m_core);
++    if (!m_core) {
++        // (closed meanwhile)
++        scheduleTick();
++        return;
++    }
 +    switch (result) {
 +    case REELCORE_FAILED:
 +        WTFLogAlways("reelcore: MSE playback failed: %s", reelcore_last_error() ? reelcore_last_error() : "");
@@ -8033,7 +8169,15 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +            acceleratedRenderingStateChanged();
 +        // riscos: through the hardware overlay while nothing is drawn over
 +        // the video (ReelOverlay.h), else to the compositor
-+        if (m_canRenderingBeAccelerated && m_overlay.showFrame(m_core)) {
++        m_threadMayOverlay = m_canRenderingBeAccelerated;
++        if (m_decodeThread && m_overlay.active()) {
++            // the thread showed it; the page is composited again once (the
++            // key colour under the desktop)
++            if (m_canRenderingBeAccelerated)
++                reelPushFrameToCompositor(m_core, m_naturalSize, m_layerPool, *m_contentsBufferProxy, &m_overlay.state());
++            break;
++        }
++        if (!m_decodeThread && m_canRenderingBeAccelerated && m_overlay.showFrame(m_core)) {
 +            if (m_overlay.takeNeedsRepaint())
 +                reelPushFrameToCompositor(m_core, m_naturalSize, m_layerPool, *m_contentsBufferProxy, &m_overlay.state());
 +            break;
@@ -8115,8 +8259,12 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +        if (m_core)
 +            restartFeeds(MediaTime::zeroTime());
 +    }
-+    if (m_core && reelcore_ready(m_core) == 1)
-+        reelcore_pause(m_core, 0);
++    {
++        Locker locker { m_coreLock };
++        m_threadPlaying = true;
++        if (m_core && reelcore_ready(m_core) == 1)
++            reelcore_pause(m_core, 0);
++    }
 +    if (auto player = m_player.get())
 +        player->playbackStateChanged();
 +    m_timer.startOneShot(minimumTick);
@@ -8126,8 +8274,12 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +{
 +    MSE_LOG("pause at %.3f s", m_lastTime.toDouble());
 +    m_paused = true;
-+    if (m_core && reelcore_ready(m_core) == 1)
-+        reelcore_pause(m_core, 1);
++    {
++        Locker locker { m_coreLock };
++        m_threadPlaying = false;
++        if (m_core && reelcore_ready(m_core) == 1)
++            reelcore_pause(m_core, 1);
++    }
 +    if (auto player = m_player.get())
 +        player->playbackStateChanged();
 +}
@@ -8191,12 +8343,14 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +{
 +    m_rate = std::clamp(rate, 0.5, 2.0);
 +    MSE_LOG("rate %.2f", rate);
++    Locker locker { m_coreLock };
 +    if (m_core && reelcore_ready(m_core) == 1)
 +        reelcore_set_speed(m_core, m_rate);
 +}
 +
 +void MediaPlayerPrivateReelMSE::applyVolume()
 +{
++    Locker locker { m_coreLock };
 +    if (m_core && reelcore_ready(m_core) == 1)
 +        reelcore_set_volume(m_core, m_muted ? 0 : m_volume);
 +}
@@ -8235,16 +8389,22 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +unsigned MediaPlayerPrivateReelMSE::decodedFrameCount() const
 +{
 +    ReelCoreStats stats { };
-+    if (m_core)
-+        reelcore_stats(m_core, &stats);
++    {
++        Locker locker { m_coreLock };
++        if (m_core)
++            reelcore_stats(m_core, &stats);
++    }
 +    return m_decodedBefore + stats.decoded;
 +}
 +
 +unsigned MediaPlayerPrivateReelMSE::droppedFrameCount() const
 +{
 +    ReelCoreStats stats { };
-+    if (m_core)
-+        reelcore_stats(m_core, &stats);
++    {
++        Locker locker { m_coreLock };
++        if (m_core)
++            reelcore_stats(m_core, &stats);
++    }
 +    return m_droppedBefore + (stats.decoded > stats.shown ? stats.decoded - stats.shown : 0);
 +}
 +
@@ -8267,7 +8427,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +        fprintf(stderr, "Media layer: accelerated %d (was %d), natural %dx%d\n", accelerated, m_canRenderingBeAccelerated, m_naturalSize.width(), m_naturalSize.height());
 +    if (accelerated == m_canRenderingBeAccelerated)
 +        return;
++    Locker locker { m_coreLock };
 +    m_canRenderingBeAccelerated = accelerated;
++    m_threadMayOverlay = accelerated;
 +    // the picture there now, in the layer or the page
 +    if (!accelerated)
 +        m_overlay.stop();
@@ -8286,6 +8448,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    static unsigned paints;
 +    if (reelLayerLogging() && (paints++ < 3 || !(paints % 300)))
 +        fprintf(stderr, "Media painted into the page: %u (accelerated %d)\n", paints, m_canRenderingBeAccelerated);
++    Locker locker { m_coreLock };
 +    if (context.paintingDisabled() || !m_core || reelcore_ready(m_core) != 1 || rect.isEmpty())
 +        return;
 +    FloatSize scale = context.scaleFactor();
@@ -8317,7 +8480,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.h webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.h
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.h
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.h
-@@ -0,0 +1,209 @@
+@@ -0,0 +1,228 @@
 +/*
 + * Copyright (C) 2026 Andrew Youll
 + *
@@ -8358,7 +8521,10 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +#include <skia/core/SkBitmap.h>
 +#include <skia/core/SkData.h>
 +#include <skia/core/SkImage.h>
++#include <atomic>
++#include <wtf/RecursiveLockAdapter.h>
 +#include <wtf/RunLoop.h>
++#include <wtf/Threading.h>
 +#include <wtf/WeakPtr.h>
 +
 +struct ReelCore;
@@ -8478,6 +8644,22 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    RefPtr<MediaSourcePrivateReel> m_mediaSourcePrivate;
 +    ReelCore* m_core { nullptr };
 +    RunLoop::Timer m_timer;
++
++    // riscos: reelcore decodes on a thread of its own (the web task's main
++    // thread runs a busy page's scripts, and the frames were late; the
++    // thread also hands frames to the GPU video layer or overlay itself).
++    // m_coreLock is held for every call into m_core while it runs.
++    void startDecodeThread();
++    void stopDecodeThread();
++    void decodeThreadLoop();
++    int takeDecodeEvents();
++    mutable RecursiveLock m_coreLock;
++    RefPtr<Thread> m_decodeThread;
++    std::atomic<bool> m_decodeStop { false };
++    std::atomic<unsigned> m_decodeEvents { 0 };
++    std::atomic<bool> m_decodeWaitReady { false };
++    std::atomic<bool> m_threadMayOverlay { false };
++    std::atomic<bool> m_threadPlaying { false };
 +
 +    MediaPlayer::NetworkState m_networkState { MediaPlayer::NetworkState::Empty };
 +    MediaPlayer::ReadyState m_readyState { MediaPlayer::ReadyState::HaveNothing };
