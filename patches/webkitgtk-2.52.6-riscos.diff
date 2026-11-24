@@ -6794,7 +6794,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
-@@ -0,0 +1,1505 @@
+@@ -0,0 +1,1519 @@
 +/*
 + * Copyright (C) 2026 Andrew Youll
 + *
@@ -7966,8 +7966,10 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    // reelcore counts from the stream's first time; the stream starts at
 +    // the key frame before where it should play from
 +    double skip = m_restartTime.toDouble() - m_startTime;
-+    if (skip > 0.04)
++    if (skip > 0.04) {
 +        reelcore_seek(m_core, skip);
++        m_holdAtRestart = true;
++    }
 +    MSE_LOG("playing from %.3f s (stream starts %.3f s)", m_restartTime.toDouble(), m_startTime);
 +    if (!m_paused)
 +        reelcore_pause(m_core, 0);
@@ -8061,7 +8063,19 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +        reelPushFrameToCompositor(m_core, m_naturalSize, m_layerPool, *m_contentsBufferProxy, &m_overlay.state());
 +#endif
 +    if (reelcore_ready(m_core) == 1 && !m_seeking) {
-+        m_lastTime = MediaTime::createWithDouble(m_startTime + std::max(0.0, reelcore_position(m_core)));
++        // riscos: the stream starts at the key frame before where it should
++        // play from, and reelcore skips forward to it (paused, only once a
++        // picture is decoded): until then the time stays where it was asked
++        // to be. Going back to the key frame's time looked to YouTube like
++        // a seek that hadn't happened, and a resumed video never started.
++        double position = m_startTime + std::max(0.0, reelcore_position(m_core));
++        if (m_holdAtRestart) {
++            if (position + 0.05 < m_restartTime.toDouble())
++                position = m_restartTime.toDouble();
++            else
++                m_holdAtRestart = false;
++        }
++        m_lastTime = MediaTime::createWithDouble(position);
 +        auto now = MonotonicTime::now();
 +        if (player && !m_paused && now - m_lastTimeChanged > 250_ms) {
 +            m_lastTimeChanged = now;
@@ -8303,7 +8317,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.h webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.h
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.h
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.h
-@@ -0,0 +1,208 @@
+@@ -0,0 +1,209 @@
 +/*
 + * Copyright (C) 2026 Andrew Youll
 + *
@@ -8480,6 +8494,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    // target, or where it was when the feeds were started again);
 +    // reelcore counts from its first time, m_startTime.
 +    MediaTime m_restartTime { MediaTime::zeroTime() };
++    bool m_holdAtRestart { false }; // riscos: see tick()
 +    MediaTime m_seekTime;
 +    MediaTime m_lastTime { MediaTime::zeroTime() };
 +    double m_startTime { 0 };
