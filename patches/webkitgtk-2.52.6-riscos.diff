@@ -24652,7 +24652,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/TextureM
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoGPU.h webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoGPU.h
 --- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoGPU.h
 +++ webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoGPU.h
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,90 @@
 +/*
 + * riscos: a playing video shown in the window by the GPU, as a layer of its
 + * own over the page, in place of a VideoOverlay overlay.
@@ -24669,8 +24669,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoGPU.h web
 + *
 + * As with the overlay, whatever the page draws over the video (a player's
 + * controls, captions) sends the frames back to the page until it goes.
-+ * Used only where GDK presents the page with the GPU; WEBKIT_VIDEO_PRESENT=0:
-+ * never (the overlay, if it can be).
++ * Used only where GDK presents the page with the GPU, and only with
++ * WEBKIT_VIDEO_PRESENT=1 (it flickered on the owner's Pi: the overlay is the
++ * default).
 + *
 + * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
 + */
@@ -24745,7 +24746,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoGPU.h web
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoGPU.cpp webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoGPU.cpp
 --- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoGPU.cpp
 +++ webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoGPU.cpp
-@@ -0,0 +1,367 @@
+@@ -0,0 +1,370 @@
 +/*
 + * riscos: a playing video shown in the window by the GPU (RISCOSVideoGPU.h).
 + *
@@ -24794,8 +24795,11 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoGPU.cpp w
 +{
 +    static int wanted = -1;
 +    if (wanted < 0) {
++        // riscos: off unless asked (WEBKIT_VIDEO_PRESENT=1): on the
++        // owner's Pi the video flickered this way; the hardware overlay
++        // (VideoOverlay) is the default again
 +        const char* value = getenv("WEBKIT_VIDEO_PRESENT");
-+        wanted = !(value && !strcmp(value, "0"));
++        wanted = value && !strcmp(value, "1");
 +    }
 +    return wanted;
 +}
