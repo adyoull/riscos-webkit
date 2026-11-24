@@ -5614,7 +5614,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/egl/PlatformDis
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp
-@@ -0,0 +1,988 @@
+@@ -0,0 +1,990 @@
 +/*
 + * MediaPlayerPrivateReel: <video> and <audio> through reelcore (see the
 + * header). Copyright (c) 2026 Andrew Youll. BSD-2-Clause.
@@ -6193,14 +6193,16 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +// between these calls (the player asks every 100 ms or sooner; a gap over
 +// 200 ms means the thread was busy with something else: script, layout,
 +// painting). YouTube's load event comes early and most of the page is built
-+// after it, so the load event alone isn't enough. No time limit unless
-+// WEBKIT_MEDIA_WAIT gives one in seconds (0: don't wait at all); a play
-+// started by the user (a click) doesn't wait.
++// after it, so the load event alone isn't enough. At most 12 s (YouTube's
++// desktop site kept its thread busy for nearly a minute, and the video
++// waited all that time), or what WEBKIT_MEDIA_WAIT gives in seconds (0:
++// don't wait at all; -1: no limit); a play started by the user (a click)
++// doesn't wait.
 +bool reelWaitForPage(MediaPlayer* player, ReelPageWait& wait)
 +{
 +    static const double limit = [] {
 +        const char* value = getenv("WEBKIT_MEDIA_WAIT");
-+        return value && *value ? atof(value) : -1.0;
++        return value && *value ? atof(value) : 12.0;
 +    }();
 +    if (!player || !limit || wait.done)
 +        return false;
