@@ -21459,12 +21459,13 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp
 --- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp
 +++ webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp
-@@ -51,6 +51,27 @@
+@@ -51,6 +51,28 @@
  #include <drm_fourcc.h>
  #endif
  
 +#if OS(RISCOS)
 +#include "RISCOSGPUPresent.h"
++#include "RISCOSVideoGPU.h"
 +#include <gdk/gdkriscos.h>
 +// riscos: GDK's present hook for the pixel area (asked of riscos-gtk on
 +// 23 Nov 2026, Web Browser/handoffs/2026-11-23-gtk-browser-gpu-present.md).
@@ -21487,7 +21488,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
  #if USE(GBM)
  #include <WebCore/DRMDeviceManager.h>
  #include <WebCore/GBMDevice.h>
-@@ -203,8 +224,21 @@
+@@ -203,8 +225,21 @@
  AcceleratedBackingStore::AcceleratedBackingStore(WebPageProxy& webPage)
      : m_webPage(webPage)
      , m_fenceMonitor([this] {
@@ -21511,7 +21512,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
      })
      , m_legacyMainFrameProcess(webPage.legacyMainFrameProcess())
  {
-@@ -212,6 +246,9 @@
+@@ -212,6 +247,9 @@
  
  AcceleratedBackingStore::~AcceleratedBackingStore()
  {
@@ -21521,7 +21522,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
      if (m_surfaceID) {
          if (RefPtr legacyMainFrameProcess = m_legacyMainFrameProcess.get())
              legacyMainFrameProcess->removeMessageReceiver(Messages::AcceleratedBackingStore::messageReceiverName(), m_surfaceID);
-@@ -272,12 +309,31 @@
+@@ -272,12 +310,31 @@
  
      if (auto* surface = this->surface()) {
          cairo_save(cr);
@@ -21553,7 +21554,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
          cairo_fill(cr);
          cairo_restore(cr);
      }
-@@ -617,8 +673,59 @@
+@@ -617,8 +674,59 @@
  {
  }
  
@@ -21613,7 +21614,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
  #if USE(CAIRO)
      m_surface = m_bitmap->createCairoSurface();
  #elif USE(SKIA)
-@@ -680,13 +787,21 @@
+@@ -680,13 +788,21 @@
          m_buffers.add(id, WTF::move(buffer));
  }
  
@@ -21635,7 +21636,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
          m_buffers.add(id, WTF::move(buffer));
  }
  
-@@ -721,6 +836,11 @@
+@@ -721,6 +837,12 @@
  
  void AcceleratedBackingStore::unrealize()
  {
@@ -21643,11 +21644,12 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +    riscosHandBackPixelArea();
 +    if (m_riscosVideoOverlay)
 +        m_riscosVideoOverlay->destroy();
++    m_riscosVideoGPU = nullptr;
 +#endif
      m_committedBuffer = nullptr;
  
      if (m_gdkGLContext && m_gdkGLContext.get() == gdk_gl_context_get_current())
-@@ -796,6 +916,177 @@
+@@ -796,6 +918,259 @@
      return true;
  }
  
@@ -21752,9 +21754,46 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +    return *m_riscosVideoOverlay;
 +}
 +
++// riscos: the video by the GPU (RISCOSVideoGPU.h) where GDK presents the
++// page with the GPU; else through a VideoOverlay overlay
 +void AcceleratedBackingStore::riscosVideoBuffers(Vector<WebCore::SharedMemory::Handle>&& handles, const WebCore::IntSize& size, uint32_t colour)
 +{
++    if (m_riscosPresentHook && RISCOSVideoGPU::wanted() && !m_riscosVideoGPUFailed) {
++        if (!m_riscosVideoGPU)
++            m_riscosVideoGPU = makeUnique<RISCOSVideoGPU>();
++        if (m_riscosVideoGPU->setBuffers(WTF::move(handles), size, colour)) {
++            if (m_riscosVideoOverlay)
++                m_riscosVideoOverlay->destroy();
++            // in the window like the page: windows in front don't matter,
++            // and it isn't under the desktop
++            if (RefPtr webPage = m_webPage.get())
++                webPage->legacyMainFrameProcess().send(Messages::AcceleratedSurface::RiscosVideoOverlayUnderDesktop(false, 0), m_surfaceID);
++            riscosTellVideoUsable(true);
++            return;
++        }
++        // (the handles are gone: the next sizes come to the overlay)
++        m_riscosVideoGPUFailed = true;
++        m_riscosVideoGPU = nullptr;
++        riscosTellVideoUsable(false);
++        return;
++    }
++    m_riscosVideoGPU = nullptr;
 +    riscosVideoOverlay().setBuffers(WTF::move(handles), size, colour);
++}
++
++void AcceleratedBackingStore::riscosVideoChanged(const WebCore::IntRect& rect)
++{
++    RefPtr webPage = m_webPage.get();
++    if (!webPage || rect.isEmpty())
++        return;
++    auto* window = gtk_widget_get_window(webPage->viewWidget());
++    if (!window || !m_riscosPixelAreaShown)
++        return;
++    cairo_region_t* region = cairo_region_create();
++    cairo_rectangle_int_t r = { rect.x(), rect.y(), rect.width(), rect.height() };
++    cairo_region_union_rectangle(region, &r);
++    gdk_riscos_window_pixel_area_changed(window, region);
++    cairo_region_destroy(region);
 +}
 +
 +void AcceleratedBackingStore::riscosVideoFrame(uint32_t slot, const WebCore::IntRect& target, const WebCore::IntRect& clip)
@@ -21762,11 +21801,39 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +    RefPtr webPage = m_webPage.get();
 +    if (!webPage || !gtk_widget_get_realized(webPage->viewWidget()))
 +        return;
++    if (m_riscosVideoGPU) {
++        WebCore::IntRect before = m_riscosVideoGPU->shown() ? m_riscosVideoGPU->clip() : WebCore::IntRect();
++        if (!m_riscosPresentHook) {
++            // GDK plots the page itself just now: the page draws the video
++            // too, until the hook is set again
++            m_riscosVideoGPU->hide();
++            riscosTellVideoUsable(false);
++            return;
++        }
++        if (!m_riscosVideoGPU->showFrame(slot, target, clip)) {
++            // the GPU couldn't: the page draws it from now on
++            m_riscosVideoGPU->hide();
++            m_riscosVideoGPUFailed = true;
++            riscosTellVideoUsable(false);
++            riscosVideoChanged(before);
++            return;
++        }
++        // GDK's update loop for it: the page there, then the video
++        if (before != m_riscosVideoGPU->clip())
++            riscosVideoChanged(before);
++        riscosVideoChanged(m_riscosVideoGPU->clip());
++        return;
++    }
 +    riscosVideoOverlay().showFrame(slot, target, clip);
 +}
 +
 +void AcceleratedBackingStore::riscosVideoHide()
 +{
++    if (m_riscosVideoGPU && m_riscosVideoGPU->shown()) {
++        WebCore::IntRect was = m_riscosVideoGPU->clip();
++        m_riscosVideoGPU->hide();
++        riscosVideoChanged(was);
++    }
 +    if (m_riscosVideoOverlay)
 +        m_riscosVideoOverlay->hide();
 +}
@@ -21806,6 +21873,18 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +        return;
 +    gdk_riscos_window_set_pixel_area_present(window, wanted ? riscosPresentPixelArea : nullptr, wanted ? this : nullptr);
 +    m_riscosPresentHook = wanted;
++    // the video by the GPU again, now that GDK has the hook
++    if (wanted && m_riscosVideoGPU && !m_riscosVideoGPUFailed)
++        riscosTellVideoUsable(true);
++}
++
++void AcceleratedBackingStore::riscosTellVideoUsable(bool usable)
++{
++    if (m_riscosVideoToldUsable && *m_riscosVideoToldUsable == usable)
++        return;
++    m_riscosVideoToldUsable = usable;
++    if (RefPtr webPage = m_webPage.get())
++        webPage->legacyMainFrameProcess().send(Messages::AcceleratedSurface::RiscosVideoOverlayUsable(usable), m_surfaceID);
 +}
 +
 +bool AcceleratedBackingStore::riscosPresent(const RISCOSPresentRect* rects, int count)
@@ -21816,6 +21895,11 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +    bool rgba = false;
 +    const void* pixels = m_committedBuffer->riscosPixels(stride, rgba);
 +    bool done = RISCOSGPUPresent::present(pixels, stride, m_committedBuffer->riscosSize().width(), m_committedBuffer->riscosSize().height(), rgba, rects, count);
++    // then the video over its part of the page (RISCOSVideoGPU.h)
++    if (done && m_riscosVideoGPU && m_riscosVideoGPU->shown() && !m_riscosVideoGPU->present(rects, count)) {
++        // (the page's part is shown): the video again with its next frame
++        m_riscosVideoGPU->hide();
++    }
 +    if (!done)
 +        m_riscosPresentHook = false; // GDK has forgotten it
 +    return done;
@@ -21825,7 +21909,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
  #if USE(GTK4)
  bool AcceleratedBackingStore::snapshot(GtkSnapshot* gtkSnapshot)
  {
-@@ -812,6 +1103,11 @@
+@@ -812,6 +1187,11 @@
  #else
  bool AcceleratedBackingStore::paint(cairo_t* cr, const IntRect& clipRect)
  {
@@ -22646,19 +22730,20 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/dom/Document.cpp webkitgtk-2.52.6
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.h webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.h
 --- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.h
 +++ webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.h
-@@ -52,6 +52,11 @@
+@@ -52,6 +52,12 @@
  class ShareableBitmapHandle;
  }
  
 +#if OS(RISCOS)
 +#include "RISCOSGPUPresent.h"
++#include "RISCOSVideoGPU.h"
 +#include "RISCOSVideoOverlay.h"
 +#endif
 +
  namespace WebKit {
  class LayerTreeContext;
  class WebPageProxy;
-@@ -84,6 +89,11 @@
+@@ -84,6 +90,11 @@
      void unrealize();
      RendererBufferDescription bufferDescription() const;
      RefPtr<WebCore::NativeImage> bufferAsNativeImageForTesting() const;
@@ -22670,7 +22755,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
  
  private:
      explicit AcceleratedBackingStore(WebPageProxy&);
-@@ -92,13 +102,27 @@
+@@ -92,13 +103,29 @@
      void didReceiveMessage(IPC::Connection&, IPC::Decoder&) override;
  
      void didCreateDMABufBuffer(uint64_t id, const WebCore::IntSize&, uint32_t format, Vector<WTF::UnixFileDescriptor>&&, Vector<uint32_t>&& offsets, Vector<uint32_t>&& strides, uint64_t modifier, RendererBufferFormat::Usage);
@@ -22694,11 +22779,13 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +    void riscosVideoHide();
 +    RISCOSVideoOverlay& riscosVideoOverlay();
 +    void riscosSetPresentHook(GdkWindow*);
++    void riscosVideoChanged(const WebCore::IntRect&);
++    void riscosTellVideoUsable(bool);
 +#endif
  
      class Buffer : public RefCounted<Buffer> {
      public:
-@@ -123,6 +147,12 @@
+@@ -123,6 +150,12 @@
          virtual unsigned textureID() const { return 0; }
  #endif
          virtual cairo_surface_t* surface() const { return nullptr; }
@@ -22711,7 +22798,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
  
          virtual RendererBufferDescription description() const = 0;
          virtual RefPtr<WebCore::NativeImage> asNativeImageForTesting() const = 0;
-@@ -225,6 +255,11 @@
+@@ -225,6 +258,11 @@
      class BufferSHM final : public Buffer {
      public:
          static RefPtr<Buffer> create(WebPageProxy&, uint64_t id, uint64_t surfaceID, RefPtr<WebCore::ShareableBitmap>&&);
@@ -22723,7 +22810,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
  
      private:
          BufferSHM(WebPageProxy&, uint64_t id, uint64_t surfaceID, RefPtr<WebCore::ShareableBitmap>&&);
-@@ -238,6 +273,9 @@
+@@ -238,6 +276,9 @@
  
          RefPtr<WebCore::ShareableBitmap> m_bitmap;
          RefPtr<cairo_surface_t> m_surface;
@@ -22733,7 +22820,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
      };
  
      WeakPtr<WebPageProxy> m_webPage;
-@@ -250,6 +288,14 @@
+@@ -250,6 +291,17 @@
      RefPtr<Buffer> m_committedBuffer;
      Rects m_pendingDamageRects;
      HashMap<uint64_t, RefPtr<Buffer>> m_buffers;
@@ -22743,6 +22830,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +    bool m_riscosPixelAreaShown { false };
 +    cairo_rectangle_int_t m_riscosPixelArea { };
 +    std::unique_ptr<RISCOSVideoOverlay> m_riscosVideoOverlay;
++    std::unique_ptr<RISCOSVideoGPU> m_riscosVideoGPU;
++    bool m_riscosVideoGPUFailed { false };
++    std::optional<bool> m_riscosVideoToldUsable;
 +    bool m_riscosPresentHook { false };
 +#endif
  };
@@ -22782,7 +22872,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/TextureM
  class FilterOperations;
  class FloatRoundedRect;
  enum class TextureMapperFlags : uint16_t;
-@@ -114,6 +117,12 @@
+@@ -114,6 +117,14 @@
  
      Ref<TextureMapperGPUBuffer> acquireBufferFromPool(size_t, TextureMapperGPUBuffer::Type);
  
@@ -22790,18 +22880,21 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/TextureM
 +    // riscos (ReelOverlay.h): a video drawn at target; what is drawn over
 +    // it afterwards in this frame, and where it was, go to its player
 +    void riscosVideoPainted(ReelOverlayState&, const FloatRect& target, const TransformationMatrix& modelViewMatrix, float opacity);
++    // the layer whose backing store's tiles are being drawn, in the frame
++    void riscosSetLayerBounds(std::optional<IntRect> bounds) { m_riscosLayerBounds = bounds; }
 +#endif
 +
  #if ENABLE(DAMAGE_TRACKING)
      void setDamage(const std::optional<Damage>& damage) { m_damage = damage; }
      const std::optional<Damage>& damage() const { return m_damage; }
-@@ -156,6 +165,10 @@
+@@ -156,6 +167,11 @@
  #if ENABLE(DAMAGE_TRACKING)
      std::optional<Damage> m_damage;
  #endif
 +#if USE(REEL)
 +    Vector<std::pair<RefPtr<ReelOverlayState>, IntRect>> m_riscosVideos;
 +    bool m_riscosPaintingFrame { false };
++    std::optional<IntRect> m_riscosLayerBounds;
 +#endif
  };
  
@@ -22843,7 +22936,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/TextureM
      glBindFramebuffer(GL_FRAMEBUFFER, data().targetFrameBuffer);
      if (data().didModifyStencil) {
          glClearStencil(1);
-@@ -882,6 +898,18 @@
+@@ -882,6 +898,20 @@
      TransformationMatrix matrix(modelViewMatrix);
      matrix.multiply(TransformationMatrix::rectToRect(FloatRect(0, 0, 1, 1), rect));
  
@@ -22852,9 +22945,11 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/TextureM
 +    if (!m_riscosVideos.isEmpty() && !currentSurface()) {
 +        IntRect drawn = enclosingIntRect(matrix.mapRect(FloatRect(0, 0, 1, 1)));
 +        drawn.intersect(clipBounds());
++        // the whole layer this is a tile of (TextureMapperLayer::paintSelf)
++        IntRect layer = m_riscosLayerBounds ? intersection(*m_riscosLayerBounds, clipBounds()) : drawn;
 +        for (auto& video : m_riscosVideos) {
 +            if (drawn.intersects(video.second))
-+                video.first->coveredInThisComposite(intersection(drawn, video.second));
++                video.first->coveredInThisComposite(intersection(drawn, video.second), intersection(layer, video.second));
 +        }
 +    }
 +#endif
@@ -22862,7 +22957,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/TextureM
      glEnableVertexAttribArray(program.vertexLocation());
      program.setMatrix(program.modelViewMatrixLocation(), matrix);
      program.setMatrix(program.projectionMatrixLocation(), data().projectionMatrix);
-@@ -1527,6 +1555,20 @@
+@@ -1527,6 +1557,20 @@
      clipStack().pop();
  }
  
@@ -22898,19 +22993,20 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/SourcesGTK.txt webkitgtk-2.52.6/Source/WebKit/SourcesGTK.txt
 --- orig/webkitgtk-2.52.6/Source/WebKit/SourcesGTK.txt
 +++ webkitgtk-2.52.6/Source/WebKit/SourcesGTK.txt
-@@ -280,6 +280,8 @@
+@@ -280,6 +280,9 @@
  UIProcess/gstreamer/WebPageProxyGStreamer.cpp
  
  UIProcess/gtk/AcceleratedBackingStore.cpp @no-unify
 +UIProcess/gtk/RISCOSVideoOverlay.cpp @no-unify
 +UIProcess/gtk/RISCOSGPUPresent.cpp @no-unify
++UIProcess/gtk/RISCOSVideoGPU.cpp @no-unify
  UIProcess/gtk/Clipboard.cpp
  UIProcess/gtk/ClipboardGtk3.cpp @no-unify
  UIProcess/gtk/ClipboardGtk4.cpp @no-unify
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.h webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.h
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.h
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.h
-@@ -0,0 +1,156 @@
+@@ -0,0 +1,163 @@
 +/*
 + * riscos: a playing video shown through a hardware overlay (the VideoOverlay
 + * module, as Reel does), not drawn into the page.
@@ -22970,14 +23066,18 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverla
 +
 +    // compositor thread, while composing a frame
 +    void painted(const Placement&);
-+    void coveredInThisComposite(const IntRect& drawn)
++    // drawn: the part of the video drawn over; layer: the part of the
++    // video the whole layer it belongs to covers (its tiles are drawn one
++    // by one)
++    void coveredInThisComposite(const IntRect& drawn, const IntRect& layer)
 +    {
 +        // a layer over most of the video is taken for a container with
 +        // little or nothing in it (a player's own layers, the size of the
-+        // video, are drawn whole whatever is in them): only smaller things
-+        // count (a control bar, captions in a box of their own)
++        // video, are drawn whole whatever is in them, in tiles of 256x256):
++        // only smaller things count (a control bar, captions in a box of
++        // their own)
 +        uint64_t seen = static_cast<uint64_t>(m_pending.clip.width()) * m_pending.clip.height();
-+        if (static_cast<uint64_t>(drawn.width()) * drawn.height() * 2 > seen)
++        if (static_cast<uint64_t>(layer.width()) * layer.height() * 2 > seen)
 +            return;
 +        m_pending.coveredArea += static_cast<uint64_t>(drawn.width()) * drawn.height();
 +        if (static_cast<uint64_t>(drawn.width()) * drawn.height() > static_cast<uint64_t>(m_pending.biggestCover.width()) * m_pending.biggestCover.height())
@@ -23062,6 +23162,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverla
 +    const char* m_why { "" }; // why it isn't used (logged on change)
 +    bool m_needsRepaint { false };
 +    bool m_underDesktop { false };
++    // where the last frame was sent: if the video moves or is hidden while
++    // no new frame comes (paused), the page draws it again
++    IntRect m_sentTarget, m_sentClip;
 +};
 +
 +} // namespace WebCore
@@ -23070,7 +23173,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverla
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.cpp
-@@ -0,0 +1,261 @@
+@@ -0,0 +1,263 @@
 +/*
 + * riscos: a playing video shown through a hardware overlay (ReelOverlay.h).
 + *
@@ -23233,7 +23336,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverla
 +    if (!m_active)
 +        return false;
 +    ReelOverlayState::Placement placement;
-+    if (usableNow(placement))
++    if (usableNow(placement) && placement.target == m_sentTarget && placement.clip == m_sentClip)
 +        return true;
 +    stop();
 +    return false;
@@ -23309,6 +23412,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverla
 +        return false;
 +    }
 +    s_sink->showFrame(m_next, placement.target, placement.clip);
++    m_sentTarget = placement.target;
++    m_sentClip = placement.clip;
 +    m_next = (m_next + 1) % overlaySlots;
 +    bool underDesktop = s_underDesktop.load();
 +    if (underDesktop != m_underDesktop) {
@@ -24254,6 +24359,487 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.cpp
 +}
 +
 +} // namespace RISCOSGPUPresent
++} // namespace WebKit
++
++#endif // OS(RISCOS)
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/TextureMapperLayer.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/TextureMapperLayer.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/TextureMapperLayer.cpp
++++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/TextureMapperLayer.cpp
+@@ -601,7 +601,13 @@
+     options.textureMapper.setPatternTransform(TransformationMatrix());
+ 
+     if (backingStore) {
++#if USE(REEL)
++        options.textureMapper.riscosSetLayerBounds(enclosingIntRect(transform.mapRect(targetRect)));
++#endif
+         backingStore->paintToTextureMapper(options.textureMapper, targetRect, transform, options.opacity);
++#if USE(REEL)
++        options.textureMapper.riscosSetLayerBounds(std::nullopt);
++#endif
+         if (m_state.showDebugBorders)
+             backingStore->drawBorder(options.textureMapper, m_state.debugBorderColor, m_state.debugBorderWidth, targetRect, transform);
+         // Only draw repaint count for the main backing store.
+diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoGPU.h webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoGPU.h
+--- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoGPU.h
++++ webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoGPU.h
+@@ -0,0 +1,89 @@
++/*
++ * riscos: a playing video shown in the window by the GPU, as a layer of its
++ * own over the page, in place of a VideoOverlay overlay.
++ *
++ * The web task sends the video's YV12 frames through shared memory, with
++ * where the picture is in the page (ReelOverlay.h: the same route as for
++ * the overlay). Here the GPU (riscos-mesa's EGL, OpenGL ES 2) turns each
++ * frame into RGB at the picture's size, into this task's own memory
++ * (EGL_RISCOS_image_memory), and GDK's present hook copies it into the
++ * window (V3DRender's PRESENT, RISCOSGPUPresent.h) after the page, in the
++ * same redraw or update loop. Unlike an overlay it is part of the window to
++ * the Wimp: menus and other windows in front stay in front. The page isn't
++ * composited again for each video frame.
++ *
++ * As with the overlay, whatever the page draws over the video (a player's
++ * controls, captions) sends the frames back to the page until it goes.
++ * Used only where GDK presents the page with the GPU; WEBKIT_VIDEO_PRESENT=0:
++ * never (the overlay, if it can be).
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
++ */
++#pragma once
++
++#if OS(RISCOS)
++
++#include "RISCOSGPUPresent.h"
++#include <WebCore/IntRect.h>
++#include <WebCore/SharedMemory.h>
++#include <wtf/RefPtr.h>
++#include <wtf/Vector.h>
++
++namespace WebKit {
++
++class RISCOSVideoGPU {
++    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(RISCOSVideoGPU);
++public:
++    static bool wanted();
++    RISCOSVideoGPU();
++    ~RISCOSVideoGPU();
++
++    // false: the GPU can't do it (no EGL, no image memory): use the overlay
++    bool setBuffers(Vector<WebCore::SharedMemory::Handle>&&, const WebCore::IntSize&, unsigned colour);
++    // the frame in slot made ready at target (page pixels), the part seen
++    // clip; false: failed (the page draws the video)
++    bool showFrame(unsigned slot, const WebCore::IntRect& target, const WebCore::IntRect& clip);
++    void hide();
++    bool shown() const { return m_shown; }
++    const WebCore::IntRect& clip() const { return m_clip; }
++    // in GDK's present hook, after the page: the video's part of these
++    // rectangles (their sources are page pixels)
++    bool present(const RISCOSPresentRect*, int count);
++
++private:
++    bool initialise();
++    bool makeTarget(const WebCore::IntSize&);
++    void freeTarget();
++    void freeTextures();
++
++    bool m_tried { false };
++    bool m_failed { false };
++    void* m_display { nullptr };
++    void* m_context { nullptr };
++    void* m_surface { nullptr };
++    unsigned m_program { 0 };
++    int m_planeLocation[3] { };
++    int m_offsetLocation { -1 }, m_matrixLocation { -1 };
++    unsigned m_textures[3] { };
++    WebCore::IntSize m_textureSize;
++
++    Vector<RefPtr<WebCore::SharedMemory>> m_slots;
++    WebCore::IntSize m_size;
++    unsigned m_colour { 0 };
++
++    // the RGB picture
++    uint8_t* m_pixels { nullptr };
++    size_t m_bytes { 0 };
++    int m_stride { 0 };
++    WebCore::IntSize m_targetSize;
++    void* m_image { nullptr };
++    unsigned m_renderbuffer { 0 }, m_framebuffer { 0 };
++
++    bool m_shown { false };
++    WebCore::IntRect m_target, m_clip;
++    unsigned m_frames { 0 };
++};
++
++} // namespace WebKit
++
++#endif // OS(RISCOS)
+diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoGPU.cpp webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoGPU.cpp
+--- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoGPU.cpp
++++ webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoGPU.cpp
+@@ -0,0 +1,367 @@
++/*
++ * riscos: a playing video shown in the window by the GPU (RISCOSVideoGPU.h).
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
++ */
++#include "config.h"
++#include "RISCOSVideoGPU.h"
++
++#if OS(RISCOS)
++
++#include <epoxy/egl.h>
++#include <epoxy/gl.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/mman.h>
++
++namespace WebKit {
++using namespace WebCore;
++
++// riscos-mesa's EGL_RISCOS_image_memory (EGL/eglext_riscos.h)
++static constexpr EGLenum riscosEGLMemory = 0x3FFB; // EGL_MEMORY_RISCOS
++static constexpr EGLint riscosEGLRowBytes = 0x3FFC; // EGL_ROW_BYTES_RISCOS
++static constexpr EGLint fourCCABGR8888 = 0x34324241; // R,G,B,A bytes
++static constexpr unsigned colour709 = 1; // REELCORE_YUV_709
++static constexpr unsigned colourFull = 2; // REELCORE_YUV_FULL
++
++static const char* vertexShader =
++    "attribute vec2 p;\n"
++    "varying vec2 t;\n"
++    "void main() { t = p; gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }\n";
++// the memory's first row is GL's y = 0: the picture's top row (v = 0)
++// goes there, so the memory holds it top row first, as the page does
++static const char* fragmentShader =
++    "precision mediump float;\n"
++    "varying vec2 t;\n"
++    "uniform sampler2D py, pu, pv;\n"
++    "uniform vec3 offset;\n"
++    "uniform mat3 matrix;\n"
++    "void main() {\n"
++    "  vec3 yuv = vec3(texture2D(py, t).r, texture2D(pu, t).r, texture2D(pv, t).r) - offset;\n"
++    "  gl_FragColor = vec4(clamp(matrix * yuv, 0.0, 1.0), 1.0);\n"
++    "}\n";
++
++bool RISCOSVideoGPU::wanted()
++{
++    static int wanted = -1;
++    if (wanted < 0) {
++        const char* value = getenv("WEBKIT_VIDEO_PRESENT");
++        wanted = !(value && !strcmp(value, "0"));
++    }
++    return wanted;
++}
++
++RISCOSVideoGPU::RISCOSVideoGPU() = default;
++
++RISCOSVideoGPU::~RISCOSVideoGPU()
++{
++    if (m_display && m_context)
++        eglMakeCurrent(static_cast<EGLDisplay>(m_display), static_cast<EGLSurface>(m_surface), static_cast<EGLSurface>(m_surface), static_cast<EGLContext>(m_context));
++    freeTarget();
++    freeTextures();
++    if (m_display) {
++        EGLDisplay display = static_cast<EGLDisplay>(m_display);
++        if (m_program)
++            glDeleteProgram(m_program);
++        eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
++        if (m_context)
++            eglDestroyContext(display, static_cast<EGLContext>(m_context));
++        if (m_surface)
++            eglDestroySurface(display, static_cast<EGLSurface>(m_surface));
++    }
++    if (m_frames)
++        fprintf(stderr, "Video by the GPU: %u frames\n", m_frames);
++}
++
++static GLuint compile(GLenum type, const char* source)
++{
++    GLuint shader = glCreateShader(type);
++    glShaderSource(shader, 1, &source, nullptr);
++    glCompileShader(shader);
++    GLint ok = 0;
++    glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
++    if (!ok) {
++        char log[256] = "";
++        glGetShaderInfoLog(shader, sizeof log, nullptr, log);
++        fprintf(stderr, "Video by the GPU: a shader didn't compile: %s\n", log);
++        glDeleteShader(shader);
++        return 0;
++    }
++    return shader;
++}
++
++bool RISCOSVideoGPU::initialise()
++{
++    if (m_tried)
++        return !m_failed;
++    m_tried = true;
++    m_failed = true;
++    EGLDisplay display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
++    if (display == EGL_NO_DISPLAY || !eglInitialize(display, nullptr, nullptr)) {
++        fprintf(stderr, "Video by the GPU: no EGL display\n");
++        return false;
++    }
++    m_display = display;
++    const char* extensions = eglQueryString(display, EGL_EXTENSIONS);
++    if (!extensions || !strstr(extensions, "EGL_RISCOS_image_memory")) {
++        fprintf(stderr, "Video by the GPU: the GPU doesn't draw here (no EGL_RISCOS_image_memory)\n");
++        return false;
++    }
++    eglBindAPI(EGL_OPENGL_ES_API);
++    const EGLint configAttributes[] = { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
++        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_NONE };
++    EGLConfig config;
++    EGLint configs = 0;
++    if (!eglChooseConfig(display, configAttributes, &config, 1, &configs) || !configs) {
++        fprintf(stderr, "Video by the GPU: no EGL config\n");
++        return false;
++    }
++    const EGLint surfaceAttributes[] = { EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE };
++    EGLSurface surface = eglCreatePbufferSurface(display, config, surfaceAttributes);
++    const EGLint contextAttributes[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
++    EGLContext context = eglCreateContext(display, config, EGL_NO_CONTEXT, contextAttributes);
++    if (surface == EGL_NO_SURFACE || context == EGL_NO_CONTEXT || !eglMakeCurrent(display, surface, surface, context)) {
++        fprintf(stderr, "Video by the GPU: no OpenGL ES context (EGL error &%x)\n", eglGetError());
++        if (context != EGL_NO_CONTEXT)
++            eglDestroyContext(display, context);
++        if (surface != EGL_NO_SURFACE)
++            eglDestroySurface(display, surface);
++        return false;
++    }
++    m_surface = surface;
++    m_context = context;
++    GLuint vertex = compile(GL_VERTEX_SHADER, vertexShader);
++    GLuint fragment = compile(GL_FRAGMENT_SHADER, fragmentShader);
++    if (!vertex || !fragment)
++        return false;
++    m_program = glCreateProgram();
++    glAttachShader(m_program, vertex);
++    glAttachShader(m_program, fragment);
++    glBindAttribLocation(m_program, 0, "p");
++    glLinkProgram(m_program);
++    glDeleteShader(vertex);
++    glDeleteShader(fragment);
++    GLint linked = 0;
++    glGetProgramiv(m_program, GL_LINK_STATUS, &linked);
++    if (!linked) {
++        fprintf(stderr, "Video by the GPU: the program didn't link\n");
++        return false;
++    }
++    m_planeLocation[0] = glGetUniformLocation(m_program, "py");
++    m_planeLocation[1] = glGetUniformLocation(m_program, "pu");
++    m_planeLocation[2] = glGetUniformLocation(m_program, "pv");
++    m_offsetLocation = glGetUniformLocation(m_program, "offset");
++    m_matrixLocation = glGetUniformLocation(m_program, "matrix");
++    m_failed = false;
++    fprintf(stderr, "Video by the GPU: ready (%s)\n", reinterpret_cast<const char*>(glGetString(GL_RENDERER)));
++    return true;
++}
++
++void RISCOSVideoGPU::freeTextures()
++{
++    if (m_textures[0])
++        glDeleteTextures(3, m_textures);
++    memset(m_textures, 0, sizeof m_textures);
++    m_textureSize = { };
++}
++
++void RISCOSVideoGPU::freeTarget()
++{
++    if (m_framebuffer)
++        glDeleteFramebuffers(1, &m_framebuffer);
++    if (m_renderbuffer)
++        glDeleteRenderbuffers(1, &m_renderbuffer);
++    m_framebuffer = m_renderbuffer = 0;
++    if (m_image)
++        eglDestroyImageKHR(static_cast<EGLDisplay>(m_display), static_cast<EGLImageKHR>(m_image));
++    m_image = nullptr;
++    if (m_pixels) {
++        // the GPU's (this task's present file's) import of it first
++        RISCOSGPUPresent::forget(m_pixels);
++        munmap(m_pixels, m_bytes);
++    }
++    m_pixels = nullptr;
++    m_bytes = 0;
++    m_targetSize = { };
++}
++
++bool RISCOSVideoGPU::makeTarget(const IntSize& size)
++{
++    if (size == m_targetSize && m_framebuffer)
++        return true;
++    freeTarget();
++    int stride = (size.width() * 4 + 63) & ~63;
++    size_t bytes = (static_cast<size_t>(stride) * size.height() + 4095) & ~static_cast<size_t>(4095);
++    void* pixels = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
++    if (pixels == MAP_FAILED || (reinterpret_cast<uintptr_t>(pixels) & 4095)) {
++        fprintf(stderr, "Video by the GPU: no memory for a %dx%d picture\n", size.width(), size.height());
++        if (pixels != MAP_FAILED)
++            munmap(pixels, bytes);
++        return false;
++    }
++    // every page touched first: the GPU maps the pages behind it when the
++    // image is made
++    memset(pixels, 0, bytes);
++    m_pixels = static_cast<uint8_t*>(pixels);
++    m_bytes = bytes;
++    m_stride = stride;
++    const EGLint attributes[] = { EGL_WIDTH, size.width(), EGL_HEIGHT, size.height(), riscosEGLRowBytes, stride,
++        EGL_LINUX_DRM_FOURCC_EXT, fourCCABGR8888, EGL_NONE };
++    EGLImageKHR image = eglCreateImageKHR(static_cast<EGLDisplay>(m_display), EGL_NO_CONTEXT, riscosEGLMemory, static_cast<EGLClientBuffer>(pixels), attributes);
++    if (image == EGL_NO_IMAGE_KHR) {
++        fprintf(stderr, "Video by the GPU: no image of a %dx%d picture (EGL error &%x)\n", size.width(), size.height(), eglGetError());
++        munmap(pixels, bytes);
++        m_pixels = nullptr;
++        return false;
++    }
++    m_image = image;
++    glGenRenderbuffers(1, &m_renderbuffer);
++    glBindRenderbuffer(GL_RENDERBUFFER, m_renderbuffer);
++    glEGLImageTargetRenderbufferStorageOES(GL_RENDERBUFFER, static_cast<GLeglImageOES>(image));
++    glGenFramebuffers(1, &m_framebuffer);
++    glBindFramebuffer(GL_FRAMEBUFFER, m_framebuffer);
++    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, m_renderbuffer);
++    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
++        fprintf(stderr, "Video by the GPU: the picture's framebuffer isn't complete\n");
++        freeTarget();
++        return false;
++    }
++    m_targetSize = size;
++    fprintf(stderr, "Video by the GPU: a %dx%d picture\n", size.width(), size.height());
++    return true;
++}
++
++bool RISCOSVideoGPU::setBuffers(Vector<SharedMemory::Handle>&& handles, const IntSize& size, unsigned colour)
++{
++    if (!initialise())
++        return false;
++    m_slots.clear();
++    for (auto& handle : handles) {
++        auto memory = SharedMemory::map(WTF::move(handle), SharedMemory::Protection::ReadOnly);
++        if (!memory) {
++            m_slots.clear();
++            return false;
++        }
++        m_slots.append(WTF::move(memory));
++    }
++    m_size = size;
++    m_colour = colour;
++    return true;
++}
++
++bool RISCOSVideoGPU::showFrame(unsigned slot, const IntRect& target, const IntRect& clip)
++{
++    if (m_failed || slot >= m_slots.size() || m_size.isEmpty() || target.isEmpty() || clip.isEmpty())
++        return false;
++    if (target.width() > 4096 || target.height() > 4096)
++        return false;
++    EGLDisplay display = static_cast<EGLDisplay>(m_display);
++    if (!eglMakeCurrent(display, static_cast<EGLSurface>(m_surface), static_cast<EGLSurface>(m_surface), static_cast<EGLContext>(m_context)))
++        return false;
++    if (!makeTarget(target.size()))
++        return false;
++
++    int width = m_size.width(), height = m_size.height();
++    const int planeWidth[3] = { width, width / 2, width / 2 };
++    const int planeHeight[3] = { height, height / 2, height / 2 };
++    if (m_textureSize != m_size) {
++        freeTextures();
++        glGenTextures(3, m_textures);
++        for (int p = 0; p < 3; ++p) {
++            glBindTexture(GL_TEXTURE_2D, m_textures[p]);
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++            glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, planeWidth[p], planeHeight[p], 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, nullptr);
++        }
++        m_textureSize = m_size;
++    }
++    const uint8_t* source = m_slots[slot]->span().data();
++    size_t luma = static_cast<size_t>(width) * height;
++    const uint8_t* planes[3] = { source, source + luma, source + luma + luma / 4 };
++    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
++    for (int p = 0; p < 3; ++p) {
++        glActiveTexture(GL_TEXTURE0 + p);
++        glBindTexture(GL_TEXTURE_2D, m_textures[p]);
++        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, planeWidth[p], planeHeight[p], GL_LUMINANCE, GL_UNSIGNED_BYTE, planes[p]);
++    }
++
++    // Y'CbCr to R'G'B' (BT.601 or BT.709; video range 16-235/16-240)
++    bool full = m_colour & colourFull;
++    float ys = full ? 1.0f : 255.0f / 219.0f, cs = full ? 1.0f : 255.0f / 224.0f;
++    float a, b, c, d;
++    if (m_colour & colour709) {
++        a = 1.5748f;
++        b = -0.187324f;
++        c = -0.468124f;
++        d = 1.8556f;
++    } else {
++        a = 1.402f;
++        b = -0.344136f;
++        c = -0.714136f;
++        d = 1.772f;
++    }
++    // column major: the Y', Cb and Cr columns
++    const GLfloat matrix[9] = { ys, ys, ys, 0, b * cs, d * cs, a * cs, c * cs, 0 };
++    const GLfloat offset[3] = { full ? 0.0f : 16.0f / 255.0f, 128.0f / 255.0f, 128.0f / 255.0f };
++
++    glBindFramebuffer(GL_FRAMEBUFFER, m_framebuffer);
++    glViewport(0, 0, target.width(), target.height());
++    glDisable(GL_BLEND);
++    glDisable(GL_DEPTH_TEST);
++    glDisable(GL_SCISSOR_TEST);
++    glUseProgram(m_program);
++    for (int p = 0; p < 3; ++p)
++        glUniform1i(m_planeLocation[p], p);
++    glUniform3fv(m_offsetLocation, 1, offset);
++    glUniformMatrix3fv(m_matrixLocation, 1, GL_FALSE, matrix);
++    static const GLfloat quad[] = { 0, 0, 1, 0, 0, 1, 1, 1 };
++    glBindBuffer(GL_ARRAY_BUFFER, 0);
++    glEnableVertexAttribArray(0);
++    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
++    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++    glDisableVertexAttribArray(0);
++    // the picture is in the memory once the GPU has finished
++    glFinish();
++
++    if (!m_shown)
++        fprintf(stderr, "Video by the GPU: showing at %d,%d %dx%d (seen %d,%d %dx%d)\n", target.x(), target.y(), target.width(), target.height(),
++            clip.x(), clip.y(), clip.width(), clip.height());
++    m_shown = true;
++    m_target = target;
++    m_clip = intersection(clip, target);
++    m_frames++;
++    return true;
++}
++
++void RISCOSVideoGPU::hide()
++{
++    if (m_shown)
++        fprintf(stderr, "Video by the GPU: hidden after %u frames\n", m_frames);
++    m_shown = false;
++}
++
++bool RISCOSVideoGPU::present(const RISCOSPresentRect* rects, int count)
++{
++    if (!m_shown || !m_pixels || count <= 0)
++        return true;
++    Vector<RISCOSPresentRect, 32> parts;
++    for (int i = 0; i < count; ++i) {
++        const auto& rect = rects[i];
++        IntRect source(rect.srcX, rect.srcY, rect.width, rect.height);
++        IntRect part = intersection(source, m_clip);
++        if (part.isEmpty())
++            continue;
++        parts.append({ rect.dstX + part.x() - source.x(), rect.dstY + part.y() - source.y(), part.width(), part.height(),
++            part.x() - m_target.x(), part.y() - m_target.y() });
++    }
++    if (parts.isEmpty())
++        return true;
++    return RISCOSGPUPresent::present(m_pixels, m_stride, m_targetSize.width(), m_targetSize.height(), true, parts.span().data(), parts.size());
++}
++
 +} // namespace WebKit
 +
 +#endif // OS(RISCOS)
