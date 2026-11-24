@@ -6794,7 +6794,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
-@@ -0,0 +1,1682 @@
+@@ -0,0 +1,1691 @@
 +/*
 + * Copyright (C) 2026 Andrew Youll
 + *
@@ -8239,6 +8239,15 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +            MSE_LOG("at %.2f s%s: buffered to %.2f s (%u ranges), %zu KB queued for reelcore; %u decoded, %u shown, %u late",
 +                m_lastTime.toDouble(), m_paused ? " (paused)" : "", ranges.length() ? ranges.maximumBufferedTime().toDouble() : 0.0,
 +                ranges.length(), queued / 1024, stats.decoded, stats.shown, stats.late);
++            // where the frames that aren't shown go
++            static double lastPaceSum;
++            static unsigned lastPaceN;
++            double pace = stats.pace_n > lastPaceN ? (stats.pace_sum - lastPaceSum) / (stats.pace_n - lastPaceN) : 0;
++            lastPaceSum = stats.pace_sum;
++            lastPaceN = stats.pace_n;
++            MSE_LOG("  %.2f fps; decoder %d, %.1f ms a picture; skip level %d (%u spells), %u late pictures not decoded; auto fast %d; %d pictures and %d packets waiting; pace %.1f ms",
++                stats.fps, stats.decoder, stats.decode_avg * 1000, stats.skip_level, stats.skip_spells, stats.late_skips, stats.auto_fast,
++                stats.pictures_waiting, stats.packets_waiting, pace * 1000);
 +        }
 +    }
 +    scheduleTick();
