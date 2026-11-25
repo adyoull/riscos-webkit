@@ -23505,7 +23505,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/SourcesGTK.txt webkitgtk-2.52.6/So
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.h webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.h
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.h
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.h
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,180 @@
 +/*
 + * riscos: a playing video shown through a hardware overlay (the VideoOverlay
 + * module, as Reel does), not drawn into the page.
@@ -23673,6 +23673,10 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverla
 +    bool m_needsRepaint { false };
 +    bool m_underDesktop { false };
 +    uint64_t m_key { 0 };
++    // s_usableGeneration when the buffers were last sent (they're sent
++    // again each time the browser task says it can use the overlay again:
++    // its end may have been made anew, without them, as after another tab)
++    unsigned m_generation { 0 };
 +    unsigned m_direct { 0 }, m_directSkipped { 0 }, m_sinceSent { 0 };
 +    // where the last frame was sent: if the video moves or is hidden while
 +    // no new frame comes (paused), the page draws it again
@@ -23685,7 +23689,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverla
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.cpp
-@@ -0,0 +1,337 @@
+@@ -0,0 +1,344 @@
 +/*
 + * riscos: a playing video shown through a hardware overlay (ReelOverlay.h).
 + *
@@ -23710,6 +23714,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverla
 +
 +static std::atomic<uint64_t> s_compositeSerial { 1 };
 +static std::atomic<bool> s_usable { true };
++// counts the times the browser task said it can use the overlay again
++static std::atomic<unsigned> s_usableGeneration { 0 };
 +static std::atomic<bool> s_underDesktop { false };
 +static std::atomic<uint32_t> s_keyColour { 0x080008 };
 +static ReelOverlaySink* s_sink;
@@ -23749,7 +23755,10 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverla
 +
 +void reelSetOverlayUsable(bool usable)
 +{
-+    if (s_usable.exchange(usable) != usable && overlayLogging())
++    bool was = s_usable.exchange(usable);
++    if (usable && !was)
++        s_usableGeneration++;
++    if (was != usable && overlayLogging())
 +        fprintf(stderr, "Overlay: the browser task says it can%s be used\n", usable ? "" : "'t");
 +}
 +
@@ -23953,7 +23962,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverla
 +    height &= ~1;
 +    IntSize size(width, height);
 +    size_t luma = static_cast<size_t>(width) * height;
-+    if (size != m_size || static_cast<unsigned>(colour) != m_colour || m_slots.isEmpty()) {
++    unsigned generation = s_usableGeneration.load();
++    if (size != m_size || static_cast<unsigned>(colour) != m_colour || m_slots.isEmpty() || generation != m_generation) {
++        m_generation = generation;
 +        m_slots.clear();
 +        Vector<SharedMemory::Handle> handles;
 +        for (unsigned i = 0; i < overlaySlots; ++i) {
@@ -24026,7 +24037,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverla
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.h webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.h
 --- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.h
 +++ webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.h
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,104 @@
 +/*
 + * riscos: a playing video's frames shown through a hardware overlay (the
 + * VideoOverlay module) over the web view, from frames the web task puts in
@@ -24123,6 +24134,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.h
 +    uint64_t m_key { 0 };
 +    int m_channel { 0 }; // StradaIPC's, 0 none
 +    unsigned m_hiddenByModule { 0 };
++    // why the last frame wasn't shown (logged when it changes)
++    const char* m_dropped { nullptr };
++    void dropped(const char* why);
 +};
 +
 +} // namespace WebKit
@@ -24131,7 +24145,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.h
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.cpp webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.cpp
 --- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.cpp
 +++ webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.cpp
-@@ -0,0 +1,606 @@
+@@ -0,0 +1,623 @@
 +/*
 + * riscos: a playing video's frames shown through a hardware overlay
 + * (RISCOSVideoOverlay.h).
@@ -24228,6 +24242,17 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.c
 +    destroy();
 +    if (m_cover)
 +        g_source_remove(m_cover);
++}
++
++void RISCOSVideoOverlay::dropped(const char* why)
++{
++    if (why == m_dropped)
++        return;
++    m_dropped = why;
++    if (why)
++        fprintf(stderr, "Overlay: frames not shown: %s\n", why);
++    else
++        fprintf(stderr, "Overlay: frames shown again\n");
 +}
 +
 +bool RISCOSVideoOverlay::viewMappedNow() const
@@ -24619,20 +24644,24 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.c
 +        // checked for windows in front) here, while it is up
 +        if (!m_id || !m_shown || !m_channel || m_failed)
 +            return;
-+    } else if (m_failed || slot >= m_slots.size() || m_size.isEmpty())
++    } else if (m_failed || slot >= m_slots.size() || m_size.isEmpty()) {
++        dropped(m_failed ? "the overlay failed earlier" : "no buffers from the web task for it");
 +        return;
++    }
 +    if (!findSWIs()) {
 +        fail("the VideoOverlay module isn't loaded");
 +        return;
 +    }
 +    if (!viewMappedNow()) {
 +        // (a frame or placement sent before the web task heard)
++        dropped("the web view isn't shown");
 +        hide();
 +        setUsable(false);
 +        return;
 +    }
 +    WorkArea area;
 +    if (!workArea(target, clip, area)) {
++        dropped("its place in the window can't be worked out");
 +        hide();
 +        return;
 +    }
@@ -24694,9 +24723,11 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.c
 +        m_hiddenByModule = 0;
 +        if (r.r[0] < 0) {
 +            m_skipped++;
++            dropped(r.r[0] == StradaIPC::notDirect ? "StradaIPC has it hidden" : nullptr);
 +            return;
 +        }
 +        int buffer = r.r[0];
++        dropped(nullptr);
 +        int planes[6] = { r.r[1], r.r[2], r.r[3], r.r[4], r.r[5], r.r[6] };
 +        copyFrame(slot, planes);
 +        r.r[0] = m_channel;
@@ -24757,7 +24788,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/glib/UserAgentGLib.cpp w
  #include "UserAgent.h"
  
  #include "HTTPParsers.h"
-@@ -160,8 +161,50 @@
+@@ -160,8 +161,62 @@
      return userAgent;
  }
  
@@ -24782,10 +24813,14 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/glib/UserAgentGLib.cpp w
 +}
 +
 +// riscos: Zoom offers "Join from your browser" (its web client) to Chrome,
-+// not to Safari on a Mac (0.0.0.87; it was given Safari until then): told
-+// it is Chrome on a Mac. Its web client may then try things only Chrome
-+// has; STRADA_ZOOM_SAFARI=1 gives it Safari's string again.
-+static bool riscosNeedsChromeOnMac(const URL& url)
++// not to Safari on a Mac (it was given Safari until 0.0.0.87). Told it is
++// Chrome on Linux (0.0.0.89; Windows in 0.0.0.88, offering Windows
++// downloads): as Chrome on a Mac it took this for an iPad (iPads
++// say "Macintosh" too, and this browser has touch events) and offered
++// only the App Store. Its web client may then try things only Chrome has.
++// STRADA_ZOOM_SAFARI=1 gives it Safari's string again; STRADA_ZOOM_UA,
++// if set, is the string it gets (to try others without a new build).
++static bool riscosNeedsChromeForZoom(const URL& url)
 +{
 +    static const bool safari = [] {
 +        const char* value = getenv("STRADA_ZOOM_SAFARI");
@@ -24800,8 +24835,16 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/glib/UserAgentGLib.cpp w
  String standardUserAgentForURL(const URL& url)
  {
 +#if OS(RISCOS)
-+    if (riscosNeedsChromeOnMac(url))
-+        return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"_s;
++    if (riscosNeedsChromeForZoom(url)) {
++        static NeverDestroyed<String> zoomUserAgent = [] {
++            const char* value = getenv("STRADA_ZOOM_UA");
++            String chosen = value && *value ? String::fromLatin1(value) : String();
++            if (chosen.isEmpty() || !isValidUserAgentHeaderValue(chosen))
++                chosen = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"_s;
++            return chosen;
++        }();
++        return zoomUserAgent.get();
++    }
 +    if (riscosNeedsSafariOnMac(url) || riscosHostIs(url, "zoom.us"_s) || riscosHostIs(url, "zoom.com"_s) || riscosHostIs(url, "zoomgov.com"_s))
 +        return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15"_s;
 +#endif
