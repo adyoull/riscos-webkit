@@ -3,8 +3,25 @@
 # drop it, then run the toolchain's g++.  TC is set by build/env.sh.
 # WebKit's GeneratedSerializers.cpp (one 3.6 MB file) needs more than 6 GB
 # at -O3 with GCC's usual garbage collection: collected more often there.
+# Any other file the build machine's 6 GB memory cap kills (cc1plus gets
+# SIGKILL: g++ says "Killed signal") is compiled again the same way: some
+# of WebCore's unified sources need it with ENABLE(CSS_SELECTOR_JIT).
+lowmem="--param=ggc-min-expand=5 --param=ggc-min-heapsize=65536"
 extra=
 for a; do shift; [ "$a" = -pthread ] || set -- "$@" "$a"
-  case "$a" in */GeneratedSerializers.cpp) extra="--param=ggc-min-expand=5 --param=ggc-min-heapsize=65536";; esac
+  case "$a" in */GeneratedSerializers.cpp) extra=$lowmem;; esac
 done
-exec "$TC/bin/arm-riscos-gnueabihf-g++" $extra "$@"
+if [ -n "$extra" ]; then
+  exec "$TC/bin/arm-riscos-gnueabihf-g++" $extra "$@"
+fi
+err=$(mktemp)
+"$TC/bin/arm-riscos-gnueabihf-g++" "$@" 2>"$err"
+status=$?
+if [ $status -ne 0 ] && grep -q "Killed signal terminated program" "$err"; then
+  echo "riscos: the compiler was killed (memory cap): again with less memory" >&2
+  rm -f "$err"
+  exec "$TC/bin/arm-riscos-gnueabihf-g++" $lowmem "$@"
+fi
+cat "$err" >&2
+rm -f "$err"
+exit $status
