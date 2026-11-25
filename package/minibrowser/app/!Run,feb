@@ -16,6 +16,9 @@ RMEnsure ARMEABISupport 0 Error Strada needs the ARMEABISupport module. Install 
 | The thread ticker built with this program's UnixLib (interface 2)
 RMEnsure PThreadTicker 0.03 RMLoad <MiniBrowser$Dir>.PThrTicker
 RMEnsure PThreadTicker 0.03 Error Strada needs PThreadTicker 0.03 or later.
+| Video frames from the web task straight into the overlay, and waking
+| (optional: without it frames go through the browser task as before)
+RMEnsure StradaIPC 0.01 X RMLoad <MiniBrowser$Dir>.StradaIPC
 | Random numbers for libgcrypt (/dev/urandom)
 RMEnsure CryptRandom 0 IfThere System:Modules.CryptRand Then RMLoad System:Modules.CryptRand
 RMEnsure CryptRandom 0 Error Strada needs the CryptRandom module. Install it with PackMan.

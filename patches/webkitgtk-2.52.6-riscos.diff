@@ -4473,7 +4473,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/Modules/mediastream/libdatachanne
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/PlatformGTK.cmake webkitgtk-2.52.6/Source/WebCore/PlatformGTK.cmake
 --- orig/webkitgtk-2.52.6/Source/WebCore/PlatformGTK.cmake
 +++ webkitgtk-2.52.6/Source/WebCore/PlatformGTK.cmake
-@@ -198,3 +198,76 @@
+@@ -198,3 +198,77 @@
  if (USE_LIBSECRET)
      list(APPEND WebCore_PRIVATE_LIBRARIES Secret::Secret)
  endif ()
@@ -4492,6 +4492,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/PlatformGTK.cmake webkitgtk-2.52.
 +    )
 +    list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
 +        platform/graphics/reel/ReelOverlay.h
++        platform/graphics/reel/StradaIPC.h
 +    )
 +    # getUserMedia's cameras (Linux's, natively on RISC OS for Linux; a test
 +    # pattern), silent microphone and screen, a call's decoders and encoder,
@@ -12916,7 +12917,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/Connection.h webkitgt
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.cpp webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.cpp
 --- orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.cpp
 +++ webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.cpp
-@@ -44,6 +44,38 @@
+@@ -44,6 +44,40 @@
  #include <wtf/SafeStrerror.h>
  #endif
  
@@ -12945,6 +12946,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
 +#include <kernel.h>
 +#include <swis.h>
 +#include "RISCOSWimp.h"
++#include <WebCore/StradaIPC.h>
++#include <gdk/gdkriscos.h>
 +#include <wtf/CryptographicallyRandomNumber.h>
 +#include <wtf/HashSet.h>
 +#include <wtf/Lock.h>
@@ -12955,7 +12958,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
  namespace IPC {
  
  static constexpr size_t s_messageMaxSize = 4096;
-@@ -82,13 +114,480 @@
+@@ -82,13 +116,520 @@
      void setType(Type type) { m_type = type; }
  #endif // OS(ANDROID)
  
@@ -13405,6 +13408,33 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
 +static uint32_t s_riscosPeerTask[riscosWakeSlots]; // by socket descriptor
 +static unsigned s_riscosWokenAt[riscosWakeSlots]; // riscosWimpPollCount() + 1 when last woken
 +
++// With the StradaIPC module and riscos-gtk 3.24.52-31 or later, each task
++// has a poll word (in the module's RMA, high priority): waking a task is
++// then StradaIPC_Wake, a word set, not a message through the Wimp; the
++// Wimp ends the task's Wimp_PollIdle when it next looks at it, before
++// other events. Message_StradaWake is still used for a task without one
++// (no module, an older GTK). STRADA_IPC=0: never.
++#if defined(GDK_RISCOS_POLL_WORD)
++static void riscosPollWordSet(volatile int*, gpointer)
++{
++    _kernel_swi_regs r;
++    r.r[0] = 0; // this task
++    r.r[1] = 1; // cleared
++    WebCore::StradaIPC::call(WebCore::StradaIPC::PollWord, r);
++}
++
++static void riscosSetUpPollWord()
++{
++    _kernel_swi_regs r;
++    r.r[0] = 0;
++    r.r[1] = 0;
++    if (!WebCore::StradaIPC::call(WebCore::StradaIPC::PollWord, r))
++        return;
++    gdk_riscos_set_poll_word(reinterpret_cast<volatile int*>(static_cast<intptr_t>(r.r[0])), TRUE, riscosPollWordSet, nullptr);
++    fprintf(stderr, "IPC: woken through a StradaIPC poll word (&%08x)\n", static_cast<unsigned>(r.r[0]));
++}
++#endif
++
 +static uint32_t riscosOwnTask()
 +{
 +    static uint32_t task;
@@ -13414,6 +13444,15 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
 +            static const int messages[] = { messageStradaWake, 0 };
 +            _swix(Wimp_AddMessages, _IN(0), messages);
 +            task = handle;
++#if defined(GDK_RISCOS_POLL_WORD)
++            // (riscos-gtk's poll reads it on the main thread: set there)
++            if (WebCore::StradaIPC::available()) {
++                if (isMainThread())
++                    riscosSetUpPollWord();
++                else
++                    callOnMainThread([] { riscosSetUpPollWord(); });
++            }
++#endif
 +        }
 +    }
 +    return task;
@@ -13429,6 +13468,10 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
 +    if (!peer || s_riscosWokenAt[socketDescriptor] == now || !riscosOwnTask())
 +        return;
 +    s_riscosWokenAt[socketDescriptor] = now;
++    _kernel_swi_regs r;
++    r.r[0] = static_cast<int>(peer);
++    if (WebCore::StradaIPC::call(WebCore::StradaIPC::Wake, r) && r.r[0] == 1)
++        return; // its poll word set
 +    int block[5] = { 20, 0, 0, 0, messageStradaWake };
 +    _swix(Wimp_SendMessage, _INR(0, 2), 17, block, peer);
 +}
@@ -13436,7 +13479,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
  
  static_assert(sizeof(MessageInfo) + sizeof(AttachmentInfo) * s_attachmentMaxAmount <= s_messageMaxSize, "s_messageMaxSize is too small.");
  
-@@ -110,6 +609,12 @@
+@@ -110,6 +651,12 @@
  
  void Connection::platformInvalidate()
  {
@@ -13449,7 +13492,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
      GUniqueOutPtr<GError> error;
      g_socket_close(m_socket.get(), &error.outPtr());
      if (error)
-@@ -173,6 +678,15 @@
+@@ -173,6 +720,15 @@
              RELEASE_ASSERT_NOT_REACHED();
          }
  #else
@@ -13465,7 +13508,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
          if (!attachmentInfo.isNull())
              attachments[attachmentIndex] = WTF::move(m_fileDescriptors[fdIndex++]);
  #endif
-@@ -188,6 +702,18 @@
+@@ -188,6 +744,18 @@
          return nullptr;
      }
  
@@ -13484,7 +13527,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
      auto handle = WebCore::SharedMemory::Handle { WTF::move(m_fileDescriptors[fdIndex]), messageInfo.bodySize() };
      auto messageBody = WebCore::SharedMemory::map(WTF::move(handle), WebCore::SharedMemory::Protection::ReadOnly);
      if (!messageBody) {
-@@ -198,6 +724,73 @@
+@@ -198,6 +766,73 @@
      return Decoder::create(messageBody->mutableSpan().first(messageInfo.bodySize()), WTF::move(attachments));
  }
  
@@ -13558,7 +13601,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
  IGNORE_CLANG_WARNINGS_BEGIN("unsafe-buffer-usage")
  static ssize_t readBytesFromSocket(GSocket* socket, Vector<uint8_t>& buffer, Vector<UnixFileDescriptor>& fileDescriptors, GCancellable* cancellable, GError** error)
  {
-@@ -254,7 +847,13 @@
+@@ -254,7 +889,13 @@
          m_fileDescriptors.shrink(0);
  
          GUniqueOutPtr<GError> error;
@@ -13572,7 +13615,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
          if (bytesRead < 0) {
              if (g_error_matches(error.get(), G_IO_ERROR, G_IO_ERROR_WOULD_BLOCK))
                  return;
-@@ -288,8 +887,12 @@
+@@ -288,8 +929,12 @@
          }
  #endif // OS(ANDROID)
  
@@ -13586,7 +13629,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
      }
  }
  
-@@ -349,6 +952,12 @@
+@@ -349,6 +994,12 @@
              return false;
      }
  
@@ -13599,7 +13642,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
      return sendOutputMessage(WTF::move(outputMessage));
  }
  
-@@ -363,6 +972,63 @@
+@@ -363,6 +1014,63 @@
  
      auto& messageInfo = outputMessage.messageInfo();
      const auto& attachments = outputMessage.attachments();
@@ -21416,9 +21459,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
 +    {
 +    }
 +
-+    void setBuffers(Vector<WebCore::SharedMemory::Handle>&& handles, const WebCore::IntSize& size, unsigned colour) final
++    void setBuffers(Vector<WebCore::SharedMemory::Handle>&& handles, const WebCore::IntSize& size, unsigned colour, uint64_t key) final
 +    {
-+        WebProcess::singleton().parentProcessConnection()->send(Messages::AcceleratedBackingStore::RiscosVideoBuffers(WTF::move(handles), size, colour), m_surfaceID);
++        WebProcess::singleton().parentProcessConnection()->send(Messages::AcceleratedBackingStore::RiscosVideoBuffers(WTF::move(handles), size, colour, key), m_surfaceID);
 +    }
 +
 +    void showFrame(unsigned slot, const WebCore::IntRect& target, const WebCore::IntRect& clip) final
@@ -21946,7 +21989,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
      m_committedBuffer = nullptr;
  
      if (m_gdkGLContext && m_gdkGLContext.get() == gdk_gl_context_get_current())
-@@ -796,6 +921,355 @@
+@@ -796,6 +921,357 @@
      return true;
  }
  
@@ -22113,7 +22156,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +
 +// riscos: the video by the GPU (RISCOSVideoGPU.h) where GDK presents the
 +// page with the GPU; else through a VideoOverlay overlay
-+void AcceleratedBackingStore::riscosVideoBuffers(Vector<WebCore::SharedMemory::Handle>&& handles, const WebCore::IntSize& size, uint32_t colour)
++void AcceleratedBackingStore::riscosVideoBuffers(Vector<WebCore::SharedMemory::Handle>&& handles, const WebCore::IntSize& size, uint32_t colour, uint64_t key)
 +{
 +    if (m_riscosPresentHook && RISCOSVideoGPU::wanted() && !m_riscosVideoGPUFailed) {
 +        if (!m_riscosVideoGPU)
@@ -22135,7 +22178,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +        return;
 +    }
 +    m_riscosVideoGPU = nullptr;
-+    riscosVideoOverlay().setBuffers(WTF::move(handles), size, colour);
++    riscosVideoOverlay().setBuffers(WTF::move(handles), size, colour, key);
 +}
 +
 +void AcceleratedBackingStore::riscosVideoChanged(const WebCore::IntRect& rect)
@@ -22159,6 +22202,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +    if (!webPage || !gtk_widget_get_realized(webPage->viewWidget()))
 +        return;
 +    if (m_riscosVideoGPU) {
++        if (slot == riscosVideoPlacementOnly)
++            return; // (frames come straight only to an overlay)
 +        WebCore::IntRect before = m_riscosVideoGPU->shown() ? m_riscosVideoGPU->clip() : WebCore::IntRect();
 +        if (!m_riscosPresentHook) {
 +            // GDK plots the page itself just now: the page draws the video
@@ -22302,7 +22347,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
  #if USE(GTK4)
  bool AcceleratedBackingStore::snapshot(GtkSnapshot* gtkSnapshot)
  {
-@@ -812,6 +1286,11 @@
+@@ -812,6 +1288,11 @@
  #else
  bool AcceleratedBackingStore::paint(cairo_t* cr, const IntRect& clipRect)
  {
@@ -23167,7 +23212,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +    bool riscosShowPixelArea();
 +    void riscosHandBackPixelArea();
 +    // a playing video's frames for the hardware overlay (RISCOSVideoOverlay.h)
-+    void riscosVideoBuffers(Vector<WebCore::SharedMemory::Handle>&&, const WebCore::IntSize&, uint32_t colour);
++    void riscosVideoBuffers(Vector<WebCore::SharedMemory::Handle>&&, const WebCore::IntSize&, uint32_t colour, uint64_t key);
 +    void riscosVideoFrame(uint32_t slot, const WebCore::IntRect& target, const WebCore::IntRect& clip);
 +    void riscosVideoHide();
 +    RISCOSVideoOverlay& riscosVideoOverlay();
@@ -23246,7 +23291,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/glib/AcceleratedBackingS
      DidCreateSHMBuffer(uint64_t id, WebCore::ShareableBitmapHandle handle)
 +#endif
 +#if OS(RISCOS)
-+    RiscosVideoBuffers(Vector<WebCore::SharedMemory::Handle> handles, WebCore::IntSize size, uint32_t colour)
++    RiscosVideoBuffers(Vector<WebCore::SharedMemory::Handle> handles, WebCore::IntSize size, uint32_t colour, uint64_t key)
 +    RiscosVideoFrame(uint32_t slot, WebCore::IntRect target, WebCore::IntRect clip)
 +    RiscosVideoHide()
 +#endif
@@ -23400,7 +23445,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/SourcesGTK.txt webkitgtk-2.52.6/So
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.h webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.h
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.h
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.h
-@@ -0,0 +1,163 @@
+@@ -0,0 +1,176 @@
 +/*
 + * riscos: a playing video shown through a hardware overlay (the VideoOverlay
 + * module, as Reel does), not drawn into the page.
@@ -23500,14 +23545,22 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverla
 +WEBCORE_EXPORT void reelOverlayCompositeDone();
 +uint64_t reelOverlayCompositeSerial();
 +
++// showFrame's slot when the frame went straight into the overlay (through
++// the StradaIPC module): only where it goes, for the browser task to place
++// it and watch for windows in front
++static constexpr unsigned reelOverlayPlacementOnly = 0xFFFFFFFF;
++
 +// The browser task's end, set by WebKit (AcceleratedSurface)
 +class ReelOverlaySink {
 +public:
 +    virtual ~ReelOverlaySink() = default;
 +    // buffers for frames of size (YV12: Y, then Cb and Cr at half size; each
-+    // width x height x 1.5 bytes), colour REELCORE_YUV_*
-+    virtual void setBuffers(Vector<SharedMemory::Handle>&&, const IntSize&, unsigned colour) = 0;
-+    // the frame in buffer slot, shown at target (page frame pixels) clipped to clip
++    // width x height x 1.5 bytes), colour REELCORE_YUV_*; key: the name the
++    // browser task registers its overlay under with StradaIPC, for this
++    // task to find it by
++    virtual void setBuffers(Vector<SharedMemory::Handle>&&, const IntSize&, unsigned colour, uint64_t key) = 0;
++    // the frame in buffer slot (or reelOverlayPlacementOnly), shown at
++    // target (page frame pixels) clipped to clip
 +    virtual void showFrame(unsigned slot, const IntRect& target, const IntRect& clip) = 0;
 +    virtual void hide() = 0;
 +};
@@ -23545,6 +23598,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverla
 +
 +private:
 +    bool usableNow(ReelOverlayState::Placement&);
++    // 1 the frame went straight into the overlay, 0 skipped (no buffer
++    // free yet), -1 not that way
++    int showDirect(ReelCore*, int width, int height);
 +
 +    Ref<ReelOverlayState> m_state;
 +    bool m_active { false };
@@ -23556,6 +23612,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverla
 +    const char* m_why { "" }; // why it isn't used (logged on change)
 +    bool m_needsRepaint { false };
 +    bool m_underDesktop { false };
++    uint64_t m_key { 0 };
++    unsigned m_direct { 0 }, m_directSkipped { 0 }, m_sinceSent { 0 };
 +    // where the last frame was sent: if the video moves or is hidden while
 +    // no new frame comes (paused), the page draws it again
 +    IntRect m_sentTarget, m_sentClip;
@@ -23567,7 +23625,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverla
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.cpp
-@@ -0,0 +1,263 @@
+@@ -0,0 +1,337 @@
 +/*
 + * riscos: a playing video shown through a hardware overlay (ReelOverlay.h).
 + *
@@ -23578,6 +23636,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverla
 +
 +#if USE(REEL)
 +
++#include "StradaIPC.h"
 +#include <reelcore.h>
 +#include <stdio.h>
 +#include <stdlib.h>
@@ -23745,8 +23804,71 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverla
 +    if (s_sink)
 +        s_sink->hide();
 +    if (overlayLogging())
-+        fprintf(stderr, "Overlay: hidden after %u frames; the compositor draws the video\n", m_shown);
++        fprintf(stderr, "Overlay: hidden after %u frames (%u straight into the overlay, %u skipped with no buffer free); the compositor draws the video\n",
++            m_shown, m_direct, m_directSkipped);
 +    m_shown = 0;
++    m_direct = 0;
++    m_directSkipped = 0;
++}
++
++// A name for the browser task's overlay that no other web task uses: this
++// task's Wimp handle, and a count
++static uint64_t newKey()
++{
++    static uint32_t task;
++    static uint32_t count;
++#if OS(RISCOS)
++    if (!task) {
++        _kernel_swi_regs r;
++        r.r[0] = 5; // Wimp_ReadSysInfo 5: this task's handle
++        task = _kernel_swi(0x400F2, &r, &r) ? 0xFFFF : static_cast<uint32_t>(r.r[0]);
++    }
++#endif
++    return (static_cast<uint64_t>(task) << 32) | ++count;
++}
++
++// Through StradaIPC: the browser task registered its overlay's buffers
++// (mapped in its task, reachable from this one); the frame is decoded
++// straight into a free one and the module shows it at the next vsync, with
++// no message and no copy in the browser task
++int ReelOverlayRoute::showDirect(ReelCore* core, int width, int height)
++{
++#if OS(RISCOS)
++    if (!m_key || !StradaIPC::available())
++        return -1;
++    _kernel_swi_regs r;
++    r.r[0] = static_cast<int>(m_key & 0xFFFFFFFF);
++    r.r[1] = static_cast<int>(m_key >> 32);
++    if (!StradaIPC::call(StradaIPC::OverlayFind, r) || !r.r[0] || r.r[1] != width || r.r[2] != height)
++        return -1;
++    int channel = r.r[0];
++    r.r[0] = channel;
++    if (!StradaIPC::call(StradaIPC::OverlayBuffer, r) || r.r[0] == StradaIPC::notDirect)
++        return -1;
++    if (r.r[0] == StradaIPC::noneFree) {
++        // the overlay can't show more yet: this one is dropped, as the
++        // browser task dropped one with no vsync since the last
++        m_directSkipped++;
++        return 0;
++    }
++    int buffer = r.r[0];
++    uint8_t* const planes[3] = { reinterpret_cast<uint8_t*>(static_cast<intptr_t>(r.r[1])), reinterpret_cast<uint8_t*>(static_cast<intptr_t>(r.r[3])), reinterpret_cast<uint8_t*>(static_cast<intptr_t>(r.r[5])) };
++    const int pitch[3] = { r.r[2], r.r[4], r.r[6] };
++    bool drawn = reelcore_draw_yuv420(core, planes, pitch, width, height, nullptr) >= 0;
++    r.r[0] = channel;
++    r.r[1] = buffer;
++    StradaIPC::call(StradaIPC::OverlayQueue, r); // (given back even if not drawn)
++    if (!drawn)
++        return -1;
++    if (!m_direct++ && overlayLogging())
++        fprintf(stderr, "Overlay: frames straight into the overlay (StradaIPC channel %d)\n", channel);
++    return 1;
++#else
++    UNUSED_PARAM(core);
++    UNUSED_PARAM(width);
++    UNUSED_PARAM(height);
++    return -1;
++#endif
 +}
 +
 +bool ReelOverlayRoute::showFrame(ReelCore* core)
@@ -23792,23 +23914,33 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverla
 +        m_size = size;
 +        m_colour = colour;
 +        m_next = 0;
-+        s_sink->setBuffers(WTF::move(handles), size, colour);
++        m_key = newKey();
++        s_sink->setBuffers(WTF::move(handles), size, colour, m_key);
 +        if (overlayLogging())
 +            fprintf(stderr, "Overlay: %u buffers of %dx%d (BT.%s, %s range) for the browser task\n", overlaySlots, width, height,
 +                colour & REELCORE_YUV_709 ? "709" : "601", colour & REELCORE_YUV_FULL ? "full" : "video");
 +    }
-+    auto span = m_slots[m_next]->mutableSpan();
-+    uint8_t* y = span.data();
-+    uint8_t* const planes[3] = { y, y + luma, y + luma + luma / 4 };
-+    const int pitch[3] = { width, width / 2, width / 2 };
-+    if (reelcore_draw_yuv420(core, planes, pitch, width, height, nullptr) < 0) {
-+        stop();
-+        return false;
++    int direct = showDirect(core, width, height);
++    if (direct < 0) {
++        auto span = m_slots[m_next]->mutableSpan();
++        uint8_t* y = span.data();
++        uint8_t* const planes[3] = { y, y + luma, y + luma + luma / 4 };
++        const int pitch[3] = { width, width / 2, width / 2 };
++        if (reelcore_draw_yuv420(core, planes, pitch, width, height, nullptr) < 0) {
++            stop();
++            return false;
++        }
++        s_sink->showFrame(m_next, placement.target, placement.clip);
++        m_next = (m_next + 1) % overlaySlots;
++        m_sinceSent = 0;
++    } else if (placement.target != m_sentTarget || placement.clip != m_sentClip || ++m_sinceSent >= 8) {
++        // where it goes, when that changes and now and then (for the
++        // browser task's check for windows in front)
++        s_sink->showFrame(reelOverlayPlacementOnly, placement.target, placement.clip);
++        m_sinceSent = 0;
 +    }
-+    s_sink->showFrame(m_next, placement.target, placement.clip);
 +    m_sentTarget = placement.target;
 +    m_sentClip = placement.clip;
-+    m_next = (m_next + 1) % overlaySlots;
 +    bool underDesktop = s_underDesktop.load();
 +    if (underDesktop != m_underDesktop) {
 +        m_underDesktop = underDesktop;
@@ -23834,7 +23966,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverla
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.h webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.h
 --- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.h
 +++ webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.h
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,96 @@
 +/*
 + * riscos: a playing video's frames shown through a hardware overlay (the
 + * VideoOverlay module) over the web view, from frames the web task puts in
@@ -23855,6 +23987,10 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.h
 +
 +namespace WebKit {
 +
++// a frame's slot when the frame went straight into the overlay through the
++// StradaIPC module (WebCore::reelOverlayPlacementOnly): only where it goes
++static constexpr uint32_t riscosVideoPlacementOnly = 0xFFFFFFFF;
++
 +class RISCOSVideoOverlay {
 +    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(RISCOSVideoOverlay);
 +public:
@@ -23863,7 +23999,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.h
 +    RISCOSVideoOverlay(GtkWidget* view, Function<void(bool)>&& tellUsable, Function<void(bool, uint32_t)>&& tellUnderDesktop);
 +    ~RISCOSVideoOverlay();
 +
-+    void setBuffers(Vector<WebCore::SharedMemory::Handle>&&, const WebCore::IntSize&, unsigned colour);
++    // key: the web task's name for this video, for it to find the
++    // overlay's buffers by through StradaIPC
++    void setBuffers(Vector<WebCore::SharedMemory::Handle>&&, const WebCore::IntSize&, unsigned colour, uint64_t key);
 +    // target and clip in the web view's pixels (device pixels)
 +    void showFrame(unsigned slot, const WebCore::IntRect& target, const WebCore::IntRect& clip);
 +    void hide();
@@ -23879,6 +24017,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.h
 +
 +    bool findSWIs();
 +    bool create();
++    void registerChannel();
++    void unregisterChannel();
++    void copyFrame(unsigned slot, const int* planes);
 +    bool workArea(const WebCore::IntRect& target, const WebCore::IntRect& clip, WorkArea&);
 +    int place(const WorkArea&);
 +    bool covered(const WorkArea&);
@@ -23911,6 +24052,12 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.h
 +    bool m_haveLast { false };
 +    unsigned m_cover { 0 }; // GLib source
 +    unsigned m_frames { 0 }, m_skipped { 0 };
++    // the buffers stay mapped while the overlay lasts (MapBuffer's 6 words
++    // each: Y, Cb, Cr address and stride)
++    int m_planes[3][6] { };
++    uint64_t m_key { 0 };
++    int m_channel { 0 }; // StradaIPC's, 0 none
++    unsigned m_hiddenByModule { 0 };
 +};
 +
 +} // namespace WebKit
@@ -23919,7 +24066,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.h
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.cpp webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.cpp
 --- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.cpp
 +++ webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.cpp
-@@ -0,0 +1,445 @@
+@@ -0,0 +1,564 @@
 +/*
 + * riscos: a playing video's frames shown through a hardware overlay
 + * (RISCOSVideoOverlay.h).
@@ -23937,12 +24084,22 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.c
 + * the web task is told to draw the video into the page again, until
 + * nothing is over it. Any error: hidden, and not tried again until the
 + * video's size or colours change.
++ *
++ * With the StradaIPC module (module/stradaipc), the buffers stay mapped and
++ * are registered with it under the web task's key for the video: the web
++ * task then decodes each frame straight into a free buffer and the module
++ * shows it at the next vsync (its vsync event), with no message or copy
++ * here; this task still places the overlay and watches for windows in
++ * front (from the placement the web task sends now and then). Frames that
++ * do come here are copied into a buffer the module hands out and shown by
++ * it too, so the two never write into the same buffer.
 + */
 +#include "config.h"
 +#include "RISCOSVideoOverlay.h"
 +
 +#if OS(RISCOS)
 +
++#include <WebCore/StradaIPC.h>
 +#include <gdk/gdkriscos.h>
 +#include <kernel.h>
 +#include <stdio.h>
@@ -24024,10 +24181,49 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.c
 +        m_tellUsable(usable);
 +}
 +
++void RISCOSVideoOverlay::registerChannel()
++{
++    if (!m_id || !m_key || m_channel || !StradaIPC::available())
++        return;
++    _kernel_swi_regs r;
++    r.r[0] = static_cast<int>(m_key & 0xFFFFFFFF);
++    r.r[1] = static_cast<int>(m_key >> 32);
++    r.r[2] = m_id;
++    r.r[3] = m_banks;
++    r.r[4] = m_size.width();
++    r.r[5] = m_size.height();
++    r.r[6] = reinterpret_cast<intptr_t>(m_planes);
++    if (!StradaIPC::call(StradaIPC::OverlayRegister, r)) {
++        fprintf(stderr, "Overlay: StradaIPC refused it: frames through this task\n");
++        return;
++    }
++    m_channel = r.r[0];
++    if (m_shown) {
++        // (shown by this task before: the module takes over from here)
++        r.r[0] = m_channel;
++        r.r[1] = 1;
++        r.r[2] = m_next ? m_next - 1 : m_banks - 1;
++        StradaIPC::call(StradaIPC::OverlayState, r);
++    }
++    fprintf(stderr, "Overlay: StradaIPC channel %d: the web task may write frames straight in\n", m_channel);
++}
++
++void RISCOSVideoOverlay::unregisterChannel()
++{
++    if (!m_channel)
++        return;
++    _kernel_swi_regs r;
++    r.r[0] = m_channel;
++    StradaIPC::call(StradaIPC::OverlayUnregister, r);
++    m_channel = 0;
++}
++
 +void RISCOSVideoOverlay::destroy()
 +{
 +    if (m_id && m_view && gtk_widget_get_window(m_view))
 +        gdk_riscos_window_set_overlay(gtk_widget_get_window(m_view), 0);
++    // the module first: nothing more is shown or written from here on
++    unregisterChannel();
 +    if (m_id) {
 +        _kernel_swi_regs r;
 +        if (m_shown) {
@@ -24035,6 +24231,12 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.c
 +            r.r[1] = -1;
 +            _kernel_swi(m_swi[OVDisplay], &r, &r);
 +        }
++        for (int bank = 0; bank < m_banks; ++bank) {
++            r.r[0] = m_id;
++            r.r[1] = bank;
++            _kernel_swi(m_swi[OVUnmap], &r, &r);
++        }
++        m_banks = 0;
 +        r.r[0] = m_id;
 +        _kernel_swi(m_swi[OVDestroy], &r, &r);
 +        if (logging())
@@ -24059,14 +24261,25 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.c
 +    if (!m_shown)
 +        return;
 +    _kernel_swi_regs r;
++    if (m_channel) {
++        // the module first (it might show a waiting frame otherwise)
++        r.r[0] = m_channel;
++        r.r[1] = 0;
++        StradaIPC::call(StradaIPC::OverlayState, r);
++    }
 +    r.r[0] = m_id;
 +    r.r[1] = -1;
 +    _kernel_swi(m_swi[OVDisplay], &r, &r);
 +    m_shown = false;
 +}
 +
-+void RISCOSVideoOverlay::setBuffers(Vector<SharedMemory::Handle>&& handles, const IntSize& size, unsigned colour)
++void RISCOSVideoOverlay::setBuffers(Vector<SharedMemory::Handle>&& handles, const IntSize& size, unsigned colour, uint64_t key)
 +{
++    if (key != m_key) {
++        // a new name for the video: registered again under it
++        unregisterChannel();
++        m_key = key;
++    }
 +    m_slots.clear();
 +    for (auto& handle : handles) {
 +        auto memory = SharedMemory::map(WTF::move(handle), SharedMemory::Protection::ReadOnly);
@@ -24083,6 +24296,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.c
 +        m_colour = colour;
 +        setUsable(true);
 +    }
++    registerChannel();
 +}
 +
 +// 3 buffers, else 2; each mapped once now, so a GPU without room shows up here
@@ -24117,19 +24331,24 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.c
 +        m_minHeight = r.r[3];
 +        m_maxWidth = r.r[4];
 +        m_maxHeight = r.r[5];
++        // mapped now and kept (a mapping stays at its address across
++        // Wimp_Poll): written row by row with each frame
 +        int mapped = 0;
 +        for (; mapped < banks; ++mapped) {
 +            r.r[0] = m_id;
 +            r.r[1] = mapped;
 +            if (_kernel_swi(m_swi[OVMap], &r, &r))
 +                break;
-+            r.r[0] = m_id;
-+            r.r[1] = mapped;
-+            _kernel_swi(m_swi[OVUnmap], &r, &r);
++            memcpy(m_planes[mapped], reinterpret_cast<const int*>(static_cast<intptr_t>(r.r[0])), sizeof(m_planes[mapped]));
 +        }
 +        if (mapped == banks) {
 +            m_banks = banks;
 +            break;
++        }
++        while (mapped--) {
++            r.r[0] = m_id;
++            r.r[1] = mapped;
++            _kernel_swi(m_swi[OVUnmap], &r, &r);
 +        }
 +        r.r[0] = m_id;
 +        _kernel_swi(m_swi[OVDestroy], &r, &r);
@@ -24139,6 +24358,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.c
 +        return false;
 +    m_next = 0;
 +    m_vsync = vsyncs() - 1; // "a vsync has passed since"
++    registerChannel();
 +    memset(m_placed, 0, sizeof(m_placed));
 +    // under the desktop ("Z-Order", RISC OS on Linux's planes): shown where
 +    // the desktop is the key colour, which the page paints itself there (so
@@ -24274,9 +24494,31 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.c
 +        m_cover = g_timeout_add(250, coverTimerFired, this);
 +}
 +
++void RISCOSVideoOverlay::copyFrame(unsigned slot, const int* planes)
++{
++    int width = m_size.width(), height = m_size.height();
++    size_t luma = static_cast<size_t>(width) * height;
++    const uint8_t* source = m_slots[slot]->span().data();
++    const uint8_t* from[3] = { source, source + luma, source + luma + luma / 4 };
++    const int fromPitch[3] = { width, width / 2, width / 2 };
++    const int rows[3] = { height, height / 2, height / 2 };
++    for (int p = 0; p < 3; ++p) {
++        uint8_t* to = reinterpret_cast<uint8_t*>(static_cast<intptr_t>(planes[p * 2]));
++        int toPitch = planes[p * 2 + 1];
++        for (int y = 0; y < rows[p]; ++y)
++            memcpy(to + static_cast<size_t>(y) * toPitch, from[p] + static_cast<size_t>(y) * fromPitch[p], fromPitch[p]);
++    }
++}
++
 +void RISCOSVideoOverlay::showFrame(unsigned slot, const IntRect& target, const IntRect& clip)
 +{
-+    if (m_failed || slot >= m_slots.size() || m_size.isEmpty())
++    bool placementOnly = slot == riscosVideoPlacementOnly;
++    if (placementOnly) {
++        // the frame went straight into the overlay: only placed (and
++        // checked for windows in front) here, while it is up
++        if (!m_id || !m_shown || !m_channel || m_failed)
++            return;
++    } else if (m_failed || slot >= m_slots.size() || m_size.isEmpty())
 +        return;
 +    if (!findSWIs()) {
 +        fail("the VideoOverlay module isn't loaded");
@@ -24310,42 +24552,66 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.c
 +        setUsable(false);
 +        return;
 +    }
-+    // a switch happens at the next vsync: don't write into a buffer until one has passed
-+    if (vsyncs() == m_vsync) {
-+        m_skipped++;
++    if (placementOnly)
 +        return;
-+    }
 +    _kernel_swi_regs r;
-+    r.r[0] = m_id;
-+    r.r[1] = m_next;
-+    if (_kernel_swi(m_swi[OVMap], &r, &r)) {
-+        fail("MapBuffer failed");
-+        return;
++    if (m_channel) {
++        // through the module: a buffer it hands out (none free: this
++        // frame is skipped), shown by it at the next vsync
++        if (!m_shown) {
++            r.r[0] = m_channel;
++            r.r[1] = 1;
++            r.r[2] = -1; // nothing on screen yet
++            StradaIPC::call(StradaIPC::OverlayState, r);
++        }
++        r.r[0] = m_channel;
++        bool called = StradaIPC::call(StradaIPC::OverlayBuffer, r);
++        if (called && r.r[0] == StradaIPC::notDirect) {
++            // the module hid it (a mode change; a DisplayBuffer it did
++            // failed): shown again, from the next frame
++            r.r[0] = m_channel;
++            r.r[1] = 1;
++            r.r[2] = -1;
++            StradaIPC::call(StradaIPC::OverlayState, r);
++            if (++m_hiddenByModule > 50) {
++                fail("StradaIPC can't show it");
++                return;
++            }
++            m_skipped++;
++            return;
++        }
++        if (!called) {
++            fail("StradaIPC failed");
++            return;
++        }
++        m_hiddenByModule = 0;
++        if (r.r[0] < 0) {
++            m_skipped++;
++            return;
++        }
++        int buffer = r.r[0];
++        int planes[6] = { r.r[1], r.r[2], r.r[3], r.r[4], r.r[5], r.r[6] };
++        copyFrame(slot, planes);
++        r.r[0] = m_channel;
++        r.r[1] = buffer;
++        StradaIPC::call(StradaIPC::OverlayQueue, r);
++        m_next = (buffer + 1) % m_banks;
++    } else {
++        // a switch happens at the next vsync: don't write into a buffer until one has passed
++        if (vsyncs() == m_vsync) {
++            m_skipped++;
++            return;
++        }
++        copyFrame(slot, m_planes[m_next]);
++        r.r[0] = m_id;
++        r.r[1] = m_next;
++        if (_kernel_swi(m_swi[OVDisplay], &r, &r)) {
++            fail("DisplayBuffer failed");
++            return;
++        }
++        m_vsync = vsyncs();
++        m_next = (m_next + 1) % m_banks;
 +    }
-+    const int* planes = reinterpret_cast<const int*>(static_cast<intptr_t>(r.r[0]));
-+    int width = m_size.width(), height = m_size.height();
-+    size_t luma = static_cast<size_t>(width) * height;
-+    const uint8_t* source = m_slots[slot]->span().data();
-+    const uint8_t* from[3] = { source, source + luma, source + luma + luma / 4 };
-+    const int fromPitch[3] = { width, width / 2, width / 2 };
-+    const int rows[3] = { height, height / 2, height / 2 };
-+    for (int p = 0; p < 3; ++p) {
-+        uint8_t* to = reinterpret_cast<uint8_t*>(static_cast<intptr_t>(planes[p * 2]));
-+        int toPitch = planes[p * 2 + 1];
-+        for (int y = 0; y < rows[p]; ++y)
-+            memcpy(to + static_cast<size_t>(y) * toPitch, from[p] + static_cast<size_t>(y) * fromPitch[p], fromPitch[p]);
-+    }
-+    r.r[0] = m_id;
-+    r.r[1] = m_next;
-+    _kernel_swi(m_swi[OVUnmap], &r, &r);
-+    r.r[0] = m_id;
-+    r.r[1] = m_next;
-+    if (_kernel_swi(m_swi[OVDisplay], &r, &r)) {
-+        fail("DisplayBuffer failed");
-+        return;
-+    }
-+    m_vsync = vsyncs();
-+    m_next = (m_next + 1) % m_banks;
 +    m_frames++;
 +    if (!m_shown) {
 +        m_shown = true;
@@ -25441,3 +25707,68 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/coordina
      auto* recordingContext = m_surface->recordingContext();
      auto* grContext = recordingContext ? recordingContext->asDirectContext() : nullptr;
      if (!grContext) {
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/StradaIPC.h webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/StradaIPC.h
+--- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/StradaIPC.h
++++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/StradaIPC.h
+@@ -0,0 +1,61 @@
++/*
++ * riscos: the StradaIPC module's SWIs (module/stradaipc in riscos-webkit),
++ * found by name: its chunk is provisional. Without the module, available()
++ * is false and everything goes the old way.
++ *
++ * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
++ */
++#pragma once
++
++#if OS(RISCOS)
++
++#include <kernel.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++
++namespace WebCore {
++namespace StradaIPC {
++
++enum SWI {
++    OverlayRegister, OverlayFind, OverlayState, OverlayBuffer, OverlayQueue, OverlayUnregister,
++    PollWord, Wake, Info
++};
++
++// OverlayBuffer's R0 when there's no buffer
++static constexpr int noneFree = -1; // skip this frame
++static constexpr int notDirect = -2; // hidden, or out of reach: the old way
++
++inline int base()
++{
++    static int found = -1;
++    if (found < 0) {
++        found = 0;
++        // STRADA_IPC=0: as if the module weren't there
++        const char* value = getenv("STRADA_IPC");
++        if (value && !strcmp(value, "0"))
++            return 0;
++        _kernel_swi_regs r;
++        r.r[0] = 0;
++        r.r[1] = reinterpret_cast<intptr_t>("StradaIPC_OverlayRegister");
++        if (!_kernel_swi(0x39, &r, &r)) // OS_SWINumberFromString
++            found = r.r[0] & ~0x20000;
++    }
++    return found;
++}
++
++inline bool available()
++{
++    return base();
++}
++
++inline bool call(SWI swi, _kernel_swi_regs& r)
++{
++    int number = base();
++    return number && !_kernel_swi(number + swi, &r, &r);
++}
++
++} // namespace StradaIPC
++} // namespace WebCore
++
++#endif // OS(RISCOS)

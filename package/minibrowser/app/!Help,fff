@@ -20,6 +20,11 @@ In this build:
    *Set MiniBrowser$GPU off before starting turns the GPU off (the old
    default); *Set MiniBrowser$GPU always puts every page through it. The
    Log's "GPU:" line says which. Test.gpu, from the test page, times it.
+ - The StradaIPC module (in !Strada, loaded by !Run): a video's frames go
+   from the web task straight into the overlay, shown at the next vsync,
+   without passing through the browser task; and Strada's tasks wake one
+   another through poll words, not Wimp messages. *StradaIPC shows what it
+   is doing. *Set STRADA_IPC 0 before starting doesn't use it.
  - Downloads: a Save box opens; drag its icon to a directory display, or
    type a full name. The bar at the top shows progress and, at the end, a
    button that opens the directory.

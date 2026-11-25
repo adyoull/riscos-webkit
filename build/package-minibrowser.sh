@@ -116,6 +116,9 @@ for f in "$A"/Test/*; do mv "$f" "$f,faf"; done
 mv "$A/Test/style.css,faf" "$A/Test/style.css,f79"
 mv "$A/Test/tests.js,faf" "$A/Test/tests.js,f81"
 cp "$PTHTICKER" "$A/PThrTicker,ffa"
+# StradaIPC (module/stradaipc): the video overlay's frames and waking
+bash module/stradaipc/build.sh "$WORK/stradaipc" >/dev/null
+cp "$WORK/stradaipc/StradaIPC,ffa" "$A/StradaIPC,ffa"
 # ICU's data, which the program loads into a dynamic area its tasks share
 cp "$P/share/icudt${ICU_VERSION%%.*}l.dat" "$A/ICUData,ffd"
 
