@@ -15150,7 +15150,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
 --- orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
 +++ webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
-@@ -57,9 +57,80 @@
+@@ -57,9 +57,94 @@
  #include <wtf/SystemTracing.h>
  #endif
  
@@ -15208,10 +15208,24 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +    riscosLetOtherTasksRun();
 +}
 +
++// WEBKIT_JS_SLICE_MS: the slice in ms (0: JavaScript never lets the other
++// tasks run: for measuring only, the desktop stops while a script runs)
++static useconds_t riscosJavaScriptSlice()
++{
++    static const useconds_t slice = [] {
++        const char* value = getenv("WEBKIT_JS_SLICE_MS");
++        return value ? static_cast<useconds_t>(atoi(value)) * 1000 : riscosJavaScriptSliceMicroseconds;
++    }();
++    return slice;
++}
++
 +static void* riscosJavaScriptTimer(void*)
 +{
++    useconds_t slice = riscosJavaScriptSlice();
++    if (!slice)
++        return nullptr;
 +    while (true) {
-+        usleep(riscosJavaScriptSliceMicroseconds);
++        usleep(slice);
 +        if (JSC::VM* vm = WebCore::commonVMOrNull())
 +            vm->traps().fireTrap(JSC::VMTraps::NeedShellTimeoutCheck);
 +    }
@@ -15231,7 +15245,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  class WebProcessMainGtk final: public AuxiliaryProcessMainBase<WebProcess> {
  public:
      bool platformInitialize() override
-@@ -118,6 +189,11 @@
+@@ -118,6 +203,11 @@
      unsetenv("GTK_THEME");
  #endif
  
@@ -20123,7 +20137,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
              if (sessionFile)
                  browser_window_load_session(mainWindow, sessionFile);
              else if (!automationMode) {
-@@ -984,10 +1281,268 @@
+@@ -984,10 +1281,272 @@
  
      gtk_widget_grab_focus(firstTab);
      gtk_widget_show(GTK_WIDGET(mainWindow));
@@ -20346,12 +20360,16 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
 +   ARM) in every task that starts it, and ARMEABISupport's mmap areas hold
 +   all of it. Only the web task runs a page's JavaScript: the browser and
 +   network tasks get the interpreter and a token pool, the web task a
-+   16 MB pool. (JSC_ variables in a task's own environment, read by
-+   JavaScriptCore's Options; one already set is left alone.) */
++   32 MB pool, JavaScriptCore's own size for 32-bit ARM (16 MB to
++   0.0.0.83: as the pool fills, JavaScriptCore raises the counts at which
++   it optimises code, and Octane's TypeScript scored 2886 against 6553
++   with 32 MB; the jsc shell has 32 MB). (JSC_ variables in a task's own
++   environment, read by JavaScriptCore's Options; one already set is left
++   alone.) */
 +static void riscos_jsc_memory(int argc, char **argv)
 +{
 +    if (argc > 2 && !strcmp(argv[1], "--webkit-process") && !strcmp(argv[2], "web"))
-+        setenv("JSC_jitMemoryReservationSize", "16777216", 0);
++        setenv("JSC_jitMemoryReservationSize", "33554432", 0);
 +    else {
 +        setenv("JSC_useJIT", "false", 0);
 +        setenv("JSC_jitMemoryReservationSize", "65536", 0);
@@ -20392,7 +20410,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
  #if ENABLE_DEVELOPER_MODE
      g_setenv("WEBKIT_INJECTED_BUNDLE_PATH", WEBKIT_INJECTED_BUNDLE_PATH, FALSE);
  #endif
-@@ -996,6 +1551,12 @@
+@@ -996,6 +1555,12 @@
      gtk_init();
  #else
      gtk_init(&argc, &argv);
@@ -20405,7 +20423,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
  #endif
  
      GOptionContext *context = g_option_context_new(NULL);
-@@ -1003,14 +1564,69 @@
+@@ -1003,14 +1568,69 @@
  #if !GTK_CHECK_VERSION(3, 98, 0)
      g_option_context_add_group(context, gtk_get_option_group(TRUE));
  #endif
@@ -20476,7 +20494,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
  
      if (!addSettingsGroupToContext(context, webkitSettings))
          g_clear_object(&webkitSettings);
-@@ -1058,7 +1674,14 @@
+@@ -1058,7 +1678,14 @@
          return 0;
      }
  
@@ -21735,12 +21753,14 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp
 --- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp
 +++ webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp
-@@ -51,6 +51,29 @@
+@@ -51,6 +51,31 @@
  #include <drm_fourcc.h>
  #endif
  
 +#if OS(RISCOS)
 +#include "RISCOSGPUPresent.h"
++#include <stdio.h>
++#include <wtf/MonotonicTime.h>
 +#include <kernel.h>
 +#include "RISCOSVideoGPU.h"
 +#include <gdk/gdkriscos.h>
@@ -21765,7 +21785,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
  #if USE(GBM)
  #include <WebCore/DRMDeviceManager.h>
  #include <WebCore/GBMDevice.h>
-@@ -203,8 +226,21 @@
+@@ -203,8 +228,21 @@
  AcceleratedBackingStore::AcceleratedBackingStore(WebPageProxy& webPage)
      : m_webPage(webPage)
      , m_fenceMonitor([this] {
@@ -21789,7 +21809,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
      })
      , m_legacyMainFrameProcess(webPage.legacyMainFrameProcess())
  {
-@@ -212,6 +248,9 @@
+@@ -212,6 +250,9 @@
  
  AcceleratedBackingStore::~AcceleratedBackingStore()
  {
@@ -21799,7 +21819,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
      if (m_surfaceID) {
          if (RefPtr legacyMainFrameProcess = m_legacyMainFrameProcess.get())
              legacyMainFrameProcess->removeMessageReceiver(Messages::AcceleratedBackingStore::messageReceiverName(), m_surfaceID);
-@@ -272,12 +311,31 @@
+@@ -272,12 +313,31 @@
  
      if (auto* surface = this->surface()) {
          cairo_save(cr);
@@ -21831,7 +21851,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
          cairo_fill(cr);
          cairo_restore(cr);
      }
-@@ -617,8 +675,59 @@
+@@ -617,8 +677,59 @@
  {
  }
  
@@ -21891,7 +21911,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
  #if USE(CAIRO)
      m_surface = m_bitmap->createCairoSurface();
  #elif USE(SKIA)
-@@ -680,13 +789,21 @@
+@@ -680,13 +791,21 @@
          m_buffers.add(id, WTF::move(buffer));
  }
  
@@ -21913,7 +21933,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
          m_buffers.add(id, WTF::move(buffer));
  }
  
-@@ -721,6 +838,12 @@
+@@ -721,6 +840,12 @@
  
  void AcceleratedBackingStore::unrealize()
  {
@@ -21926,7 +21946,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
      m_committedBuffer = nullptr;
  
      if (m_gdkGLContext && m_gdkGLContext.get() == gdk_gl_context_get_current())
-@@ -796,6 +919,303 @@
+@@ -796,6 +921,355 @@
      return true;
  }
  
@@ -21942,6 +21962,18 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +    static int wanted = -1;
 +    if (wanted < 0) {
 +        const char* value = getenv("WEBKIT_PIXEL_AREA");
++        wanted = !(value && !g_strcmp0(value, "0"));
++    }
++    return wanted;
++}
++
++// riscos: a new buffer with only its damage plotted (GDK 3.24.52-30);
++// WEBKIT_PIXEL_AREA_DAMAGED=0: plotted whole, as before
++static bool riscosPixelAreaDamagedWanted()
++{
++    static int wanted = -1;
++    if (wanted < 0) {
++        const char* value = getenv("WEBKIT_PIXEL_AREA_DAMAGED");
 +        wanted = !(value && !g_strcmp0(value, "0"));
 +    }
 +    return wanted;
@@ -21987,19 +22019,48 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +    float scale = m_committedBuffer->deviceScaleFactor();
 +    cairo_rectangle_int_t area = { 0, 0, static_cast<int>(width / scale + 0.5f), static_cast<int>(height / scale + 0.5f) };
 +
-+    if (previous == m_committedBuffer && m_riscosPixelAreaShown && area.width == m_riscosPixelArea.width && area.height == m_riscosPixelArea.height) {
-+        // the same buffer again: only what changed in it
++    // the frame's damage (empty: not known, so the whole area)
++    auto damageRegion = [&]() -> cairo_region_t* {
 +        if (damage.isEmpty())
-+            gdk_riscos_window_pixel_area_changed(window, nullptr);
-+        else {
-+            cairo_region_t* region = cairo_region_create();
-+            for (const auto& rect : damage) {
-+                cairo_rectangle_int_t r = { rect.x(), rect.y(), rect.width(), rect.height() };
-+                cairo_region_union_rectangle(region, &r);
-+            }
-+            gdk_riscos_window_pixel_area_changed(window, region);
-+            cairo_region_destroy(region);
++            return nullptr;
++        cairo_region_t* region = cairo_region_create();
++        for (const auto& rect : damage) {
++            cairo_rectangle_int_t r = { rect.x(), rect.y(), rect.width(), rect.height() };
++            cairo_region_union_rectangle(region, &r);
 +        }
++        return region;
++    };
++    // WEBKIT_POLL_STATS: what each way of showing a frame costs (GDK plots
++    // within these calls), in the Log every 300 frames
++    static const bool stats = getenv("WEBKIT_POLL_STATS");
++    static unsigned shown[3], statsUs[3];
++    int way = 2; // 0 the same buffer, 1 another with its damage, 2 whole
++    auto statsStart = MonotonicTime::now();
++    bool sameArea = m_riscosPixelAreaShown && area.x == m_riscosPixelArea.x && area.y == m_riscosPixelArea.y && area.width == m_riscosPixelArea.width && area.height == m_riscosPixelArea.height;
++    if (previous == m_committedBuffer && sameArea) {
++        // the same buffer again: only what changed in it
++        cairo_region_t* region = damageRegion();
++        gdk_riscos_window_pixel_area_changed(window, region);
++        if (region)
++            cairo_region_destroy(region);
++        way = 0;
++#if defined(GDK_RISCOS_PIXEL_AREA_DAMAGED)
++    } else if (previous && sameArea && riscosPixelAreaDamagedWanted()) {
++        // riscos-gtk 3.24.52-30: another buffer of the swap chain. Each
++        // holds the whole page (kept up to date with all that changed since
++        // it was last used), so outside this frame's damage it has what the
++        // screen shows: GDK swaps to it and plots only the damage. Before,
++        // a new buffer was plotted whole: nearly every frame, as WebKit
++        // takes its buffers in turn (RISC OS on Linux: 5 MB copied to the
++        // screen a frame; with the present hook, a whole-window PRESENT).
++        cairo_region_t* region = damageRegion();
++        gdk_riscos_window_set_pixel_area_damaged(window, &area, pixels, stride, width, height, !rgba, region);
++        if (region)
++            cairo_region_destroy(region);
++        // GDK has let go of the old buffer's pixels once the call returns
++        previous->release();
++        way = 1;
++#endif
 +    } else {
 +        gdk_riscos_window_set_pixel_area(window, &area, pixels, stride, width, height, !rgba);
 +        m_riscosPixelAreaShown = true;
@@ -22007,6 +22068,17 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +        // GDK has let go of the old buffer's pixels once the call returns
 +        if (previous && previous != m_committedBuffer)
 +            previous->release();
++    }
++
++    if (stats) {
++        shown[way]++;
++        statsUs[way] += static_cast<unsigned>((MonotonicTime::now() - statsStart).microseconds());
++        if (shown[0] + shown[1] + shown[2] >= 300) {
++            auto ms = [&](int i) { return shown[i] ? statsUs[i] / 1000.0 / shown[i] : 0.0; };
++            fprintf(stderr, "Page frames shown: %u the same buffer (%.2f ms), %u another with its damage (%.2f ms), %u whole (%.2f ms)\n", shown[0], ms(0), shown[1], ms(1), shown[2], ms(2));
++            for (int i = 0; i < 3; ++i)
++                shown[i] = statsUs[i] = 0;
++        }
 +    }
 +
 +    riscosSetPresentHook(window);
@@ -22230,7 +22302,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
  #if USE(GTK4)
  bool AcceleratedBackingStore::snapshot(GtkSnapshot* gtkSnapshot)
  {
-@@ -812,6 +1232,11 @@
+@@ -812,6 +1286,11 @@
  #else
  bool AcceleratedBackingStore::paint(cairo_t* cr, const IntRect& clipRect)
  {
@@ -25241,7 +25313,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/html/HTMLMediaElement.cpp webkitg
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/PlatformDisplaySkia.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/PlatformDisplaySkia.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/PlatformDisplaySkia.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/PlatformDisplaySkia.cpp
-@@ -278,8 +278,82 @@
+@@ -278,8 +278,94 @@
  };
  #endif
  
@@ -25255,6 +25327,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/PlatformDi
 +#endif
 +#include <skia/core/SkCanvas.h>
 +#include <wtf/Threading.h>
++#include <wtf/threads/BinarySemaphore.h>
 +namespace WebCore {
 +
 +// riscos: Skia paints tiles into textures on threads of their own, and the
@@ -25285,7 +25358,14 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/PlatformDi
 +        glBindTexture(GL_TEXTURE_2D, texture);
 +        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
 +        glFinish();
-+        Thread::create("Skia probe"_s, [&display, texture, &result] {
++        // The probe thread never ends: riscos-mesa keeps state for each
++        // thread that has had a context, and a web task crashed (a jump to
++        // address 4) as this thread ended in 0.0.0.81-82 on ROL. WebKit's
++        // own painting threads live as long as the task, so they never take
++        // that path; this one now doesn't either (it waits for ever, at the
++        // cost of an idle thread). It answers through done.
++        BinarySemaphore done;
++        Thread::create("Skia probe"_s, [&display, texture, &result, &done] {
 +            s_riscosProbing = true;
 +            if (auto* other = display.skiaGLContext(); other && other->makeContextCurrent()) {
 +                GrGLTextureInfo info;
@@ -25301,8 +25381,12 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/PlatformDi
 +                    result = true;
 +                }
 +            }
-+            s_skiaGLContext = nullptr; // this thread's (clearSkiaGLContext is private)
-+        })->waitForCompletion();
++            // its context kept, current to it: nothing to tidy away
++            done.signal(); // result, done and texture aren't touched after this
++            BinarySemaphore never;
++            never.wait();
++        });
++        done.wait();
 +        context->makeContextCurrent();
 +        glDeleteTextures(1, &texture);
 +    }
