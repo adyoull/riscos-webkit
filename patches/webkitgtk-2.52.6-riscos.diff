@@ -21345,12 +21345,16 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/RAMSize.cpp webkitgtk-2.52.6/Sour
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/FontCacheSkia.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/FontCacheSkia.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/FontCacheSkia.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/FontCacheSkia.cpp
-@@ -52,8 +52,54 @@
+@@ -52,8 +52,94 @@
  #endif
  WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
  
 +#if OS(RISCOS)
 +#include <fontconfig/fontconfig.h>
++#include <wtf/HashMap.h>
++#include <wtf/Lock.h>
++#include <wtf/NeverDestroyed.h>
++#include <wtf/text/MakeString.h>
 +#endif
 +
  namespace WebCore {
@@ -21395,12 +21399,48 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/FontCacheS
 +    FcPatternDestroy(pattern);
 +    return chosen;
 +}
++
++// riscos: a family and style's typeface (or none) once per family and
++// style, not once per font size. WebKit's font data cache is keyed by the
++// whole description (the size too), and Skia's fontconfig manager runs a
++// full FcFontMatch for each family in a CSS font list (and each missing
++// one) every time: on ROL that was 12% of the web task's time loading a
++// long Wikipedia article (Strada 0.0.0.85 profile). Typefaces are
++// immutable and thread-safe: one cache for all FontCache instances.
++static Lock riscosTypefaceLock;
++static HashMap<String, sk_sp<SkTypeface>>& riscosTypefaceCache() WTF_REQUIRES_LOCK(riscosTypefaceLock)
++{
++    static NeverDestroyed<HashMap<String, sk_sp<SkTypeface>>> cache;
++    return cache;
++}
++
++static sk_sp<SkTypeface> riscosMatchFamilyStyle(SkFontMgr& manager, const String& familyName, const SkFontStyle& style)
++{
++    auto key = makeString(familyName, '\x1f', style.weight(), ':', style.width(), ':', static_cast<int>(style.slant()));
++    {
++        Locker locker { riscosTypefaceLock };
++        auto it = riscosTypefaceCache().find(key);
++        if (it != riscosTypefaceCache().end())
++            return it->value;
++    }
++    auto typeface = manager.matchFamilyStyle(familyName.utf8().data(), style);
++    if (!typeface && riscosIsGenericFamily(familyName)) {
++        auto chosen = riscosFontconfigFamily(familyName);
++        if (!chosen.isEmpty() && !equalIgnoringASCIICase(chosen, familyName))
++            typeface = manager.matchFamilyStyle(chosen.utf8().data(), style);
++    }
++    Locker locker { riscosTypefaceLock };
++    if (riscosTypefaceCache().size() > 4096)
++        riscosTypefaceCache().clear();
++    riscosTypefaceCache().set(key, typeface);
++    return typeface;
++}
 +#endif
 +
  void FontCache::platformInit()
  {
  }
-@@ -189,6 +235,15 @@
+@@ -189,6 +275,15 @@
  
      // Passing nullptr as family name makes Skia use a weak match.
      auto typeface = fontManager().matchFamilyStyle(nullptr, skiaFontStyle(fontDescription));
@@ -21416,7 +21456,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/FontCacheS
      if (!typeface) {
          // LastResort is guaranteed to be non-null, so fallback to empty font with not glyphs.
          typeface = SkTypeface::MakeEmpty();
-@@ -391,11 +446,19 @@
+@@ -391,11 +486,16 @@
      return features;
  }
  
@@ -21425,17 +21465,26 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/FontCacheS
  {
      auto familyName = getFamilyNameStringFromFamily(family);
      auto skFontStyle = skiaFontStyle(fontDescription);
-     auto typeface = fontManager().matchFamilyStyle(familyName.utf8().data(), skFontStyle);
 +#if OS(RISCOS)
-+    if (!typeface && riscosIsGenericFamily(familyName)) {
-+        auto chosen = riscosFontconfigFamily(familyName);
-+        if (!chosen.isEmpty() && !equalIgnoringASCIICase(chosen, familyName))
-+            typeface = fontManager().matchFamilyStyle(chosen.utf8().data(), skFontStyle);
-+    }
++    auto typeface = riscosMatchFamilyStyle(fontManager(), familyName, skFontStyle);
++#else
+     auto typeface = fontManager().matchFamilyStyle(familyName.utf8().data(), skFontStyle);
 +#endif
      if (!typeface)
          return nullptr;
  
+@@ -427,6 +527,11 @@
+ 
+ void FontCache::platformInvalidate()
+ {
++#if OS(RISCOS)
++    // (fonts added or removed: match again)
++    Locker locker { riscosTypefaceLock };
++    riscosTypefaceCache().clear();
++#endif
+ }
+ 
+ void FontCache::platformPurgeInactiveFontData()
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
 --- orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
 +++ webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
