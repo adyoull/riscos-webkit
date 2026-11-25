@@ -16,6 +16,7 @@ const error_t *sipc_command(const char *, int);
 
 static int task = 0x1000, displays, last_shown = -1, memory_ok = 1, byte14, claims;
 static int fail;
+static uint32_t app_max = 0x1FFF8000;
 #define CHECK(x) do { if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); fail++; } } while (0)
 
 int sipc_swi_call(int swi, uint32_t *r)
@@ -25,7 +26,8 @@ int sipc_swi_call(int swi, uint32_t *r)
     case 0x38: return 1; /* (name buffer on the stack: above 4 GB here) */
     case 0x39: r[0] = 0x59CC3; return 0;
     case 0x59CC3: displays++; last_shown = (int)r[1]; return 0;
-    case 0x68: r[1] = memory_ok ? 3 : 1; return 0;
+    case 0x68: r[1] = memory_ok == 2 ? 0xCC00 : memory_ok ? 3 : 1; return 0;
+    case 0x5C: r[0] = 0x8000; r[1] = 0x1000000; r[2] = app_max; return 0;
     case 0x06: if (r[0] == 14) byte14++; if (r[0] == 13) byte14--; return 0;
     case 0x1F: claims++; return 0;
     case 0x20: claims--; return 0;
@@ -123,6 +125,28 @@ int main(void)
     CHECK(ob[0] < 3);
     uint32_t oq[10] = { 1, ob[0] }; S(4, oq);
     memory_ok = 1;
+
+    /* RISC OS on Linux: unknown to the kernel, above application space */
+    memory_ok = 2;
+    uint32_t r3[10] = { 11, 0, 5, 2, 64, 64, (uint32_t)(uintptr_t)planes };
+    CHECK(!S(0, r3));
+    uint32_t s3[10] = { r3[0], 1, (uint32_t)-1 }; S(2, s3);
+    task = 0x2000;
+    uint32_t g3[10] = { r3[0] }; S(3, g3);
+    CHECK(g3[0] == 0);
+    uint32_t q3b[10] = { r3[0], 0 }; S(4, q3b);
+    /* ...but inside it: not reachable */
+    app_max = 0x7FFF8000;
+    uint32_t r4[10] = { 12, 0, 6, 2, 64, 64, (uint32_t)(uintptr_t)planes };
+    task = 0x1000;
+    CHECK(!S(0, r4));
+    uint32_t s4[10] = { r4[0], 1, (uint32_t)-1 }; S(2, s4);
+    task = 0x3000;
+    uint32_t g4[10] = { r4[0] }; S(3, g4);
+    CHECK(g4[0] == (uint32_t)-2);
+    uint32_t u3[10] = { r3[0] }; S(5, u3);
+    uint32_t u4[10] = { r4[0] }; S(5, u4);
+    memory_ok = 1; app_max = 0x1FFF8000; task = 0x1000;
 
     /* a second channel shown with nothing on screen: a buffer at once,
        shown at once (the browser's own copy path) */

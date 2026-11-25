@@ -89,7 +89,7 @@ HIDDEN void *memcpy(void *d, const void *s, size_t n)
 enum {
     OS_WriteC = 0x00, OS_Write0 = 0x02, OS_NewLine = 0x03, OS_Byte = 0x06,
     OS_Claim = 0x1F, OS_Release = 0x20, OS_SWINumberToString = 0x38,
-    OS_SWINumberFromString = 0x39, OS_RemoveCallBack = 0x5F, OS_Memory = 0x68,
+    OS_SWINumberFromString = 0x39, OS_ReadDynamicArea = 0x5C, OS_RemoveCallBack = 0x5F, OS_Memory = 0x68,
     Wimp_ReadSysInfo = 0x400F2,
 };
 #define EventV 0x10
@@ -118,6 +118,7 @@ typedef struct {
     int flipped; /* a DisplayBuffer has been done at all */
     int checked_task; /* the task whose access to the planes was checked */
     int writer; /* the task that last took a buffer */
+    uint32_t refused_flags, refused_address, refused_task; /* OS_Memory 24's answer when it was turned off */
     int disabled;
     buffer_t buffers[MAX_BUFFERS];
     uint32_t queued, flips, replaced, refused, hidden_drops;
@@ -225,10 +226,25 @@ static void clear_channel(channel_t *c)
     c->pending = c->showing = -1;
 }
 
+/* Above every task's application space (the largest it can be): the same
+ * memory in every task. */
+static int above_application_space(uint32_t address)
+{
+    uint32_t r[10] = { (uint32_t)-1 }; /* R0 -1: application space */
+    if (swi(OS_ReadDynamicArea, r))
+        return 0;
+    /* R0 base, R1 size, R2 the largest it can be */
+    return address >= r[0] + r[2];
+}
+
 /* Every plane of every buffer readable and writable from the calling
  * task (OS_Memory 24): the web task writes into memory the browser task
- * mapped. If not, the channel is turned off and the web task carries on
- * as before (frames through the browser task). */
+ * mapped. Or, as on RISC OS on Linux, where the overlay's buffers are
+ * mapped by Linux, not in RISC OS's page tables: the kernel knows nothing
+ * of the range (no access bits at all, not even privileged), and it is
+ * above application space (so the same in every task; the browser task
+ * writes it). If not, the channel is turned off and the web task carries
+ * on as before (frames through the browser task). */
 static int planes_reachable(channel_t *c)
 {
     int task = current_task();
@@ -241,8 +257,15 @@ static int planes_reachable(channel_t *c)
             uint32_t end = start + rows * c->buffers[b].planes[p * 2 + 1];
             uint32_t r[10] = { 24, start, end };
             /* R1 bit 0: all readable in user mode; bit 1: all writable */
-            if (swi(OS_Memory, r) || (r[1] & 3) != 3)
+            int e = swi(OS_Memory, r);
+            if (!e && (r[1] & 0xFF) == 0 && above_application_space(start))
+                continue; /* mapped outside the kernel's tables */
+            if (e || (r[1] & 3) != 3) {
+                c->refused_flags = e ? 0xFFFFFFFF : r[1];
+                c->refused_address = start;
+                c->refused_task = (uint32_t)task;
                 return 0;
+            }
         }
     }
     c->checked_task = task;
@@ -254,7 +277,7 @@ static int find_display_swi(void)
     if (g.display_swi)
         return 1;
     static const char name[] = "VideoOverlay_DisplayBuffer";
-    uint32_t r[10] = { (uint32_t)(uintptr_t)name };
+    uint32_t r[10] = { 0, (uint32_t)(uintptr_t)name }; /* R1 -> the name */
     if (swi(OS_SWINumberFromString, r))
         return 0;
     g.display_swi = (int)(r[0] & ~0x20000u);
@@ -657,10 +680,25 @@ const error_t *sipc_command(const char *tail, int count)
         out(" x");
         out_num((uint32_t)c->count);
         out(c->shown ? ", shown" : ", hidden");
-        if (c->disabled)
-            out(", OFF (the writer can't reach the buffers)");
+        if (c->disabled) {
+            out(", OFF: task ");
+            out_hex(c->refused_task);
+            out(" can't reach ");
+            out_hex(c->refused_address);
+            out(" (OS_Memory 24 flags ");
+            out_hex(c->refused_flags);
+            out(")");
+        }
         out(", task ");
         out_hex((uint32_t)c->owner);
+        nl();
+        out("   buffers at");
+        for (int b = 0; b < c->count; b++) {
+            out(" ");
+            out_hex(c->buffers[b].planes[0]);
+        }
+        out(", Y stride ");
+        out_num(c->buffers[0].planes[1]);
         nl();
         out("   queued ");
         out_num(c->queued);
