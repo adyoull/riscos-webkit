@@ -8,6 +8,10 @@
 # of WebCore's unified sources need it with ENABLE(CSS_SELECTOR_JIT).
 lowmem="--param=ggc-min-expand=5 --param=ggc-min-heapsize=65536"
 extra=
+# RISCOS_LOWMEM=1: every file collected that way from the start (for
+# whole rebuilds at -j2, where WebCore's large unified sources were killed
+# two at a time over and over).
+[ -n "$RISCOS_LOWMEM" ] && extra=$lowmem
 for a; do shift; [ "$a" = -pthread ] || set -- "$@" "$a"
   case "$a" in */GeneratedSerializers.cpp) extra=$lowmem;; esac
 done
