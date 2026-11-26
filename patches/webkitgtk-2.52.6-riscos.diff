@@ -24037,7 +24037,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverla
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.h webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.h
 --- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.h
 +++ webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.h
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,107 @@
 +/*
 + * riscos: a playing video's frames shown through a hardware overlay (the
 + * VideoOverlay module) over the web view, from frames the web task puts in
@@ -24103,6 +24103,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.h
 +    static void viewUnmapped(GtkWidget*, gpointer);
 +    static void viewMapped(GtkWidget*, gpointer);
 +    bool viewMappedNow() const;
++    // shown/hidden as the map and unmap signals said (gtk_widget_get_mapped
++    // was false on RISC OS once the tab was chosen again, 0.0.0.89)
++    bool m_viewShown { true };
 +
 +    GtkWidget* m_view;
 +    Function<void(bool)> m_tellUsable;
@@ -24145,7 +24148,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.h
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.cpp webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.cpp
 --- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.cpp
 +++ webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.cpp
-@@ -0,0 +1,623 @@
+@@ -0,0 +1,629 @@
 +/*
 + * riscos: a playing video's frames shown through a hardware overlay
 + * (RISCOSVideoOverlay.h).
@@ -24257,7 +24260,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.c
 +
 +bool RISCOSVideoOverlay::viewMappedNow() const
 +{
-+    return m_view && gtk_widget_get_mapped(m_view);
++    return m_view && m_viewShown;
 +}
 +
 +// Another tab chosen (or the window closed): the overlay would stay on the
@@ -24267,8 +24270,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.c
 +void RISCOSVideoOverlay::viewUnmapped(GtkWidget*, gpointer data)
 +{
 +    auto* overlay = static_cast<RISCOSVideoOverlay*>(data);
-+    if (overlay->m_shown)
-+        fprintf(stderr, "Overlay: the web view was hidden (another tab?): hidden\n");
++    overlay->m_viewShown = false;
++    fprintf(stderr, "Overlay %p: the web view %p was hidden (another tab?)%s\n", overlay, overlay->m_view, overlay->m_shown ? ": hidden" : "");
 +    overlay->hide();
 +    overlay->setUsable(false);
 +}
@@ -24276,6 +24279,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.c
 +void RISCOSVideoOverlay::viewMapped(GtkWidget*, gpointer data)
 +{
 +    auto* overlay = static_cast<RISCOSVideoOverlay*>(data);
++    overlay->m_viewShown = true;
++    fprintf(stderr, "Overlay %p: the web view %p was shown again (GTK says mapped %d)\n", overlay, overlay->m_view,
++        overlay->m_view ? gtk_widget_get_mapped(overlay->m_view) : -1);
 +    if (!overlay->m_failed)
 +        overlay->setUsable(true);
 +}
@@ -24654,6 +24660,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoOverlay.c
 +    }
 +    if (!viewMappedNow()) {
 +        // (a frame or placement sent before the web task heard)
++        if (m_dropped != "the web view isn't shown")
++            fprintf(stderr, "Overlay %p: view %p, shown %d, GTK mapped %d visible %d realized %d\n", this, m_view, m_viewShown,
++                m_view ? gtk_widget_get_mapped(m_view) : -1, m_view ? gtk_widget_get_visible(m_view) : -1, m_view ? gtk_widget_get_realized(m_view) : -1);
 +        dropped("the web view isn't shown");
 +        hide();
 +        setUsable(false);
