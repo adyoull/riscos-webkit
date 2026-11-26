@@ -113,6 +113,17 @@ INC="-isystem $UL_INC ${INC_REEL:-}"
 # unified source files, so without this a file's every function came in
 # with any one of them.
 GC="-ffunction-sections -fdata-sections"
+# PGO=generate: the training build (objects count where they go; each task
+# writes its counts at exit, see riscos_webkit_process_main); PGO=use: built
+# with those counts (build/pgo-merge.sh puts them back as .gcda files beside
+# the objects). Either changes every compile's flags: reconfigure (step
+# configure or all) and everything is compiled again.
+case "${PGO:-}" in
+  generate) PGOF="-fprofile-generate -fprofile-update=single -fprofile-info-section=gcov_info -DSTRADA_PGO_GENERATE=1"; PGOL="-fprofile-generate" ;;
+  use) PGOF="-fprofile-use -fprofile-partial-training -fprofile-correction -Wno-missing-profile -Wno-coverage-mismatch"; PGOL= ;;
+  "") PGOF=; PGOL= ;;
+  *) echo "PGO is generate, use or empty" >&2; exit 1 ;;
+esac
 
 if [ "$step" = configure ] || [ "$step" = all ]; then
 mkdir -p "$B"
@@ -139,8 +150,8 @@ cmake -G Ninja -S "$SRC" -B "$B" \
   $ENGINE $V252 \
   -DENABLE_WEBASSEMBLY=OFF -DENABLE_SAMPLING_PROFILER=OFF -DUSE_SYSTEM_MALLOC=ON \
   -DENABLE_API_TESTS=OFF -DDEVELOPER_MODE=OFF \
-  -DCMAKE_C_FLAGS="$THUMB $CPU $GC $INC $MAP" -DCMAKE_CXX_FLAGS="$THUMB $CPU $GC $INC $MAP" \
-  -DCMAKE_EXE_LINKER_FLAGS="-L$UL_LIB -L$P/lib $P/lib/icudata-stub.o -Wl,--gc-sections -Wl,-u,eglGetProcAddress -Wl,-u,riscos_mesa_gpu -Wl,-u,WebKitResourcesGResourceBundle_get_resource" \
+  -DCMAKE_C_FLAGS="$THUMB $CPU $GC $INC $MAP $PGOF" -DCMAKE_CXX_FLAGS="$THUMB $CPU $GC $INC $MAP $PGOF" \
+  -DCMAKE_EXE_LINKER_FLAGS="$PGOL -L$UL_LIB -L$P/lib $P/lib/icudata-stub.o -Wl,--gc-sections -Wl,-u,eglGetProcAddress -Wl,-u,riscos_mesa_gpu -Wl,-u,WebKitResourcesGResourceBundle_get_resource" \
   -DCMAKE_CXX_STANDARD_LIBRARIES="$STATIC_LIBS" -DCMAKE_C_STANDARD_LIBRARIES="$STATIC_LIBS" \
   > "$B/../webkit-configure.log" 2>&1 || {
     grep -B2 -A8 "CMake Error" "$B/../webkit-configure.log" | head -60; exit 1; }
