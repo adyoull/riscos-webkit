@@ -86,7 +86,9 @@ for base in 0x40000000 0x50000000 0x62340000; do
   (cd "$B" && "$TC/bin/arm-riscos-gnueabihf-g++" -mthumb -mrestrict-it -O3 $([ "${PGO:-}" = generate ] && echo -fprofile-generate) \
     -L"$UL_LIB" -L"$P/lib" "$P/lib/icudata-stub.o" \
     -Wl,--gc-sections -Wl,-u,eglGetProcAddress -Wl,-u,riscos_mesa_gpu -Wl,--wrap=_kernel_swi $WRAPS -Wl,-u,WebKitResourcesGResourceBundle_get_resource \
-    -Wl,--disable-new-dtags -Wl,-T,"$O/split-$base.ld" @"$O/MiniBrowser.rsp" -o "$O/MiniBrowser-$base") &
+    ${SPLIT_LDFLAGS:-} -Wl,--disable-new-dtags -Wl,-T,"$O/split-$base.ld" @"$O/MiniBrowser.rsp" -o "$O/MiniBrowser-$base") &
+  # SPLIT_LDFLAGS: more linker options (the PGO training build needs
+  # -Wl,--no-keep-memory -Wl,--reduce-memory-overheads to fit in 6 GB)
   # 2.52's links take about 2.5 GB each: one at a time unless SPLIT_JOBS=3
   [ "${SPLIT_JOBS:-1}" -gt 1 ] || wait $! || { echo "link at $base failed" >&2; exit 1; }
 done

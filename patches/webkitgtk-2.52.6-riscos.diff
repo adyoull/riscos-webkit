@@ -14286,7 +14286,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
          return false;
  
      if (!m_parameters.processIdentifier->toRawValue() || m_parameters.connectionIdentifier.handle.value() <= 0)
-@@ -92,6 +177,279 @@
+@@ -92,6 +177,368 @@
      return true;
  }
  
@@ -14506,18 +14506,56 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +// -fprofile-generate -fprofile-info-section=gcov_info, so libgcov writes no
 +// .gcda files itself: at exit (any exit: UnixLib's __unixlib_at_any_exit)
 +// each task writes all its counts as one gcov "gcfn" stream,
-+// <STRADA_PGO_DIR>/pgo-<pid> (default the scrap directory), which
-+// build/pgo-merge.sh turns back into .gcda files with gcov-tool merge-stream.
++// <STRADA_PGO_DIR>.pgo-<pid> (a RISC OS directory; default the scrap
++// directory), which build/pgo-merge.sh turns back into .gcda files with
++// gcov-tool merge-stream.
++// WebKit ends a page's web task as soon as its page goes away
++// (ProcessLauncher::terminateProcess), often half-way through that dump.
++// So every task also writes its counts once a minute while it runs, to
++// pgo-<pid>a and pgo-<pid>b in turn (each complete when the next starts),
++// and at exit to pgo-<pid>x: build/pgo-merge.sh takes, for each task, x if
++// it was finished, else the newer of a and b.
++// At exit the task's other threads are stopped wherever they are, so the
++// dump takes no locks: no malloc (a buffer claimed at start-up, reused for
++// each object) and no stdio (OS_Find and OS_GBPB, through a buffer). With
++// malloc and fopen the network and web tasks hung half-way through.
 +extern "C" {
 +#include <gcov.h>
 +}
++#include <kernel.h>
 +#include <unixlib/local.h>
 +extern "C" const struct gcov_info* const __start_gcov_info[] __attribute__((weak));
 +extern "C" const struct gcov_info* const __stop_gcov_info[] __attribute__((weak));
-+static FILE* s_riscosPgoFile;
++static char* s_riscosPgoArena;
++static size_t s_riscosPgoArenaSize, s_riscosPgoArenaUsed;
++static int s_riscosPgoFile;
++static char s_riscosPgoPath[256];
++static unsigned char s_riscosPgoBuffer[65536];
++static size_t s_riscosPgoBuffered;
++static void riscosPgoFlush()
++{
++    if (!s_riscosPgoBuffered || !s_riscosPgoFile)
++        return;
++    _kernel_swi_regs r;
++    r.r[0] = 2; // OS_GBPB 2: write at the file pointer
++    r.r[1] = s_riscosPgoFile;
++    r.r[2] = reinterpret_cast<int>(s_riscosPgoBuffer);
++    r.r[3] = int(s_riscosPgoBuffered);
++    _kernel_swi(0x0C, &r, &r);
++    s_riscosPgoBuffered = 0;
++}
 +static void riscosPgoWrite(const void* data, unsigned length, void*)
 +{
-+    fwrite(data, 1, length, s_riscosPgoFile);
++    auto* bytes = static_cast<const unsigned char*>(data);
++    while (length) {
++        size_t n = std::min<size_t>(length, sizeof(s_riscosPgoBuffer) - s_riscosPgoBuffered);
++        memcpy(s_riscosPgoBuffer + s_riscosPgoBuffered, bytes, n);
++        s_riscosPgoBuffered += n;
++        bytes += n;
++        length -= n;
++        if (s_riscosPgoBuffered == sizeof(s_riscosPgoBuffer))
++            riscosPgoFlush();
++    }
 +}
 +static void riscosPgoFilename(const char* name, void* arg)
 +{
@@ -14525,7 +14563,44 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +}
 +static void* riscosPgoAllocate(unsigned length, void*)
 +{
-+    return malloc(length);
++    length = (length + 7) & ~7u;
++    if (s_riscosPgoArenaUsed + length > s_riscosPgoArenaSize) {
++        return nullptr;
++    }
++    void* p = s_riscosPgoArena + s_riscosPgoArenaUsed;
++    s_riscosPgoArenaUsed += length;
++    return p;
++}
++static bool s_riscosPgoExiting;
++static bool s_riscosPgoWriting;
++static void riscosPgoWriteFile(char which)
++{
++    if (!s_riscosPgoArena || s_riscosPgoWriting)
++        return;
++    s_riscosPgoWriting = true;
++    size_t n = strlen(s_riscosPgoPath);
++    s_riscosPgoPath[n] = which;
++    s_riscosPgoPath[n + 1] = 0;
++    _kernel_swi_regs r;
++    r.r[0] = 0x83; // OS_Find: create for writing, an error if it can't
++    r.r[1] = reinterpret_cast<int>(s_riscosPgoPath);
++    _kernel_oserror* error = _kernel_swi(0x0D, &r, &r);
++    s_riscosPgoPath[n] = 0;
++    if (error || !r.r[0]) {
++        s_riscosPgoWriting = false;
++        return;
++    }
++    s_riscosPgoFile = r.r[0];
++    for (auto* const* info = __start_gcov_info; info && info != __stop_gcov_info; ++info) {
++        s_riscosPgoArenaUsed = 0; // each object's data is written before the next
++        __gcov_info_to_gcda(*info, riscosPgoFilename, riscosPgoWrite, riscosPgoAllocate, nullptr);
++    }
++    riscosPgoFlush();
++    r.r[0] = 0; // OS_Find 0: close
++    r.r[1] = s_riscosPgoFile;
++    _kernel_swi(0x0D, &r, &r);
++    s_riscosPgoFile = 0;
++    s_riscosPgoWriting = false;
 +}
 +static void riscosPgoDump()
 +{
@@ -14533,15 +14608,29 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +    if (done)
 +        return;
 +    done = true;
++    s_riscosPgoExiting = true;
++    riscosPgoWriteFile('x');
++}
++static gboolean riscosPgoTick(gpointer)
++{
++    static bool second;
++    if (!s_riscosPgoExiting)
++        riscosPgoWriteFile(second ? 'b' : 'a');
++    second = !second;
++    return G_SOURCE_CONTINUE;
++}
++static void riscosPgoStart()
++{
++    // the largest object's counts with room to spare (claimed now: at exit
++    // malloc may be held by a stopped thread)
++    s_riscosPgoArenaSize = 16 << 20;
++    s_riscosPgoArena = static_cast<char*>(malloc(s_riscosPgoArenaSize));
++    // the file's name now too (getenv and snprintf may take locks)
 +    const char* dir = getenv("STRADA_PGO_DIR");
-+    char path[256];
-+    snprintf(path, sizeof(path), "%s/pgo-%d", dir && *dir ? dir : "/<Wimp$ScrapDir>", int(getpid()));
-+    s_riscosPgoFile = fopen(path, "wb");
-+    if (!s_riscosPgoFile)
-+        return;
-+    for (auto* const* info = __start_gcov_info; info && info != __stop_gcov_info; ++info)
-+        __gcov_info_to_gcda(*info, riscosPgoFilename, riscosPgoWrite, riscosPgoAllocate, nullptr);
-+    fclose(s_riscosPgoFile);
++    snprintf(s_riscosPgoPath, sizeof(s_riscosPgoPath) - 2, "%s.pgo-%d", dir && *dir ? dir : "<Wimp$ScrapDir>", int(getpid()));
++    // on the task's main loop (each process's main thread runs GLib's default context)
++    g_timeout_add_seconds(60, riscosPgoTick, nullptr);
++    __unixlib_at_any_exit(riscosPgoDump);
 +}
 +#endif
 +
@@ -14549,7 +14638,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +{
 +#if defined(STRADA_PGO_GENERATE)
 +    // every task: the browser's main() calls this first
-+    __unixlib_at_any_exit(riscosPgoDump);
++    riscosPgoStart();
 +#endif
 +    if (argc < 3 || strcmp(argv[1], "--webkit-process"))
 +        return -1;

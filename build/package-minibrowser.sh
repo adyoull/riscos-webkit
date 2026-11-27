@@ -47,7 +47,8 @@ if [ "${SPLIT:-0}" = 1 ]; then
   # has in its slot.
   [ -f "$B/split/Code" ] || { echo "run build/link-split.sh first" >&2; exit 1; }
   [ "$B/split/Code" -nt "$B/bin/MiniBrowser" ] || { echo "$B/split/Code is older than the build: run build/link-split.sh" >&2; exit 1; }
-  if strings "$B/split/Code" | grep -q -e "$HERE" -e /build/riscos-; then
+  # (not for PGO=generate: the profile's .gcda names are build paths)
+  if [ "${PGO:-}" != generate ] && strings "$B/split/Code" | grep -q -e "$HERE" -e /build/riscos-; then
     echo "build paths in the program" >&2; exit 1
   fi
   cp "$B/split/Code" "$A/Code,ffd"
