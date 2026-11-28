@@ -23316,6 +23316,15 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/dom/Document.cpp webkitgtk-2.52.6
      ScriptDisallowedScope::InMainThread scriptDisallowedScope;
  
      ASSERT(!view() || !view()->isPainting());
+@@ -4445,7 +4468,7 @@
+     m_bParsing = b;
+ 
+     if (m_bParsing && !m_sharedObjectPool)
+-        m_sharedObjectPool = makeUnique<DocumentSharedObjectPool>();
++        m_sharedObjectPool = makeUnique<DocumentSharedObjectPool>(RegistrableDomain { securityOrigin().data() });
+ 
+     if (!m_bParsing && view() && !view()->needsLayout())
+         protectedView()->fireLayoutRelatedMilestonesIfNeeded();
 @@ -4656,6 +4679,30 @@
  Seconds Document::domTimerAlignmentInterval(bool hasReachedMaxNestingLevel) const
  {
@@ -31270,156 +31279,80 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/cssjit/SelectorCompiler.cpp webki
 diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/UnalignedAccess.h webkitgtk-2.52.6/Source/WTF/wtf/UnalignedAccess.h
 --- orig/webkitgtk-2.52.6/Source/WTF/wtf/UnalignedAccess.h
 +++ webkitgtk-2.52.6/Source/WTF/wtf/UnalignedAccess.h
-@@ -0,0 +1,149 @@
-+/*
-+ * Copyright (C) 2018 Yusuke Suzuki <yusukesuzuki@slowstart.org>.
-+ *
-+ * Redistribution and use in source and binary forms, with or without
-+ * modification, are permitted provided that the following conditions
-+ * are met:
-+ * 1. Redistributions of source code must retain the above copyright
-+ *    notice, this list of conditions and the following disclaimer.
-+ * 2. Redistributions in binary form must reproduce the above copyright
-+ *    notice, this list of conditions and the following disclaimer in the
-+ *    documentation and/or other materials provided with the distribution.
-+ *
-+ * THIS SOFTWARE IS PROVIDED BY APPLE INC. ``AS IS'' AND ANY
-+ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
-+ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL APPLE INC. OR
-+ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
-+ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
-+ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
-+ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
-+ * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-+ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-+ */
+@@ -146,4 +146,73 @@
+     WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
+ }
+ 
++// Backported from WebKit 2.54 (2d0855229c, "[WTF] Add small inlined memcpy for
++// copyElements"): short copies as a few unaligned loads and stores, not a
++// memcpy call (on RISC OS every memcpy of unknown alignment is a call, and
++// the loads and stores here are the NEON ones above). 32-bit: no int128, so
++// the widest unit is 8 bytes (one VLD1/VST1).
++using WidestUnalignedUnit = uint64_t;
++constexpr size_t maxSmallCopySize = 4 * sizeof(WidestUnalignedUnit);
 +
-+#pragma once
++WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 +
-+#include <type_traits>
-+#include <wtf/Platform.h>
-+#include <wtf/StdLibExtras.h>
-+#if defined(__riscos__) && defined(__arm__) && defined(__ARM_NEON)
-+#include <arm_neon.h>
-+#include <stddef.h>
-+#include <stdint.h>
-+#endif
-+
-+namespace WTF {
-+
-+/*
-+ * riscos: unaligned loads and stores without memcpy calls.
-+ * The RISC OS toolchain builds with -mno-unaligned-access, so a memcpy of
-+ * unknown alignment is never inlined: even a 2-byte copy becomes a call
-+ * (27 ns for 16 bytes on a Pi 4, against 3.9 ns inline). NEON's VLD1.8 and
-+ * VST1.8 accept any address even where alignment faults are on, so the 8-
-+ * and 16-byte cases use them; smaller ones are put together from bytes.
-+ */
-+#if defined(__riscos__) && defined(__arm__) && defined(__ARM_NEON)
-+
-+
-+template<size_t S>
-+static inline __attribute__((always_inline)) void riscosCopyUnaligned(void* to, const void* from)
++// Both source reads happen before either destination write, which is what makes this safe for
++// overlapping ranges without comparing the two pointers.
++template<typename Type>
++ALWAYS_INLINE void copyOverlappingEnds(uint8_t* destination, const uint8_t* source, size_t count)
 +{
-+    auto* d = static_cast<uint8_t*>(to);
-+    auto* s = static_cast<const uint8_t*>(from);
-+    size_t i = 0;
-+    for (; i + 16 <= S; i += 16)
-+        vst1q_u8(d + i, vld1q_u8(s + i));
-+    if constexpr (S % 16 >= 8) {
-+        vst1_u8(d + i, vld1_u8(s + i));
-+        i += 8;
++    ASSERT(count >= sizeof(Type) && count <= 2 * sizeof(Type));
++    Type low = unalignedLoad<Type>(source);
++    Type high = unalignedLoad<Type>(source + count - sizeof(Type));
++    unalignedStore<Type>(destination, low);
++    unalignedStore<Type>(destination + count - sizeof(Type), high);
++}
++
++template<typename Type>
++ALWAYS_INLINE void copyOverlappingEndPairs(uint8_t* destination, const uint8_t* source, size_t count)
++{
++    ASSERT(count >= 2 * sizeof(Type) && count <= 4 * sizeof(Type));
++    Type low0 = unalignedLoad<Type>(source);
++    Type low1 = unalignedLoad<Type>(source + sizeof(Type));
++    Type high0 = unalignedLoad<Type>(source + count - 2 * sizeof(Type));
++    Type high1 = unalignedLoad<Type>(source + count - sizeof(Type));
++    unalignedStore<Type>(destination, low0);
++    unalignedStore<Type>(destination + sizeof(Type), low1);
++    unalignedStore<Type>(destination + count - 2 * sizeof(Type), high0);
++    unalignedStore<Type>(destination + count - sizeof(Type), high1);
++}
++
++// Copies a count the caller already knows to be in [minimumCount, maximumCount] without calling
++// libc. Overlapping ranges are safe, as with memmove.
++template<size_t minimumCount = sizeof(uint16_t), size_t maximumCount = maxSmallCopySize>
++ALWAYS_INLINE void copySmallMemory(uint8_t* destination, const uint8_t* source, size_t count)
++{
++    static_assert(minimumCount >= sizeof(uint16_t));
++    static_assert(maximumCount <= maxSmallCopySize);
++    ASSERT(count >= minimumCount);
++    ASSERT(count <= maximumCount);
++
++    if constexpr (minimumCount < 2 * sizeof(uint16_t)) {
++        if (maximumCount <= 2 * sizeof(uint16_t) || count < 2 * sizeof(uint16_t)) {
++            copyOverlappingEnds<uint16_t>(destination, source, count);
++            return;
++        }
 +    }
-+    for (; i < S; ++i)
-+        d[i] = s[i];
++    if constexpr (minimumCount < 2 * sizeof(uint32_t)) {
++        if (maximumCount <= 2 * sizeof(uint32_t) || count < 2 * sizeof(uint32_t)) {
++            copyOverlappingEnds<uint32_t>(destination, source, count);
++            return;
++        }
++    }
++    if constexpr (minimumCount < 2 * sizeof(uint64_t)) {
++        if (maximumCount <= 2 * sizeof(uint64_t) || count < 2 * sizeof(uint64_t)) {
++            copyOverlappingEnds<uint64_t>(destination, source, count);
++            return;
++        }
++    }
++    copyOverlappingEndPairs<WidestUnalignedUnit>(destination, source, count);
 +}
 +
-+// T is loaded from any address into an aligned local (and stored the other
-+// way); the compiler keeps the aligned side in registers.
-+template<typename T>
-+static inline __attribute__((always_inline)) T riscosLoadUnaligned(const void* p)
-+{
-+    constexpr size_t S = sizeof(T);
-+    T value;
-+    if constexpr (S == 16) {
-+        uint8x16_t v = vld1q_u8(static_cast<const uint8_t*>(p));
-+        __builtin_memcpy(static_cast<void*>(&value), &v, 16);
-+    } else if constexpr (S == 8) {
-+        uint8x8_t v = vld1_u8(static_cast<const uint8_t*>(p));
-+        __builtin_memcpy(static_cast<void*>(&value), &v, 8);
-+    } else if constexpr (S == 4) {
-+        auto* b = static_cast<const uint8_t*>(p);
-+        uint32_t v = b[0] | b[1] << 8 | b[2] << 16 | uint32_t(b[3]) << 24;
-+        __builtin_memcpy(static_cast<void*>(&value), &v, 4);
-+    } else if constexpr (S == 2) {
-+        auto* b = static_cast<const uint8_t*>(p);
-+        uint16_t v = b[0] | b[1] << 8;
-+        __builtin_memcpy(static_cast<void*>(&value), &v, 2);
-+    } else
-+        riscosCopyUnaligned<S>(&value, p);
-+    return value;
-+}
++WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 +
-+template<typename T>
-+static inline __attribute__((always_inline)) void riscosStoreUnaligned(void* p, const T& value)
-+{
-+    constexpr size_t S = sizeof(T);
-+    if constexpr (S == 16) {
-+        uint8x16_t v;
-+        __builtin_memcpy(&v, static_cast<const void*>(&value), 16);
-+        vst1q_u8(static_cast<uint8_t*>(p), v);
-+    } else if constexpr (S == 8) {
-+        uint8x8_t v;
-+        __builtin_memcpy(&v, static_cast<const void*>(&value), 8);
-+        vst1_u8(static_cast<uint8_t*>(p), v);
-+    } else if constexpr (S == 4) {
-+        uint32_t v;
-+        __builtin_memcpy(&v, static_cast<const void*>(&value), 4);
-+        auto* b = static_cast<uint8_t*>(p);
-+        b[0] = v; b[1] = v >> 8; b[2] = v >> 16; b[3] = v >> 24;
-+    } else if constexpr (S == 2) {
-+        uint16_t v;
-+        __builtin_memcpy(&v, static_cast<const void*>(&value), 2);
-+        auto* b = static_cast<uint8_t*>(p);
-+        b[0] = v; b[1] = v >> 8;
-+    } else
-+        riscosCopyUnaligned<S>(p, &value);
-+}
-+
-+
-+#endif
-+
-+template<typename Type>
-+inline Type unalignedLoad(const void* pointer)
-+{
-+    static_assert(std::is_trivially_copyable<Type>::value);
-+#if OS(RISCOS) && defined(__ARM_NEON)
-+    // riscos: inline, not a memcpy call (RISCOSUnaligned.h)
-+    return riscosLoadUnaligned<Type>(pointer);
-+#endif
-+    Type result { };
-+    WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
-+    memcpy(&result, pointer, sizeof(Type));
-+    WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
-+    return result;
-+}
-+
-+template<typename Type>
-+inline void unalignedStore(void* pointer, Type value)
-+{
-+    static_assert(std::is_trivially_copyable<Type>::value);
-+#if OS(RISCOS) && defined(__ARM_NEON)
-+    riscosStoreUnaligned(pointer, value);
-+    return;
-+#endif
-+    WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
-+    memcpy(pointer, &value, sizeof(Type));
-+    WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
-+}
-+
-+} // namespace WTF
+ } // namespace WTF
 diff -ruN orig/webkitgtk-2.52.6/Source/ThirdParty/skia/src/base/SkRISCOSUnaligned.h webkitgtk-2.52.6/Source/ThirdParty/skia/src/base/SkRISCOSUnaligned.h
 --- orig/webkitgtk-2.52.6/Source/ThirdParty/skia/src/base/SkRISCOSUnaligned.h
 +++ webkitgtk-2.52.6/Source/ThirdParty/skia/src/base/SkRISCOSUnaligned.h
@@ -35069,3 +35002,684 @@ diff -ruN orig/webkitgtk-2.52.6/Source/ThirdParty/skia/src/core/SkBlurEngine.cpp
 +        return src;
 +    }
 +}
+diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/bytecompiler/NodesCodegen.cpp webkitgtk-2.52.6/Source/JavaScriptCore/bytecompiler/NodesCodegen.cpp
+--- orig/webkitgtk-2.52.6/Source/JavaScriptCore/bytecompiler/NodesCodegen.cpp
++++ webkitgtk-2.52.6/Source/JavaScriptCore/bytecompiler/NodesCodegen.cpp
+@@ -4381,6 +4381,17 @@
+     return generator.emitNodeInTailPosition(dst, node->m_expr);
+ }
+ 
++void CommaNode::emitBytecodeInConditionContext(BytecodeGenerator& generator, Label& trueTarget, Label& falseTarget, FallThroughMode fallThroughMode)
++{
++    if (needsDebugHook()) [[unlikely]]
++        generator.emitDebugHook(this);
++
++    CommaNode* node = this;
++    for (; node->next(); node = node->next())
++        generator.emitNodeInIgnoreResultPosition(node->m_expr);
++    generator.emitNodeInConditionContext(node->m_expr, trueTarget, falseTarget, fallThroughMode);
++}
++
+ // ------------------------------ SourceElements -------------------------------
+ 
+ inline void SourceElements::emitBytecode(BytecodeGenerator& generator, RegisterID* dst)
+diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/parser/Lexer.cpp webkitgtk-2.52.6/Source/JavaScriptCore/parser/Lexer.cpp
+--- orig/webkitgtk-2.52.6/Source/JavaScriptCore/parser/Lexer.cpp
++++ webkitgtk-2.52.6/Source/JavaScriptCore/parser/Lexer.cpp
+@@ -601,11 +601,11 @@
+ template <typename T>
+ ALWAYS_INLINE void Lexer<T>::shift()
+ {
+-    // At one point timing showed that setting m_current to 0 unconditionally was faster than an if-else sequence.
+-    m_current = 0;
+     ++m_code;
+     if (m_code < m_codeEnd) [[likely]]
+         m_current = *m_code;
++    else
++        m_current = 0;
+ }
+ 
+ template <typename T>
+@@ -2586,6 +2586,28 @@
+     case  56 /* 56 = 8 CharacterNumber */:
+     case  57 /* 57 = 9 CharacterNumber */: {
+         if (token != INTEGER && token != DOUBLE) [[likely]] {
++            if (m_buffer8.isEmpty()) [[likely]] {
++                auto start = m_code;
++                auto ptr = m_code + 1;
++                while (ptr < m_codeEnd && isASCIIDigit(*ptr))
++                    ++ptr;
++
++                // The limit is 1 << (52 - 1) = 2251799813685248
++                const int numberOfDigitsForSafeInt52 = 15;
++                if (ptr < m_codeEnd && (*ptr != '.' && cannotBeIdentStart(*ptr)) && (ptr - start) <= numberOfDigitsForSafeInt52) {
++                    int64_t result = 0;
++                    auto cursor = start;
++                    do {
++                        result = result * 10 + (*cursor++) - '0';
++                    } while (cursor < ptr);
++                    tokenData->doubleValue = result;
++                    token = INTEGER;
++                    m_code = ptr;
++                    m_current = *ptr;
++                    break;
++                }
++            }
++
+             auto parseNumberResult = parseDecimal();
+             if (parseNumberResult) {
+                 if (std::holds_alternative<double>(*parseNumberResult)) {
+diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/parser/Nodes.h webkitgtk-2.52.6/Source/JavaScriptCore/parser/Nodes.h
+--- orig/webkitgtk-2.52.6/Source/JavaScriptCore/parser/Nodes.h
++++ webkitgtk-2.52.6/Source/JavaScriptCore/parser/Nodes.h
+@@ -1637,6 +1637,7 @@
+     private:
+         bool isCommaNode() const final { return true; }
+         RegisterID* emitBytecode(BytecodeGenerator&, RegisterID* = nullptr) final;
++        void emitBytecodeInConditionContext(BytecodeGenerator&, Label& trueTarget, Label& falseTarget, FallThroughMode) final;
+ 
+         ExpressionNode* m_expr;
+         CommaNode* m_next { nullptr };
+diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/JSObject.cpp webkitgtk-2.52.6/Source/JavaScriptCore/runtime/JSObject.cpp
+--- orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/JSObject.cpp
++++ webkitgtk-2.52.6/Source/JavaScriptCore/runtime/JSObject.cpp
+@@ -1170,7 +1170,17 @@
+ void JSObject::enterDictionaryIndexingMode(VM& vm)
+ {
+     switch (indexingType()) {
+-    case ALL_BLANK_INDEXING_TYPES:
++    case NonArray:
++        // No indexed properties to convert. Once the caller makes the structure
++        // non-extensible, indexingShouldBeSparse() lazily handles later indexed
++        // writes; staying blank also keeps for-in enumerator caching usable.
++        // JSArray code paths (e.g. setLengthWritable) assume this method
++        // allocated ArrayStorage, so do not skip for JSArray subclasses that
++        // use NonArray indexing (e.g. $vm RuntimeArray with DerivedArrayType).
++        if (!inherits<JSArray>()) [[likely]]
++            return;
++        [[fallthrough]];
++    case ArrayClass:
+     case ALL_UNDECIDED_INDEXING_TYPES:
+     case ALL_INT32_INDEXING_TYPES:
+     case ALL_DOUBLE_INDEXING_TYPES:
+diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/ParseInt.h webkitgtk-2.52.6/Source/JavaScriptCore/runtime/ParseInt.h
+--- orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/ParseInt.h
++++ webkitgtk-2.52.6/Source/JavaScriptCore/runtime/ParseInt.h
+@@ -132,11 +132,30 @@
+ ALWAYS_INLINE
+ static double parseInt(std::span<const CharType> data, int radix)
+ {
++    static constexpr size_t numberOfDigitsForSafeInt32 = 9;
++
++    size_t length = data.size();
++
++    if ((radix == 10 || !radix) && length && length <= numberOfDigitsForSafeInt32) {
++        auto first = data[0];
++        if (first >= '1' && first <= '9') {
++            int32_t intNumber = first - '0';
++            for (size_t i = 1; i < length; ++i) {
++                auto c = data[i];
++                if (!isASCIIDigit(c))
++                    return intNumber;
++                intNumber = intNumber * 10 + (c - '0');
++            }
++            return intNumber;
++        }
++        if (first == '0' && length == 1)
++            return 0;
++    }
++
+     // 1. Let inputString be ToString(string).
+     // 2. Let S be a newly created substring of inputString consisting of the first character that is not a
+     //    StrWhiteSpaceChar and all characters following that character. (In other words, remove leading white
+     //    space.) If inputString does not contain any such characters, let S be the empty string.
+-    size_t length = data.size();
+     size_t p = 0;
+     while (p < length && isStrWhiteSpace(data[p]))
+         ++p;
+@@ -175,6 +194,30 @@
+     if (radix < 2 || radix > 36)
+         return PNaN;
+ 
++    if (radix == 10) {
++        size_t firstDigitPosition = p;
++        int32_t intNumber = 0;
++        size_t intEnd = std::min(length, p + numberOfDigitsForSafeInt32);
++        while (p < intEnd && isASCIIDigit(data[p])) {
++            intNumber = intNumber * 10 + (data[p] - '0');
++            ++p;
++        }
++        if (p == firstDigitPosition)
++            return PNaN;
++        if (p == length || !isASCIIDigit(data[p]))
++            return sign * intNumber;
++        double number = intNumber;
++        do {
++            number = number * 10 + (data[p] - '0');
++            ++p;
++        } while (p < length && isASCIIDigit(data[p]));
++        if (number >= mantissaOverflowLowerBound) [[unlikely]] {
++            size_t parsedLength;
++            number = parseDouble(data.subspan(firstDigitPosition, p - firstDigitPosition), parsedLength);
++        }
++        return sign * number;
++    }
++
+     // 13. Let mathInt be the mathematical integer value that is represented by Z in radix-R notation, using the letters
+     //     A-Z and a-z for digits with values 10 through 35. (However, if R is 10 and Z contains more than 20 significant
+     //     digits, every significant digit after the 20th may be replaced by a 0 digit, at the option of the implementation;
+@@ -199,13 +242,8 @@
+         return PNaN;
+ 
+     // Alternate code path for certain large numbers.
+-    if (number >= mantissaOverflowLowerBound) {
+-        if (radix == 10) {
+-            size_t parsedLength;
+-            number = parseDouble(data.subspan(firstDigitPosition, p - firstDigitPosition), parsedLength);
+-        } else if (radix == 2 || radix == 4 || radix == 8 || radix == 16 || radix == 32)
+-            number = parseIntOverflow(data.subspan(firstDigitPosition, p - firstDigitPosition), radix);
+-    }
++    if (number >= mantissaOverflowLowerBound && (radix == 2 || radix == 4 || radix == 8 || radix == 16 || radix == 32))
++        number = parseIntOverflow(data.subspan(firstDigitPosition, p - firstDigitPosition), radix);
+ 
+     // 15. Return sign x number.
+     return sign * number;
+diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/text/StringConcatenate.h webkitgtk-2.52.6/Source/WTF/wtf/text/StringConcatenate.h
+--- orig/webkitgtk-2.52.6/Source/WTF/wtf/text/StringConcatenate.h
++++ webkitgtk-2.52.6/Source/WTF/wtf/text/StringConcatenate.h
+@@ -285,9 +285,10 @@
+ public:
+     StringTypeAdapter(const std::tuple<StringTypes...>& tuple)
+         : m_tuple { tuple }
+-        , m_length { std::apply(computeLength, tuple) }
+-        , m_is8Bit { std::apply(computeIs8Bit, tuple) }
+     {
++        std::apply([&](const StringTypes&... strings) {
++            (..., accumulateProperties(strings));
++        }, tuple);
+     }
+ 
+     unsigned length() const { return m_length; }
+@@ -296,26 +297,30 @@
+     {
+         std::apply([&](const StringTypes&... strings) {
+             unsigned offset = 0;
+-            (..., (
+-                StringTypeAdapter<StringTypes>(strings).writeTo(destination.subspan(offset)),
+-                offset += StringTypeAdapter<StringTypes>(strings).length()
+-            ));
++            (..., (offset += writeOne(destination.subspan(offset), strings)));
+         }, m_tuple);
+     }
+ 
+ private:
+-    static unsigned computeLength(const StringTypes&... strings)
++    template<typename StringType>
++    void accumulateProperties(const StringType& string)
+     {
+-        return (... + StringTypeAdapter<StringTypes>(strings).length());
++        StringTypeAdapter<StringType> adapter(string);
++        m_length += adapter.length();
++        m_is8Bit = m_is8Bit && adapter.is8Bit();
+     }
+ 
+-    static bool computeIs8Bit(const StringTypes&... strings)
++    template<typename CharacterType, typename StringType>
++    static unsigned writeOne(std::span<CharacterType> destination, const StringType& string)
+     {
+-        return (... && StringTypeAdapter<StringTypes>(strings).is8Bit());
++        StringTypeAdapter<StringType> adapter(string);
++        adapter.writeTo(destination);
++        return adapter.length();
+     }
++
+     const std::tuple<StringTypes...>& m_tuple;
+-    unsigned m_length;
+-    bool m_is8Bit;
++    unsigned m_length { 0 };
++    bool m_is8Bit { true };
+ };
+ 
+ template<typename UnderlyingElementType> struct PaddingSpecification {
+diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/text/StringImpl.cpp webkitgtk-2.52.6/Source/WTF/wtf/text/StringImpl.cpp
+--- orig/webkitgtk-2.52.6/Source/WTF/wtf/text/StringImpl.cpp
++++ webkitgtk-2.52.6/Source/WTF/wtf/text/StringImpl.cpp
+@@ -922,19 +922,24 @@
+     // only call equal if the hashes match.
+ 
+     auto findWithHash = [&](auto searchCharacters) -> size_t {
++        // Rabin-Karp style rolling hash with base 31.
++        constexpr unsigned base = 31;
+         unsigned searchHash = 0;
+         unsigned matchHash = 0;
++        unsigned basePower = 1; // base^(matchString.size()-1)
+         for (size_t i = 0; i < matchString.size(); ++i) {
+-            searchHash += searchCharacters[i];
+-            matchHash += matchString[i];
++            searchHash = searchHash * base + searchCharacters[i];
++            matchHash = matchHash * base + matchString[i];
++            if (i)
++                basePower *= base;
+         }
+ 
+         for (size_t i = 0; i <= delta; ++i) {
+             if (searchHash == matchHash && equal(searchCharacters.subspan(i, matchString.size()), matchString))
+                 return start + i;
+             if (i < delta) {
+-                searchHash += searchCharacters[i + matchString.size()];
+-                searchHash -= searchCharacters[i];
++                searchHash -= searchCharacters[i] * basePower;
++                searchHash = searchHash * base + searchCharacters[i + matchString.size()];
+             }
+         }
+         return notFound;
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/css/CSSSelector.cpp webkitgtk-2.52.6/Source/WebCore/css/CSSSelector.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/css/CSSSelector.cpp
++++ webkitgtk-2.52.6/Source/WebCore/css/CSSSelector.cpp
+@@ -34,8 +34,8 @@
+ #include "MutableCSSSelector.h"
+ #include "SelectorPseudoTypeMap.h"
+ #include <memory>
+-#include <queue>
+ #include <wtf/Assertions.h>
++#include <wtf/Deque.h>
+ #include <wtf/Hasher.h>
+ #include <wtf/StdLibExtras.h>
+ #include <wtf/TZoneMallocInlines.h>
+@@ -867,21 +867,19 @@
+ 
+ bool CSSSelector::visitSimpleSelectors(VisitFunctor&& functor, VisitFunctionalPseudoClasses visitFunctionalPseudoClasses, VisitOnlySubject visitOnlySubject) const
+ {
+-    std::queue<const CSSSelector*> worklist;
+-    worklist.push(this);
+-    while (!worklist.empty()) {
+-        auto current = worklist.front();
+-        worklist.pop();
++    Deque<const CSSSelector*, 16> worklist;
++    worklist.append(this);
++    while (!worklist.isEmpty()) {
++        auto current = worklist.takeFirst();
+ 
+-        // Effective C++ advices for this cast to deal with generic const/non-const member function.
+-        if (functor(*const_cast<CSSSelector*>(current)))
++        if (functor(*current))
+             return true;
+ 
+         // Visit the selector list member (if any) recursively (such as: :has(<list>), :is(<list>),...)
+         if (visitFunctionalPseudoClasses == VisitFunctionalPseudoClasses::Yes) {
+             if (auto selectorList = current->selectorList()) {
+                 for (auto& selector : *selectorList)
+-                    worklist.push(&selector);
++                    worklist.append(&selector);
+             }
+         }
+ 
+@@ -889,7 +887,7 @@
+         if (auto next = current->precedingInComplexSelector()) {
+             // We stop visiting at the end of the compound selector (= when relation is anything else than subselector) if we are in subject only mode.
+             if (current->relation() != Relation::Subselector || visitOnlySubject != VisitOnlySubject::Yes)
+-                worklist.push(next);
++                worklist.append(next);
+         }
+     }
+     return false;
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/css/CSSSelectorList.cpp webkitgtk-2.52.6/Source/WebCore/css/CSSSelectorList.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/css/CSSSelectorList.cpp
++++ webkitgtk-2.52.6/Source/WebCore/css/CSSSelectorList.cpp
+@@ -194,7 +194,8 @@
+ bool CSSSelectorList::hasExplicitNestingParent() const
+ {
+     auto functor = [](auto* selector) {
+-        return selector->hasExplicitNestingParent();
++        return selector->match() == CSSSelector::Match::NestingParent
++            || selector->match() == CSSSelector::Match::ForgivingUnknownNestContaining;
+     };
+ 
+     return forEachSelector(functor, *this);
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/css/SelectorChecker.cpp webkitgtk-2.52.6/Source/WebCore/css/SelectorChecker.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/css/SelectorChecker.cpp
++++ webkitgtk-2.52.6/Source/WebCore/css/SelectorChecker.cpp
+@@ -939,10 +939,11 @@
+                         continue;
+ 
+                     if (result.match == Match::SelectorMatches) {
+-                        if (result.matchType == MatchType::Element)
+-                            localMatchType = MatchType::Element;
+-
+                         hasMatchedAnything = true;
++                        if (result.matchType == MatchType::Element) {
++                            localMatchType = MatchType::Element;
++                            break;
++                        }
+                     }
+                 }
+                 if (hasMatchedAnything)
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/css/parser/CSSPropertyParserConsumer+Primitives.cpp webkitgtk-2.52.6/Source/WebCore/css/parser/CSSPropertyParserConsumer+Primitives.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/css/parser/CSSPropertyParserConsumer+Primitives.cpp
++++ webkitgtk-2.52.6/Source/WebCore/css/parser/CSSPropertyParserConsumer+Primitives.cpp
+@@ -33,7 +33,7 @@
+ 
+ bool consumeCommaIncludingWhitespace(CSSParserTokenRange& range)
+ {
+-    CSSParserToken value = range.peek();
++    auto& value = range.peek();
+     if (value.type() != CommaToken)
+         return false;
+     range.consumeIncludingWhitespace();
+@@ -42,7 +42,7 @@
+ 
+ bool consumeSlashIncludingWhitespace(CSSParserTokenRange& range)
+ {
+-    CSSParserToken value = range.peek();
++    auto& value = range.peek();
+     if (value.type() != DelimiterToken || value.delimiter() != '/')
+         return false;
+     range.consumeIncludingWhitespace();
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/css/parser/CSSPropertyParserConsumer+Transform.cpp webkitgtk-2.52.6/Source/WebCore/css/parser/CSSPropertyParserConsumer+Transform.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/css/parser/CSSPropertyParserConsumer+Transform.cpp
++++ webkitgtk-2.52.6/Source/WebCore/css/parser/CSSPropertyParserConsumer+Transform.cpp
+@@ -243,7 +243,7 @@
+         return nullptr;
+ 
+     // If the z value is a zero value and not a percent value, we have nothing left to add to the list.
+-    bool haveNonZeroZ = z && (z->isCalculated() || z->isPercentage() || !*z->isZero());
++    bool haveNonZeroZ = z->isCalculated() || z->isPercentage() || !*z->isZero();
+ 
+     if (!haveNonZeroY && !haveNonZeroZ)
+         return CSSValueList::createSpaceSeparated(x.releaseNonNull());
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/dom/DocumentSharedObjectPool.cpp webkitgtk-2.52.6/Source/WebCore/dom/DocumentSharedObjectPool.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/dom/DocumentSharedObjectPool.cpp
++++ webkitgtk-2.52.6/Source/WebCore/dom/DocumentSharedObjectPool.cpp
+@@ -36,6 +36,26 @@
+ 
+ WTF_MAKE_TZONE_ALLOCATED_IMPL(DocumentSharedObjectPool);
+ 
++static HashMap<RegistrableDomain, size_t>& peakSizeInPast()
++{
++    static MainThreadNeverDestroyed<HashMap<RegistrableDomain, size_t>> map;
++    return map;
++}
++
++DocumentSharedObjectPool::DocumentSharedObjectPool(RegistrableDomain&& domain)
++    : m_domain(WTF::move(domain))
++{
++    m_shareableElementDataCache.reserveInitialCapacity(peakSizeInPast().get(m_domain));
++}
++
++DocumentSharedObjectPool::~DocumentSharedObjectPool()
++{
++    size_t currentSizeRoundedUp = roundUpToPowerOfTwo(m_shareableElementDataCache.size());
++    auto result = peakSizeInPast().add(m_domain, currentSizeRoundedUp);
++    if (!result.isNewEntry && currentSizeRoundedUp > result.iterator->value)
++        result.iterator->value = currentSizeRoundedUp;
++}
++
+ struct DocumentSharedObjectPool::ShareableElementDataHash {
+     static unsigned hash(const Ref<ShareableElementData>& data)
+     {
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/dom/DocumentSharedObjectPool.h webkitgtk-2.52.6/Source/WebCore/dom/DocumentSharedObjectPool.h
+--- orig/webkitgtk-2.52.6/Source/WebCore/dom/DocumentSharedObjectPool.h
++++ webkitgtk-2.52.6/Source/WebCore/dom/DocumentSharedObjectPool.h
+@@ -26,6 +26,7 @@
+ 
+ #pragma once
+ 
++#include "RegistrableDomain.h"
+ #include <memory>
+ #include <wtf/HashSet.h>
+ #include <wtf/RefPtr.h>
+@@ -40,12 +41,15 @@
+ class DocumentSharedObjectPool {
+     WTF_MAKE_TZONE_ALLOCATED(DocumentSharedObjectPool);
+ public:
++    explicit DocumentSharedObjectPool(RegistrableDomain&&);
++    ~DocumentSharedObjectPool();
+     Ref<ShareableElementData> cachedShareableElementDataWithAttributes(std::span<const Attribute>);
+ 
+ private:
+     struct ShareableElementDataHash;
+     using ShareableElementDataCache = HashSet<Ref<ShareableElementData>, ShareableElementDataHash>;
+     ShareableElementDataCache m_shareableElementDataCache;
++    RegistrableDomain m_domain;
+ };
+ 
+ } // namespace WebCore
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/rendering/FixedTableLayout.cpp webkitgtk-2.52.6/Source/WebCore/rendering/FixedTableLayout.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/rendering/FixedTableLayout.cpp
++++ webkitgtk-2.52.6/Source/WebCore/rendering/FixedTableLayout.cpp
+@@ -1,7 +1,7 @@
+ /*
+  * Copyright (C) 2002 Lars Knoll (knoll@kde.org)
+  *           (C) 2002 Dirk Mueller (mueller@kde.org)
+- * Copyright (C) 2003-2024 Apple Inc. All rights reserved.
++ * Copyright (C) 2003-2026 Apple Inc. All rights reserved.
+  *
+  * This library is free software; you can redistribute it and/or
+  * modify it under the terms of the GNU Library General Public
+@@ -123,7 +123,7 @@
+                 spanInCurrentEffectiveColumn = m_table->spanOfEffCol(currentEffectiveColumn);
+             }
+             if (auto fixedColStyleLogicalWidth = colStyleLogicalWidth.tryFixed(); fixedColStyleLogicalWidth && fixedColStyleLogicalWidth->isPositive()) {
+-                m_width[currentEffectiveColumn] = Style::PreferredSize::Fixed { fixedColStyleLogicalWidth->resolveZoom(colUsedZoom) * spanInCurrentEffectiveColumn };
++                m_width[currentEffectiveColumn] = Style::PreferredSize::Fixed { effectiveColWidth * spanInCurrentEffectiveColumn };
+                 usedWidth += effectiveColWidth * spanInCurrentEffectiveColumn;
+             } else if (auto percentageColStyleLogicalWidth = colStyleLogicalWidth.tryPercentage(); percentageColStyleLogicalWidth && percentageColStyleLogicalWidth->value > 0) {
+                 m_width[currentEffectiveColumn] = Style::PreferredSize::Percentage { percentageColStyleLogicalWidth->value * spanInCurrentEffectiveColumn };
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/rendering/RenderBlock.cpp webkitgtk-2.52.6/Source/WebCore/rendering/RenderBlock.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/rendering/RenderBlock.cpp
++++ webkitgtk-2.52.6/Source/WebCore/rendering/RenderBlock.cpp
+@@ -707,8 +707,12 @@
+         return false;
+ 
+     LayoutStateMaintainer statePusher(*this, locationOffset(), isTransformed() || hasReflection() || writingMode().isBlockFlipped());
+-    if (needsOutOfFlowMovementLayout() && !tryLayoutDoingOutOfFlowMovementOnly())
+-        return false;
++    bool didOutOfFlowMovement = false;
++    if (needsOutOfFlowMovementLayout()) {
++        if (!tryLayoutDoingOutOfFlowMovementOnly())
++            return false;
++        didOutOfFlowMovement = true;
++    }
+ 
+     // Lay out positioned descendants or objects that just need to recompute overflow.
+     if (needsSimplifiedNormalFlowLayout())
+@@ -738,7 +742,12 @@
+     auto contentArea = hasRenderOverflow() ? m_overflow->contentArea() : flippedContentBoxRect();
+     computeOverflow(contentArea, ComputeOverflowOptions::RecomputeFloats);
+ 
+-    updateLayerTransform();
++    // Transform-origin depends on box size. When simplified layout doesn't change our
++    // dimensions, the transform computed in styleChanged() is still valid.
++    // However, tryLayoutDoingOutOfFlowMovementOnly() may change our height, requiring a
++    // transform update.
++    if (didOutOfFlowMovement)
++        updateLayerTransform();
+ 
+     updateScrollInfoAfterLayout();
+ 
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/rendering/RenderBox.cpp webkitgtk-2.52.6/Source/WebCore/rendering/RenderBox.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/rendering/RenderBox.cpp
++++ webkitgtk-2.52.6/Source/WebCore/rendering/RenderBox.cpp
+@@ -482,9 +482,6 @@
+     Style::ShapeOutside shapeOutside = style.shapeOutside();
+     Style::ShapeOutside oldShapeOutside = oldStyle ? oldStyle->shapeOutside() : Style::ComputedStyle::initialShapeOutside();
+ 
+-    Style::ShapeMargin shapeMargin = style.shapeMargin();
+-    Style::ShapeMargin oldShapeMargin = oldStyle ? oldStyle->shapeMargin() : Style::ComputedStyle::initialShapeMargin();
+-
+     if (diff <= Style::DifferenceResult::RecompositeLayer)
+         return;
+ 
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/rendering/RenderBoxInlines.h webkitgtk-2.52.6/Source/WebCore/rendering/RenderBoxInlines.h
+--- orig/webkitgtk-2.52.6/Source/WebCore/rendering/RenderBoxInlines.h
++++ webkitgtk-2.52.6/Source/WebCore/rendering/RenderBoxInlines.h
+@@ -38,10 +38,18 @@
+ inline LayoutRect RenderBox::computedCSSContentBoxRect() const { return LayoutRect(borderLeft() + computedCSSPaddingLeft(), borderTop() + computedCSSPaddingTop(), paddingBoxWidth() - computedCSSPaddingLeft() - computedCSSPaddingRight()  - (style().scrollbarGutter().isStableBothEdges() ? verticalScrollbarWidth() : 0), paddingBoxHeight() - computedCSSPaddingTop() - computedCSSPaddingBottom() - (style().scrollbarGutter().isStableBothEdges() ? horizontalScrollbarHeight() : 0)); }
+ inline LayoutUnit RenderBox::contentBoxHeight() const { return std::max(0_lu, paddingBoxHeight() - paddingTop() - paddingBottom() - (style().scrollbarGutter().isStableBothEdges() ? horizontalScrollbarHeight() : 0)); }
+ inline LayoutUnit RenderBox::contentBoxLogicalHeight() const { return writingMode().isHorizontal() ? contentBoxHeight() : contentBoxWidth(); }
+-inline LayoutUnit RenderBox::contentBoxLogicalHeight(LayoutUnit overridingBorderBoxHeight) const { return std::max(0_lu, overridingBorderBoxHeight - borderAndPaddingLogicalHeight() - scrollbarLogicalHeight() - (style().scrollbarGutter().isStableBothEdges() ? scrollbarLogicalHeight() : 0)); }
++inline LayoutUnit RenderBox::contentBoxLogicalHeight(LayoutUnit overridingBorderBoxHeight) const
++{
++    auto scrollbarLogicalHeight = this->scrollbarLogicalHeight();
++    return std::max(0_lu, overridingBorderBoxHeight - borderAndPaddingLogicalHeight() - scrollbarLogicalHeight - (style().scrollbarGutter().isStableBothEdges() ? scrollbarLogicalHeight : 0));
++}
+ inline LayoutSize RenderBox::contentBoxLogicalSize() const { return writingMode().isHorizontal() ? contentBoxSize() : contentBoxSize().transposedSize(); }
+ inline LayoutUnit RenderBox::contentBoxLogicalWidth() const { return writingMode().isHorizontal() ? contentBoxWidth() : contentBoxHeight(); }
+-inline LayoutUnit RenderBox::contentBoxLogicalWidth(LayoutUnit overridingBorderBoxWidth) const { return std::max(LayoutUnit(), overridingBorderBoxWidth - borderAndPaddingLogicalWidth() - scrollbarLogicalWidth() - (style().scrollbarGutter().isStableBothEdges() ? scrollbarLogicalWidth() : 0)); }
++inline LayoutUnit RenderBox::contentBoxLogicalWidth(LayoutUnit overridingBorderBoxWidth) const
++{
++    auto scrollbarLogicalWidth = this->scrollbarLogicalWidth();
++    return std::max(LayoutUnit(), overridingBorderBoxWidth - borderAndPaddingLogicalWidth() - scrollbarLogicalWidth - (style().scrollbarGutter().isStableBothEdges() ? scrollbarLogicalWidth : 0));
++}
+ inline LayoutSize RenderBox::contentBoxSize() const { return { contentBoxWidth(), contentBoxHeight() }; }
+ inline LayoutUnit RenderBox::contentBoxWidth() const { return std::max(0_lu, paddingBoxWidth() - paddingLeft() - paddingRight() - (style().scrollbarGutter().isStableBothEdges() ? verticalScrollbarWidth() : 0)); }
+ inline std::optional<LayoutUnit> RenderBox::explicitIntrinsicInnerLogicalHeight() const { return writingMode().isHorizontal() ? explicitIntrinsicInnerHeight() : explicitIntrinsicInnerWidth(); }
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/WidthIterator.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/WidthIterator.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/WidthIterator.cpp
++++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/WidthIterator.cpp
+@@ -463,14 +463,17 @@
+             continue;
+         }
+ 
+-        width = Ref { * advanceInternalState.nextRangeFont }->widthForGlyph(glyph, Font::SyntheticBoldInclusion::Exclude); // We apply synthetic bold after shaping, in applyCSSVisibilityRules().
++        // Backported from 2.54 (cef95678bc, "[WidthIterator] Avoid redundant Font refcount churn in the per-character advance loop").
++        Ref currentRangeFont = *advanceInternalState.nextRangeFont;
++
++        width = currentRangeFont->widthForGlyph(glyph, Font::SyntheticBoldInclusion::Exclude); // We apply synthetic bold after shaping, in applyCSSVisibilityRules().
+         advanceInternalState.widthOfCurrentFontRange += width;
+ 
+         if (FontCascade::treatAsSpace(characterToWrite))
+-            advanceInternalState.charactersTreatedAsSpace.constructAndAppend(advanceInternalState.currentCharacterIndex, characterToWrite == space, characterToWrite == tabCharacter ? width : advanceInternalState.nextRangeFont->spaceWidth(Font::SyntheticBoldInclusion::Exclude));
++            advanceInternalState.charactersTreatedAsSpace.constructAndAppend(advanceInternalState.currentCharacterIndex, characterToWrite == space, characterToWrite == tabCharacter ? width : currentRangeFont->spaceWidth(Font::SyntheticBoldInclusion::Exclude));
+ 
+         if (m_accountForGlyphBounds) {
+-            bounds = Ref { *advanceInternalState.nextRangeFont }->boundsForGlyph(glyph);
++            bounds = currentRangeFont->boundsForGlyph(glyph);
+             if (!advanceInternalState.currentCharacterIndex)
+                 m_firstGlyphOverflow = std::max<float>(0, -bounds.x());
+         }
+@@ -478,7 +481,7 @@
+         if (m_forTextEmphasis && !FontCascade::canReceiveTextEmphasis(characterToWrite))
+             glyph = deletedGlyph;
+ 
+-        addToGlyphBuffer(glyphBuffer, glyph,  Ref { *advanceInternalState.nextRangeFont }, width, advanceInternalState.currentCharacterIndex, characterToWrite);
++        addToGlyphBuffer(glyphBuffer, glyph, currentRangeFont, width, advanceInternalState.currentCharacterIndex, characterToWrite);
+ 
+         // Advance past the character we just dealt with.
+         textIterator.advance(advanceLength);
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/layout/formattingContexts/inline/InlineLineBoxBuilder.cpp webkitgtk-2.52.6/Source/WebCore/layout/formattingContexts/inline/InlineLineBoxBuilder.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/layout/formattingContexts/inline/InlineLineBoxBuilder.cpp
++++ webkitgtk-2.52.6/Source/WebCore/layout/formattingContexts/inline/InlineLineBoxBuilder.cpp
+@@ -105,14 +105,14 @@
+     if (fallbackFonts.isEmptyIgnoringNullReferences())
+         return { };
+ 
+-    auto fallbackFontsForInlineBoxes = m_fallbackFontsForInlineBoxes.get(&parentInlineBox);
+-    auto numberOfFallbackFontsForInlineBox = fallbackFontsForInlineBoxes.computeSize();
++    // Backported from 2.54 (d36ee39e96): add in place, no copy and second lookup.
++    auto& fallbackFontsForInlineBoxes = m_fallbackFontsForInlineBoxes.ensure(&parentInlineBox, [] {
++        return TextUtil::FallbackFontList { };
++    }).iterator->value;
+     for (auto& font : fallbackFonts) {
+         fallbackFontsForInlineBoxes.add(font);
+         m_fallbackFontRequiresIdeographicBaseline = m_fallbackFontRequiresIdeographicBaseline || font.hasVerticalGlyphs();
+     }
+-    if (fallbackFontsForInlineBoxes.computeSize() != numberOfFallbackFontsForInlineBox)
+-        m_fallbackFontsForInlineBoxes.set(&parentInlineBox, fallbackFontsForInlineBoxes);
+     return fallbackFonts;
+ }
+ 
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/layout/formattingContexts/inline/text/TextUtil.cpp webkitgtk-2.52.6/Source/WebCore/layout/formattingContexts/inline/text/TextUtil.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/layout/formattingContexts/inline/text/TextUtil.cpp
++++ webkitgtk-2.52.6/Source/WebCore/layout/formattingContexts/inline/text/TextUtil.cpp
+@@ -113,8 +113,9 @@
+     if (inlineTextItem.isWhitespace()) {
+         auto& inlineTextBox = inlineTextItem.inlineTextBox();
+         auto useSimplifiedContentMeasuring = inlineTextBox.canUseSimplifiedContentMeasuring();
+-        auto length = from - to;
+-        auto singleWhiteSpace = length == 1 || !TextUtil::shouldPreserveSpacesAndTabs(inlineTextBox);
++        // Backported from 2.54 (7980c0dc3a): the length was from - to; and the
++        // single space width is right only for a space (not a tab).
++        auto singleWhiteSpace = !TextUtil::shouldPreserveSpacesAndTabs(inlineTextBox) || (to - from == 1 && inlineTextBox.content()[from] == space);
+ 
+         if (singleWhiteSpace) {
+             auto width = spaceWidth(fontCascade, useSimplifiedContentMeasuring);
+diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/parser/Parser.h webkitgtk-2.52.6/Source/JavaScriptCore/parser/Parser.h
+--- orig/webkitgtk-2.52.6/Source/JavaScriptCore/parser/Parser.h
++++ webkitgtk-2.52.6/Source/JavaScriptCore/parser/Parser.h
+@@ -639,6 +639,12 @@
+     void useVariable(UniquedStringImpl* impl, bool isEval)
+     {
+         m_usesEval |= isEval;
++        // From WebKit main (9f770b1bd5, after 2.54): the same variable used again.
++        if (impl == m_lastAddedUsedVariable) {
++            ASSERT(m_usedVariables.last().contains(impl));
++            return;
++        }
++        m_lastAddedUsedVariable = impl;
+         m_usedVariables.last().add(impl);
+     }
+     void usePrivateName(const Identifier& ident)
+@@ -648,9 +654,17 @@
+ 
+     void setUsesImportMeta() { m_usesImportMeta = true; }
+ 
+-    void pushUsedVariableSet() { m_usedVariables.append(UniquedStringImplPtrSet()); }
++    void pushUsedVariableSet()
++    {
++        m_usedVariables.append(UniquedStringImplPtrSet());
++        m_lastAddedUsedVariable = nullptr;
++    }
+     size_t currentUsedVariablesSize() { return m_usedVariables.size(); }
+-    void revertToPreviousUsedVariables(size_t size) { m_usedVariables.resize(size); }
++    void revertToPreviousUsedVariables(size_t size)
++    {
++        m_usedVariables.resize(size);
++        m_lastAddedUsedVariable = nullptr;
++    }
+ 
+     void setNeedsFullActivation() { m_needsFullActivation = true; }
+     bool needsFullActivation() const { return m_needsFullActivation; }
+@@ -1010,6 +1024,7 @@
+     UniquedStringImplPtrSet m_declaredParameters;
+     VariableEnvironment m_declaredVariables;
+     VariableEnvironment m_lexicalVariables;
++    UniquedStringImpl* m_lastAddedUsedVariable { nullptr };
+     Vector<UniquedStringImplPtrSet, 6> m_usedVariables;
+     UniquedStringImplPtrSet m_variablesBeingHoisted;
+     UncheckedKeyHashMap<FunctionMetadataNode*, NeedsDuplicateDeclarationCheck> m_sloppyModeFunctionHoistingCandidates;
+diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/text/StringCommon.h webkitgtk-2.52.6/Source/WTF/wtf/text/StringCommon.h
+--- orig/webkitgtk-2.52.6/Source/WTF/wtf/text/StringCommon.h
++++ webkitgtk-2.52.6/Source/WTF/wtf/text/StringCommon.h
+@@ -1097,16 +1097,27 @@
+ }
+ 
+ template<typename ElementType>
+-inline void copyElements(std::span<ElementType> destinationSpan, std::span<const ElementType> sourceSpan)
++ALWAYS_INLINE void copyElements(std::span<ElementType> destinationSpan, std::span<const ElementType> sourceSpan)
+ {
+     ASSERT(!spansOverlap(destinationSpan, sourceSpan));
+     ASSERT(destinationSpan.size() >= sourceSpan.size());
+     auto* __restrict destination = destinationSpan.data();
+     auto* __restrict source = sourceSpan.data();
+-    if (sourceSpan.size() == 1)
++    if (sourceSpan.size() == 1) {
+         *destination = *source;
+-    else if (!sourceSpan.empty())
+-        std::memcpy(destination, source, sourceSpan.size_bytes());
++        return;
++    }
++
++    // Backported from 2.54 (2d0855229c): memcpy cannot inline itself for a
++    // count it does not know, and short copies are common here.
++    constexpr size_t maxInlineCopySize = 32;
++    size_t count = sourceSpan.size_bytes();
++    if (isInRange<size_t>(count, 2, maxInlineCopySize)) {
++        copySmallMemory<2, maxInlineCopySize>(reinterpret_cast<uint8_t*>(destination), reinterpret_cast<const uint8_t*>(source), count);
++        return;
++    }
++    if (count)
++        std::memcpy(destination, source, count); // NOLINT
+ }
+ 
+ inline void copyElements(std::span<uint16_t> destinationSpan, std::span<const uint8_t> sourceSpan)
