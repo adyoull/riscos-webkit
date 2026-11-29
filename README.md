@@ -727,7 +727,8 @@ a Pi 4 running RISC OS), WebKit's compositor uses it:
 - **`!Strada.Test.gpu`** (linked from the test page): three moving boxes
   and scripted scrolling, each timed for 5 seconds, to compare the
   settings.
-- **Built with** riscos-mesa 20.3.5-21's devkit; `libMesaGPU` (Mesa
+- **Built with** riscos-mesa 20.3.5-26's devkit (from Strada 0.0.0.101:
+  its 128 MB buffer cache and NEON texture uploads); `libMesaGPU` (Mesa
   26.1.6's driver for the Pi 4's GPU, which RISC3D reaches through
   V3DRender) is linked in (`-Wl,-u,riscos_mesa_gpu -lMesaGPU`), 20 MB of
   code: the split build's code area is now 120 MB of RISC OS's 128 MB

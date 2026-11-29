@@ -35683,3 +35683,53 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/text/StringCommon.h webkitgtk-2.5
  }
  
  inline void copyElements(std::span<uint16_t> destinationSpan, std::span<const uint8_t> sourceSpan)
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/SkiaPaintingEngine.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/SkiaPaintingEngine.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/SkiaPaintingEngine.cpp
++++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/SkiaPaintingEngine.cpp
+@@ -88,11 +88,19 @@
+     IntRect initialClip(IntPoint::zero(), dirtyRect.size());
+     context.clip(initialClip);
+ 
++#if !OS(RISCOS)
+     if (!contentsOpaque) {
+         context.setCompositeOperation(CompositeOperator::Copy);
+         context.fillRect(initialClip, Color::transparentBlack);
+         context.setCompositeOperation(CompositeOperator::SourceOver);
+     }
++#else
++    // riscos: every caller has just cleared the canvas (paint() and replay()
++    // before this or the recording's playback), so a second transparent
++    // fill of the whole tile only cost a memset of it (rect_memset32 was
++    // about 3% of the web task on bbc.co.uk).
++    UNUSED_PARAM(contentsOpaque);
++#endif
+ 
+     FloatRect clipRect(dirtyRect);
+     clipRect.scale(1 / contentsScale);
+@@ -132,6 +140,11 @@
+     if (auto* canvas = buffer->canvas()) {
+         WTFBeginSignpost(canvas, PaintTile, "Skia/%s, dirty region %ix%i+%i+%i", buffer->isBackedByOpenGL() ? "GPU" : "CPU", dirtyRect.x(), dirtyRect.y(), dirtyRect.width(), dirtyRect.height());
+         canvas->save();
++#if OS(RISCOS)
++        // riscos: an opaque layer's content covers the whole tile, so it
++        // isn't cleared first (one less fill of every tile painted).
++        if (!contentsOpaque)
++#endif
+         canvas->clear(SkColors::kTransparent);
+ 
+         GraphicsContextSkia context(*canvas, renderingMode, RenderingPurpose::LayerBacking);
+@@ -182,8 +195,13 @@
+ 
+     m_workerPool->postTask([platformLayer = WTF::move(platformLayer), buffer = Ref { buffer }, dirtyRect, recording = RefPtr { recording }]() mutable {
+         if (auto* canvas = buffer->canvas()) {
+-            auto replayPicture = [](const sk_sp<SkPicture>& picture, SkCanvas* canvas, const IntRect& recordRect, const IntRect& paintRect) {
++            auto replayPicture = [contentsOpaque = recording->contentsOpaque()](const sk_sp<SkPicture>& picture, SkCanvas* canvas, const IntRect& recordRect, const IntRect& paintRect) {
+                 canvas->save();
++#if OS(RISCOS)
++                if (!contentsOpaque) // riscos: as in paint()
++#else
++                UNUSED_PARAM(contentsOpaque);
++#endif
+                 canvas->clear(SkColors::kTransparent);
+                 canvas->clipRect(SkRect::MakeXYWH(0, 0, paintRect.width(), paintRect.height()));
+                 canvas->translate(recordRect.x() - paintRect.x(), recordRect.y() - paintRect.y());
