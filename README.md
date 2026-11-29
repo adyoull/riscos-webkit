@@ -727,12 +727,21 @@ a Pi 4 running RISC OS), WebKit's compositor uses it:
 - **`!Strada.Test.gpu`** (linked from the test page): three moving boxes
   and scripted scrolling, each timed for 5 seconds, to compare the
   settings.
-- **Built with** riscos-mesa 20.3.5-26's devkit (from Strada 0.0.0.101:
-  its 128 MB buffer cache and NEON texture uploads); `libMesaGPU` (Mesa
-  26.1.6's driver for the Pi 4's GPU, which RISC3D reaches through
-  V3DRender) is linked in (`-Wl,-u,riscos_mesa_gpu -lMesaGPU`), 20 MB of
-  code: the split build's code area is now 120 MB of RISC OS's 128 MB
-  limit for one dynamic area.
+- **riscos-mesa from !MesaLibs (from 0.0.0.102):** EGL, OSMesa and
+  `libMesaGPU` (Mesa 26.1.6's driver for the Pi 4's GPU, which RISC3D
+  reaches through V3DRender) are no longer linked in. Each task loads
+  them at start from `!MesaLibs` (20.3.5-26 or later) through SOManager,
+  with our own small loader, somlink (`package/minibrowser/somlink`):
+  SOManager keeps one copy of their code for every program using them,
+  each task gets its own copy of their data, and the Mesa functions the
+  browser calls are stubs bound at start (`tools/gen-somlink.py`, run by
+  `build/link-split.sh`). Strada stays a static split image: ld-riscos
+  isn't used, as it would load the program into the slot. SOManager's
+  workspace for the task is &8034-&8047, reserved in the split loader's
+  header; somlink keeps the program's own GOT first in the table at
+  &8038. The code area is about 20 MB smaller than with them linked in.
+  `SOMLINK=0 build/link-split.sh` links them in as before (riscos-mesa
+  20.3.5-26's devkit).
 - **In the source:** `platform/graphics/riscos/PlatformDisplayRISCOS.h`
   (the switch, `riscos_webkit_gpu_mode`, and EGL started only when it is
   on), `egl/GLContext.cpp` (no sharing context: riscos-mesa keeps contexts

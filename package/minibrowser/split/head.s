@@ -7,6 +7,11 @@
 @ patches what it finds there as ARM code: it must not find the data.
 @ &8038 is where GCCSDK -fPIC code (some of the libraries linked in)
 @ looks for the table of GOTs: one entry here, the program's own.
+@ &8034-&8047 is SOManager's runtime workspace for this task (somlink,
+@ which loads !MesaLibs, registers each task as SOManager's client): the
+@ object index, the table of GOTs, the runtime array, the client. The
+@ words are SOManager's from then on; somlink keeps the program's own GOT
+@ first in the table it puts at &8038.
 @
 @ Copyright (c) 2026 Andrew Youll. MIT licence.
 
@@ -34,7 +39,9 @@ gott_base:
 	.word	0			@ +&38 GOTT_BASE: -> got_address
 	.global	got_address
 got_address:
-	.word	0			@ +&3C the program's .got
+	.word	0			@ +&3C the program's .got (SOManager: runtime array)
+	.word	0			@ +&40 SOManager: this task's client
+	.word	0			@ +&44 (SOManager's workspace is 20 bytes)
 start:
 	ldr	sp, =stack_top
 	bl	loader_main		@ returns the entry point in r0

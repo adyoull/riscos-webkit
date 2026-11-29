@@ -20329,7 +20329,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
              if (sessionFile)
                  browser_window_load_session(mainWindow, sessionFile);
              else if (!automationMode) {
-@@ -984,10 +1281,272 @@
+@@ -984,10 +1281,283 @@
  
      gtk_widget_grab_focus(firstTab);
      gtk_widget_show(GTK_WIDGET(mainWindow));
@@ -20403,8 +20403,8 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
 +            return (struct icu_area *) r.r[3];
 +        }
 +    }
-+}
-+
+ }
+ 
 +static void icu_area_release(void)
 +{
 +    if (!icu_area || --icu_area->users)
@@ -20581,15 +20581,26 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
 +        fprintf(f, "%u %s\n", (unsigned) r.r[0], what);
 +        fclose(f);
 +    }
- }
++}
 +#endif
- 
++
++#ifdef __riscos__
++extern void riscos_mesalibs_load(void) __attribute__((weak));
++#endif
++
  int main(int argc, char *argv[])
  {
 +#ifdef __riscos__
 +    riscos_trace(argc > 1 ? argv[1] : "main");
 +    riscos_jsc_memory(argc, argv);
 +    riscos_trace("jsc memory done");
++    /* !MesaLibs (EGL, OpenGL ES, the GPU library) through SOManager, in
++       every task, before anything starts EGL: the split build's somlink
++       (package/minibrowser/somlink). Not there in an ordinary link, which
++       has Mesa linked in.  */
++    if (riscos_mesalibs_load)
++        riscos_mesalibs_load();
++    riscos_trace("mesalibs done");
 +    gio_acornssl_register();
 +    riscos_trace("acornssl done");
 +    int helper = riscos_webkit_process_main(argc, argv);
@@ -20602,7 +20613,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
  #if ENABLE_DEVELOPER_MODE
      g_setenv("WEBKIT_INJECTED_BUNDLE_PATH", WEBKIT_INJECTED_BUNDLE_PATH, FALSE);
  #endif
-@@ -996,6 +1555,12 @@
+@@ -996,6 +1566,12 @@
      gtk_init();
  #else
      gtk_init(&argc, &argv);
@@ -20615,7 +20626,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
  #endif
  
      GOptionContext *context = g_option_context_new(NULL);
-@@ -1003,14 +1568,69 @@
+@@ -1003,14 +1579,69 @@
  #if !GTK_CHECK_VERSION(3, 98, 0)
      g_option_context_add_group(context, gtk_get_option_group(TRUE));
  #endif
@@ -20686,7 +20697,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
  
      if (!addSettingsGroupToContext(context, webkitSettings))
          g_clear_object(&webkitSettings);
-@@ -1058,7 +1678,14 @@
+@@ -1058,7 +1689,14 @@
          return 0;
      }
  

@@ -16,6 +16,20 @@ RMEnsure ARMEABISupport 0 Error Strada needs the ARMEABISupport module. Install 
 | The thread ticker built with this program's UnixLib (interface 2)
 RMEnsure PThreadTicker 0.03 RMLoad <MiniBrowser$Dir>.PThrTicker
 RMEnsure PThreadTicker 0.03 Error Strada needs PThreadTicker 0.03 or later.
+| riscos-mesa's !MesaLibs (EGL, OpenGL ES, OSMesa and the GPU library),
+| loaded by each task through SOManager (from 0.0.0.102): one copy in
+| memory for every program using them. Frames are drawn by the GPU where
+| RISC3D has one, in software otherwise. !MesaLibs's !Boot puts SOManager
+| into !SharedLibs.
+Set MiniBrowser$ML 0
+IfThere <MesaLibs$Dir>.lib.libEGL/so/1 Then Set MiniBrowser$ML 1
+If "<MiniBrowser$ML>" = "0" Then IfThere Boot:Resources.!MesaLibs.!Boot Then Run Boot:Resources.!MesaLibs.!Boot
+IfThere <MesaLibs$Dir>.lib.libEGL/so/1 Then Set MiniBrowser$ML 1
+If "<MiniBrowser$ML>" = "0" Then Error Strada needs !MesaLibs 20.3.5-26 or later in !Boot.Resources: riscos-mesa's release has it.
+Unset MiniBrowser$ML
+RMEnsure SOManager 3.04 IfThere <SharedLibs$Dir>.SOManager Then RMLoad <SharedLibs$Dir>.SOManager
+RMEnsure SOManager 3.04 IfThere <MesaLibs$Dir>.SharedLibs.SOManager Then RMLoad <MesaLibs$Dir>.SharedLibs.SOManager
+RMEnsure SOManager 3.04 Error Strada needs SOManager 3.04 or later (in !SharedLibs, or !MesaLibs 20.3.5-26).
 | Video frames from the web task straight into the overlay, and waking
 | (optional: without it frames go through the browser task as before)
 RMEnsure StradaIPC 0.01 X RMLoad <MiniBrowser$Dir>.StradaIPC

@@ -151,7 +151,10 @@ GTK 3, GLib, pango, cairo, pixman, gdk-pixbuf, ATK, HarfBuzz, fontconfig,
 ICU $ICU_VERSION: the Unicode licence (ICU).
 libsoup 3 (LGPL 2.1), libxml2 (MIT), SQLite (public domain), libwebp
   (BSD), libgcrypt and libgpg-error (LGPL 2.1), libtasn1 (LGPL 2.1),
-  nghttp2 (MIT), libpsl (MIT), riscos-mesa (MIT; Mesa).
+  nghttp2 (MIT), libpsl (MIT).
+riscos-mesa (EGL, OpenGL ES, OSMesa, the GPU library): not included; it's
+  loaded from !MesaLibs (MIT; Mesa's licences come with it) by somlink
+  (BSD 2-clause, Andrew Youll) through GCCSDK's SOManager module.
 UnixLib (riscos-unixlib-web): the UnixLib licences.
 Mbed TLS (https connections): Apache 2.0 (MbedTLS).
 
