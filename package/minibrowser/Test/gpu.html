@@ -28,14 +28,22 @@ Each is timed for 5 seconds. Run it once as Strada starts by default, once after
 (set the variable before starting Strada), and compare. The first line of the browser's
 Log says which way it is running.</p>
 <div id="stage"><div class="card" id="a">3D</div><div class="card" id="b">slide</div><div class="card" id="c">fade</div></div>
-<p><button id="go">Run the test</button> <span id="state"></span></p>
+<p><button id="go">Run the test</button> <button onclick="only('a')">3D only</button> <button onclick="only('b')">Slide only</button> <button onclick="only('c')">Fade only</button> <span id="state"></span></p>
 <table>
-<tr><th>Test</th><th>Frames in 5 s</th><th>Each frame</th><th>Longest</th></tr>
-<tr><td>Moving boxes</td><td id="r1f">-</td><td id="r1a">-</td><td id="r1m">-</td></tr>
-<tr><td>Scrolling</td><td id="r2f">-</td><td id="r2a">-</td><td id="r2m">-</td></tr>
+<tr><th>Test</th><th>Frames in 5 s</th><th>Each frame</th><th>First frame</th><th>Longest after it</th></tr>
+<tr><td>Moving boxes</td><td id="r1f">-</td><td id="r1a">-</td><td id="r1s">-</td><td id="r1m">-</td></tr>
+<tr><td>Scrolling</td><td id="r2f">-</td><td id="r2a">-</td><td id="r2s">-</td><td id="r2m">-</td></tr>
 </table>
 <div class="filler" id="filler"></div>
 <script>
+// "3D only" and the others: only that box moves, to time one animation
+// alone (gpu.html?a, ?b or ?c does the same).
+function only(which) {
+  ['a', 'b', 'c'].forEach(function (id) {
+    document.getElementById(id).style.display = id == which ? '' : 'none';
+  });
+}
+if (/^\?[abc]$/.test(location.search)) only(location.search.substring(1));
 var filler = document.getElementById('filler');
 for (var i = 1; i <= 120; i++) {
   var p = document.createElement('p');
@@ -44,28 +52,38 @@ for (var i = 1; i <= 120; i++) {
   filler.appendChild(p);
   if (i % 10 == 0) { var d = document.createElement('div'); d.className = 'swatch'; filler.appendChild(d); }
 }
+// The first frame (from the click, or the end of the test before, to the
+// first frame drawn) is shown apart: it includes the page's own changes
+// (the status line, the results so far), not the animation's.
 function time(seconds, each, done) {
-  var start = performance.now(), last = start, frames = 0, longest = 0;
+  var start = performance.now(), last = start, frames = 0, longest = 0, first = -1, slow = 0, at = 0;
   function frame(now) {
     frames++;
-    if (now - last > longest) longest = now - last;
+    var gap = now - last;
+    if (first < 0)
+      first = Math.max(gap, 0);
+    else {
+      if (gap > longest) { longest = gap; at = frames; }
+      if (gap > 50) slow++;
+    }
     last = now;
     each(now - start);
     if (now - start < seconds * 1000) requestAnimationFrame(frame);
-    else done(frames, (now - start) / frames, longest);
+    else done(frames, (now - start) / frames, longest, first, slow, at);
   }
   requestAnimationFrame(frame);
 }
-function show(row, frames, average, longest) {
+function show(row, frames, average, longest, first, slow, at) {
   document.getElementById(row + 'f').textContent = frames;
   document.getElementById(row + 'a').textContent = average.toFixed(1) + ' ms (' + (1000 / average).toFixed(1) + ' a second)';
-  document.getElementById(row + 'm').textContent = longest.toFixed(0) + ' ms';
+  document.getElementById(row + 'm').textContent = longest.toFixed(0) + ' ms, frame ' + at + ' (' + slow + ' over 50 ms)';
+  document.getElementById(row + 's').textContent = first.toFixed(0) + ' ms';
 }
 document.getElementById('go').onclick = function () {
   var state = document.getElementById('state');
   state.textContent = 'Moving boxes...';
-  time(5, function () { }, function (f, a, m) {
-    show('r1', f, a, m);
+  time(5, function () { }, function (f, a, m, s1, n, at) {
+    show('r1', f, a, m, s1, n, at);
     state.textContent = 'Scrolling...';
     var down = true;
     time(5, function () {
@@ -73,9 +91,9 @@ document.getElementById('go').onclick = function () {
       if (window.scrollY >= limit - 1) down = false;
       if (window.scrollY <= 0) down = true;
       window.scrollBy(0, down ? 40 : -40);
-    }, function (f, a, m) {
+    }, function (f, a, m, s1, n, at) {
       window.scrollTo(0, 0);
-      show('r2', f, a, m);
+      show('r2', f, a, m, s1, n, at);
       state.textContent = 'Done.';
     });
   });

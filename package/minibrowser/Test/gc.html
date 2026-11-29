@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>GC test</title>
+<style>
+body { font: 14px sans-serif; margin: 20px; }
+#stage { position: relative; height: 140px; background: #eef; border: 1px solid #888; overflow: hidden; }
+.box { position: absolute; top: 20px; width: 100px; height: 100px; border-radius: 6px; }
+#a { left: 20px; background: linear-gradient(135deg, #e44, #fa4); animation: spin 2s linear infinite; }
+#b { left: 200px; background: linear-gradient(135deg, #36c, #3cc); animation: slide 2s ease-in-out infinite alternate; }
+@keyframes spin { from { transform: perspective(400px) rotateY(0deg); } to { transform: perspective(400px) rotateY(360deg); } }
+@keyframes slide { from { transform: translateX(0); } to { transform: translateX(300px); } }
+td, th { padding: 2px 10px; text-align: left; }
+</style></head>
+<body>
+<h1>GC test</h1>
+<p>Two moving boxes while script makes garbage every frame (about 300 KB), for 20 seconds, so that collections happen every second or two. Run with <code>*Set JSC_logGC 1</code> to see each collection's pause in the log.</p>
+<div id="stage"><div class="box" id="a"></div><div class="box" id="b"></div></div>
+<p><button onclick="run()">Run (20 s)</button> <span id="state"></span></p>
+<table><tr><th>Frames</th><th>Each frame</th><th>Longest</th><th>Over 50 ms</th><th>Over 100 ms</th></tr>
+<tr><td id="n">-</td><td id="avg">-</td><td id="max">-</td><td id="o50">-</td><td id="o100">-</td></tr></table>
+<script>
+let keep = [];
+function garbage() {
+  // short-lived objects and strings, plus a few kept for a while
+  let a = [];
+  for (let i = 0; i < 3000; i++) a.push({ i: i, s: "x" + i, v: [i, i + 1] });
+  keep.push(a[0]);
+  if (keep.length > 500) keep.shift();
+  return a.length;
+}
+function run() {
+  document.getElementById("state").textContent = "running...";
+  let start = performance.now(), last = start, n = 0, max = 0, o50 = 0, o100 = 0, sink = 0;
+  function frame(t) {
+    let d = t - last; last = t;
+    if (n > 0) { if (d > max) max = d; if (d > 50) o50++; if (d > 100) o100++; }
+    n++;
+    sink += garbage();
+    if (t - start < 20000) requestAnimationFrame(frame);
+    else {
+      document.getElementById("n").textContent = n;
+      document.getElementById("avg").textContent = ((t - start) / n).toFixed(1) + " ms";
+      document.getElementById("max").textContent = max.toFixed(0) + " ms";
+      document.getElementById("o50").textContent = o50;
+      document.getElementById("o100").textContent = o100;
+      document.getElementById("state").textContent = "Done.";
+    }
+  }
+  requestAnimationFrame(frame);
+}
+</script>
+</body></html>

@@ -15437,11 +15437,19 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  class WebProcessMainGtk final: public AuxiliaryProcessMainBase<WebProcess> {
  public:
      bool platformInitialize() override
-@@ -118,6 +203,11 @@
+@@ -118,6 +203,19 @@
      unsetenv("GTK_THEME");
  #endif
  
 +#if OS(RISCOS)
++    // riscos: ask V3DRender (0.49 on) to claim 64 MB of GPU buffer memory
++    // ahead for this task as the GPU opens (!MesaLibs 20.3.5-27's
++    // V3DM_RESERVE). Without it, buffers made while a page animates or
++    // scrolls cost about 23 ms each (the GPU test page's scroll: 50 of them,
++    // 1149 ms; with it, 14 ms). In the program's own environment (no '$'),
++    // so other programs don't claim too; a value already set wins, and an
++    // older !MesaLibs or V3DRender ignores it.
++    setenv("V3DM_RESERVE", "64", 0);
 +    riscosStartTask("Web", "WebKit web content", argc, argv);
 +    riscosLetOtherTasksRunDuringJavaScript();
 +#endif
@@ -23050,7 +23058,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/glib/RunLoopGLib.cpp webkitgtk-2.
  #include <wtf/SafeStrerror.h>
  #include <wtf/glib/ActivityObserver.h>
  #include <wtf/glib/RunLoopSourcePriority.h>
-@@ -45,6 +49,101 @@
+@@ -45,6 +49,105 @@
  
  namespace WTF {
  
@@ -23099,6 +23107,10 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/glib/RunLoopGLib.cpp webkitgtk-2.
 +
 +static void riscosDispatchStat(const char* name, Seconds took)
 +{
++    // Any one dispatch over 40 ms, on any thread, as it happens.
++    if (took > 40_ms)
++        fprintf(stderr, "Long dispatch: %s %.0f ms (%s thread, at %.3f s)\n", name ? name : "(no name)", took.milliseconds(),
++            isMainThread() ? "main" : "another", MonotonicTime::now().secondsSinceEpoch().seconds());
 +    if (!isMainThread())
 +        return;
 +    struct Entry {
@@ -23152,7 +23164,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/glib/RunLoopGLib.cpp webkitgtk-2.
  typedef struct {
      GSource source;
      RunLoop* runLoop;
-@@ -113,7 +212,14 @@
+@@ -113,7 +216,14 @@
          const char* name = g_source_get_name(source);
          auto& runLoopSource = *reinterpret_cast<RunLoopSource*>(source);
          runLoopSource.runLoop->notifyEvent(RunLoop::Event::WillDispatch, name);
@@ -35771,3 +35783,123 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/BitmapTe
  static constexpr Seconds s_releaseUnusedTexturesTimerInterval { 500_ms };
  static constexpr Seconds s_releaseUnusedSecondsToleranceOnLimitExceeded { 50_ms };
  static constexpr Seconds s_releaseUnusedTexturesTimerIntervalOnLimitExceeded { 200_ms };
+diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
+--- orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
++++ webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
+@@ -53,9 +53,24 @@
+ #include <GLES2/gl2.h>
+ #endif
+ 
++#if OS(RISCOS)
++namespace WTF {
++// riscos, WEBKIT_POLL_STATS (RunLoopGLib.cpp)
++WTF_EXPORT_PRIVATE bool riscosMainThreadStatsOn();
++}
++#endif
++
+ namespace WebKit {
+ using namespace WebCore;
+ 
++#if OS(RISCOS)
++// riscos, WEBKIT_POLL_STATS: compositor frames over 40 ms (by stage), gaps
++// of 60 ms to 2 s between frames, and waits of over 40 ms for tiles.
++static MonotonicTime s_riscosTileWaitStart;
++static MonotonicTime s_riscosLastFrameEnd;
++static double riscosNow() { return MonotonicTime::now().secondsSinceEpoch().seconds(); }
++#endif
++
+ WTF_MAKE_TZONE_ALLOCATED_IMPL(ThreadedCompositor);
+ 
+ Ref<ThreadedCompositor> ThreadedCompositor::create(LayerTreeHost& layerTreeHost)
+@@ -219,6 +234,14 @@
+     if (m_sceneState->pendingTiles())
+         return;
+ 
++#if OS(RISCOS)
++    if (WTF::riscosMainThreadStatsOn() && s_riscosTileWaitStart) {
++        auto waited = MonotonicTime::now() - s_riscosTileWaitStart;
++        if (waited > 40_ms)
++            fprintf(stderr, "Compositor: waited %.0f ms for tiles (at %.3f s)\n", waited.milliseconds(), riscosNow());
++    }
++    s_riscosTileWaitStart = MonotonicTime();
++#endif
+     m_state.isWaitingForTiles = false;
+     scheduleUpdateLocked();
+ }
+@@ -354,6 +377,11 @@
+     if (m_suspendedCount > 0)
+         return;
+ 
++#if OS(RISCOS)
++    MonotonicTime riscosStart = WTF::riscosMainThreadStatsOn() ? MonotonicTime::now() : MonotonicTime();
++    MonotonicTime riscosFlushed, riscosPainted, riscosSwapped;
++#endif
++
+     OptionSet<CompositionReason> reasons;
+     bool shouldNotifiyDidComposite = false;
+     {
+@@ -405,10 +433,18 @@
+     WTFBeginSignpost(this, FlushCompositingState);
+     flushCompositingState(reasons);
+     WTFEndSignpost(this, FlushCompositingState);
++#if OS(RISCOS)
++    if (riscosStart)
++        riscosFlushed = MonotonicTime::now();
++#endif
+ 
+     WTFBeginSignpost(this, PaintToGLContext);
+     paintToCurrentGLContext(viewportTransform, viewportSize, reasons);
+     WTFEndSignpost(this, PaintToGLContext);
++#if OS(RISCOS)
++    if (riscosStart)
++        riscosPainted = MonotonicTime::now();
++#endif
+ 
+     updateFPSCounter();
+ 
+@@ -418,9 +454,31 @@
+     WTFEmitSignpost(this, DidRenderFrame, "reasons: %s", reasonsToString(reasons).ascii().data());
+ 
+     m_context->swapBuffers();
++#if OS(RISCOS)
++    if (riscosStart)
++        riscosSwapped = MonotonicTime::now();
++#endif
+ 
+     m_surface->didRenderFrame();
+ 
++#if OS(RISCOS)
++    if (riscosStart) {
++        auto end = MonotonicTime::now();
++        if (end - riscosStart > 40_ms) {
++            fprintf(stderr, "Compositor: slow frame %.0f ms: up to and including the flush %.0f, paint %.0f, swap %.0f, after %.0f (reasons %x, at %.3f s)\n",
++                (end - riscosStart).milliseconds(), (riscosFlushed - riscosStart).milliseconds(),
++                (riscosPainted - riscosFlushed).milliseconds(), (riscosSwapped - riscosPainted).milliseconds(),
++                (end - riscosSwapped).milliseconds(), (unsigned)reasons.toRaw(), riscosNow());
++        }
++        if (s_riscosLastFrameEnd) {
++            auto gap = riscosStart - s_riscosLastFrameEnd;
++            if (gap > 60_ms && gap < 2_s)
++                fprintf(stderr, "Compositor: %.0f ms since the last frame (reasons %x, at %.3f s)\n", gap.milliseconds(), (unsigned)reasons.toRaw(), riscosNow());
++        }
++        s_riscosLastFrameEnd = end;
++    }
++#endif
++
+     RunLoop::mainSingleton().dispatch([this, protectedThis = Ref { *this }] {
+         if (m_layerTreeHost)
+             m_layerTreeHost->didRenderFrame();
+@@ -434,8 +492,12 @@
+     m_state.reasons.add(CompositionReason::RenderingUpdate);
+     ASSERT(!m_state.didCompositeRenderingUpdateFunction);
+     m_state.didCompositeRenderingUpdateFunction = WTF::move(didCompositeFunction);
+-    if (m_sceneState->pendingTiles())
++    if (m_sceneState->pendingTiles()) {
+         m_state.isWaitingForTiles = true;
++#if OS(RISCOS)
++        s_riscosTileWaitStart = MonotonicTime::now();
++#endif
++    }
+     scheduleUpdateLocked();
+ }
+ 
