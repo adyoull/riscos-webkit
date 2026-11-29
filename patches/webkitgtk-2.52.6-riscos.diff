@@ -35744,3 +35744,30 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/SkiaPainti
                  canvas->clear(SkColors::kTransparent);
                  canvas->clipRect(SkRect::MakeXYWH(0, 0, paintRect.width(), paintRect.height()));
                  canvas->translate(recordRect.x() - paintRect.x(), recordRect.y() - paintRect.y());
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/BitmapTexturePool.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/BitmapTexturePool.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/BitmapTexturePool.cpp
++++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/BitmapTexturePool.cpp
+@@ -41,6 +41,15 @@
+ 
+ WTF_MAKE_TZONE_ALLOCATED_IMPL(BitmapTexturePool);
+ 
++#if OS(RISCOS)
++// riscos: a new GPU buffer costs about 20 ms in V3DRender (claiming its
++// pages), and textures freed 3 s after their last use were made again by
++// the next animation or scroll back (the GPU test page: 44 new buffers in
++// its first 5 s, all closed again 3 s later). Unused textures are kept for
++// 30 s, up to 64 MB of them.
++static constexpr size_t s_poolSizeLimitInBytes = 64 * MB;
++static constexpr Seconds s_releaseUnusedSecondsTolerance { 30_s };
++#else
+ #if defined(BITMAP_TEXTURE_POOL_MAX_SIZE_IN_MB) && BITMAP_TEXTURE_POOL_MAX_SIZE_IN_MB > 0
+ static constexpr size_t s_poolSizeLimitInBytes = BITMAP_TEXTURE_POOL_MAX_SIZE_IN_MB * MB;
+ #else
+@@ -48,6 +57,7 @@
+ #endif
+ 
+ static constexpr Seconds s_releaseUnusedSecondsTolerance { 3_s };
++#endif
+ static constexpr Seconds s_releaseUnusedTexturesTimerInterval { 500_ms };
+ static constexpr Seconds s_releaseUnusedSecondsToleranceOnLimitExceeded { 50_ms };
+ static constexpr Seconds s_releaseUnusedTexturesTimerIntervalOnLimitExceeded { 200_ms };
