@@ -130,6 +130,9 @@ cp "$D/fonts/Licence,fff" "$A/fonts/"
 cp -r "$D/theme/gtk-3.0" "$A/share/themes/RISCOS/"
 cp -r "$D/icons" "$D/mime" "$A/share/"
 cp "$D/schemas/gschemas.compiled" "$A/share/glib-2.0/schemas/"
+# '@' can't be in a RISC OS file name: the theme's @2 (double-size)
+# pictures can't be unpacked there, and GTK only uses them at scale 2
+find "$A/share" -name '*@*' -type f -delete
 
 # Licences
 S=$WORK/webkit/webkitgtk-$WEBKIT_VERSION/Source

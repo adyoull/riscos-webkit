@@ -6806,7 +6806,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
-@@ -0,0 +1,1691 @@
+@@ -0,0 +1,1707 @@
 +/*
 + * Copyright (C) 2026 Andrew Youll
 + *
@@ -7721,6 +7721,22 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +
 +// H.264 (the VideoCore decodes it, up to 1920x1088) and AAC, in fragmented
 +// MP4: what YouTube and most sites send when VP9/AV1 and WebM aren't offered
++// The most frames a second offered to sites (YouTube picks its stream by
++// it). 30: at 60 fps reelcore decoded and showed only about 30 pictures a
++// second on the Pi 4 and the rest weren't counted, so the motion stuttered
++// (0.0.0.107; asked of riscos-ffmpeg in Web Browser/handoffs/
++// 2026-11-30-strada-ffmpeg-reelcore-60fps-half-pictures.md). With 30,
++// YouTube sends its 30 fps streams. WEBKIT_MSE_MAX_FPS (1-60) to try others.
++static double reelMaxFramerate()
++{
++    static double maximum = [] {
++        const char* value = getenv("WEBKIT_MSE_MAX_FPS");
++        double number = value ? atof(value) : 0;
++        return number >= 1 && number <= 60 ? number : 30.0;
++    }();
++    return maximum;
++}
++
 +MediaPlayer::SupportsType MediaPlayerPrivateReelMSE::supportsType(const MediaEngineSupportParameters& parameters)
 +{
 +    if (!parameters.isMediaSource)
@@ -7733,7 +7749,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +        auto value = parameters.type.parameter(String(name));
 +        return value.isEmpty() ? 0.0 : value.toDouble();
 +    };
-+    if (number("width"_s) > 1920 || number("height"_s) > 1088 || number("framerate"_s) > 60)
++    if (number("width"_s) > 1920 || number("height"_s) > 1088 || number("framerate"_s) > reelMaxFramerate())
 +        return MediaPlayer::SupportsType::IsNotSupported;
 +    auto codecs = parameters.type.codecs();
 +    if (codecs.isEmpty())
@@ -7764,7 +7780,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    bool hardware = false;
 +    if (supported && configuration.video) {
 +        auto& video = *configuration.video;
-+        supported = check(video.contentType) && (!isMediaSource || (video.width <= 1920 && video.height <= 1088 && video.framerate <= 60));
++        supported = check(video.contentType) && (!isMediaSource || (video.width <= 1920 && video.height <= 1088 && video.framerate <= reelMaxFramerate()));
 +        hardware = video.contentType.contains("avc1"_s) || video.contentType.contains("avc3"_s);
 +    }
 +    if (supported && configuration.audio)
@@ -18791,7 +18807,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  
      WebKitNavigationAction *navigationAction = webkit_navigation_policy_decision_get_navigation_action(WEBKIT_NAVIGATION_POLICY_DECISION(decision));
 +#ifdef __riscos__
-+    /* riscos: YouTube opens as its mobile site (BrowserBlocker.c) */
++    /* riscos: keeps YouTube on the chosen site (BrowserBlocker.c) */
 +    if (browser_blocker_youtube_load(webView, webkit_uri_request_get_uri(webkit_navigation_action_get_request(navigationAction)))) {
 +        webkit_policy_decision_ignore(decision);
 +        return TRUE;
@@ -22642,10 +22658,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/coordina
 diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserBlocker.c webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserBlocker.c
 --- orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserBlocker.c
 +++ webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserBlocker.c
-@@ -0,0 +1,343 @@
+@@ -0,0 +1,385 @@
 +/*
-+ * BrowserBlocker: Strada's built-in blocker, and YouTube as its mobile
-+ * site.
++ * BrowserBlocker: Strada's built-in blocker, and which YouTube site is used.
 + *
 + * On a single-core Pi a heavy page and its video fight over the machine:
 + * YouTube's watch page took ~45 s of script to build, and the video waits
@@ -22658,17 +22673,22 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserBlocker.c webkitgtk
 + *    adverts out of the player's answers (adPlacements, playerAds, adSlots),
 + *    as uBlock Origin's json-prune does: an advert there is a video from the
 + *    same servers as the film, so no address rule can stop it.
-+ *  - YouTube opens as its mobile site (m.youtube.com, app=m&persist_app=1):
-+ *    a real watch page, far lighter than the desktop one (drawn in ~20 s
-+ *    on a Pi 4 against ~45 s). Addresses typed or followed are caught by
-+ *    the window's navigation policy (browser_blocker_youtube_load); after
-+ *    that YouTube keeps to the mobile site itself (persist_app). YouTube's
-+ *    embedded player was tried first: loaded on its own or in a page of
-+ *    Strada's it only said "Video player configuration error" (153).
-+ *    app=desktop in an address keeps the desktop site.
++ *  - YouTube: the desktop site by default (0.0.0.108 on). The mobile site
++ *    (m.youtube.com, app=m&persist_app=1) was the default from 0.0.0.6x,
++ *    when the desktop watch page took ~45 s to build against ~20 s; on
++ *    0.0.0.107 the desktop one is up in well under a minute and the owner
++ *    prefers it. YouTube remembers the choice in a cookie (persist_app),
++ *    so the desktop path sends app=desktop&persist_app=1 once a session and
++ *    takes a page sent to m.youtube.com back to www.youtube.com: an old
++ *    mobile cookie can't keep the mobile site. Addresses typed, followed
++ *    or redirected are caught by the window's navigation policy
++ *    (browser_blocker_youtube_load). YouTube's embedded player on its own
++ *    only said "Video player configuration error" (153).
 + *
-+ * MiniBrowser$Blocker "off": no blocking. MiniBrowser$YouTube "full":
-+ * YouTube's desktop site as it is. (Read when Strada starts.)
++ * MiniBrowser$Blocker "off": no blocking. MiniBrowser$YouTube "mobile":
++ * the mobile site, as before 0.0.0.108 (app=desktop in an address still
++ * keeps the desktop site); "full" or unset: the desktop site. (Read when
++ * Strada starts.)
 + *
 + * Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as MiniBrowser.
 + */
@@ -22806,7 +22826,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserBlocker.c webkitgtk
 +
 +static gboolean mobileOn(void)
 +{
-+    return !variableIs("MiniBrowser$YouTube", "full");
++    return variableIs("MiniBrowser$YouTube", "mobile");
 +}
 +
 +typedef struct {
@@ -22936,7 +22956,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserBlocker.c webkitgtk
 +
 +/* A page someone reads (watch, results, a channel, the home page), not one
 +   another page loads in a frame (the embedded player) or a script fetches:
-+   only those are moved to the mobile site (the policy is asked about
++   only those are moved between the sites (the policy is asked about
 +   frames' loads too) */
 +static gboolean youtubePage(const char *path)
 +{
@@ -22949,10 +22969,48 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserBlocker.c webkitgtk
 +    return !(leaf && strchr(leaf, '.'));
 +}
 +
++/* The desktop site: a page sent to m.youtube.com (an old persist_app
++   cookie, or a link) goes back to www.youtube.com, and the first desktop
++   page of the session asks YouTube to remember the desktop site. Pages
++   whose address says app=... are left alone, so this can't loop. */
++static gboolean desktopPersisted;
++
++static gboolean youtubeDesktopLoad(WebKitWebView *webView, const char *uri)
++{
++    GUri *parsed = g_uri_parse(uri, G_URI_FLAGS_NONE, NULL);
++    if (!parsed)
++        return FALSE;
++    char *desktop = NULL;
++    const char *host = g_uri_get_host(parsed);
++    const char *path = g_uri_get_path(parsed);
++    const char *query = g_uri_get_query(parsed);
++    const char *fragment = g_uri_get_fragment(parsed);
++    GHashTable *params = query ? g_uri_parse_params(query, -1, "&", G_URI_PARAMS_NONE, NULL) : NULL;
++    gboolean hasApp = params && g_hash_table_lookup(params, "app");
++    gboolean mobileHost = host && !g_ascii_strcasecmp(host, "m.youtube.com");
++    gboolean desktopHost = host && (!g_ascii_strcasecmp(host, "www.youtube.com") || !g_ascii_strcasecmp(host, "youtube.com"));
++    if (path && !hasApp && youtubePage(path) && (mobileHost || (desktopHost && !desktopPersisted))) {
++        desktop = g_strdup_printf("https://www.youtube.com%s?%s%sapp=desktop&persist_app=1%s%s", path,
++            query && *query ? query : "", query && *query ? "&" : "",
++            fragment ? "#" : "", fragment ? fragment : "");
++        desktopPersisted = TRUE;
++    }
++    if (params)
++        g_hash_table_unref(params);
++    g_uri_unref(parsed);
++    if (!desktop)
++        return FALSE;
++    webkit_web_view_load_uri(webView, desktop);
++    g_free(desktop);
++    return TRUE;
++}
++
 +gboolean browser_blocker_youtube_load(WebKitWebView *webView, const char *uri)
 +{
-+    if (!uri || !mobileOn())
++    if (!uri)
 +        return FALSE;
++    if (!mobileOn())
++        return youtubeDesktopLoad(webView, uri);
 +    GUri *parsed = g_uri_parse(uri, G_URI_FLAGS_NONE, NULL);
 +    if (!parsed)
 +        return FALSE;
@@ -22989,7 +23047,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserBlocker.c webkitgtk
 diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserBlocker.h webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserBlocker.h
 --- orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserBlocker.h
 +++ webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserBlocker.h
-@@ -0,0 +1,29 @@
+@@ -0,0 +1,32 @@
 +/*
 + * BrowserBlocker: Strada's built-in blocker of adverts and trackers, and
 + * YouTube opened as its mobile site (see BrowserBlocker.c).
@@ -23009,13 +23067,16 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserBlocker.h webkitgtk
 +
 +/* The blocker's rules and YouTube's page script, into the browser's
 +   user content manager. MiniBrowser$Blocker "off": no blocking;
-+   MiniBrowser$YouTube "full": YouTube's desktop site is kept. */
++   MiniBrowser$YouTube "mobile": YouTube's mobile site (the desktop site
++   otherwise). */
 +void browser_blocker_init(WebKitUserContentManager *manager);
 +
-+/* For a desktop YouTube address (www.youtube.com, youtube.com, youtu.be):
-+   loads the same page on YouTube's mobile site in webView instead and
-+   gives TRUE, else FALSE. app=desktop in the address keeps the desktop
-+   site. */
++/* Keeps YouTube on the chosen site: with MiniBrowser$YouTube "mobile", a
++   desktop address (www.youtube.com, youtube.com, youtu.be) is loaded on
++   the mobile site instead (app=desktop in the address keeps the desktop
++   site); otherwise an m.youtube.com page, and the session's first desktop
++   page, are loaded with app=desktop&persist_app=1. Gives TRUE when it
++   loaded another address, else FALSE. */
 +gboolean browser_blocker_youtube_load(WebKitWebView *webView, const char *uri);
 +
 +G_END_DECLS
@@ -35889,7 +35950,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
      RunLoop::mainSingleton().dispatch([this, protectedThis = Ref { *this }] {
          if (m_layerTreeHost)
              m_layerTreeHost->didRenderFrame();
-@@ -434,8 +492,12 @@
+@@ -434,8 +492,13 @@
      m_state.reasons.add(CompositionReason::RenderingUpdate);
      ASSERT(!m_state.didCompositeRenderingUpdateFunction);
      m_state.didCompositeRenderingUpdateFunction = WTF::move(didCompositeFunction);
@@ -35897,7 +35958,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
 +    if (m_sceneState->pendingTiles()) {
          m_state.isWaitingForTiles = true;
 +#if OS(RISCOS)
-+        s_riscosTileWaitStart = MonotonicTime::now();
++        if (WTF::riscosMainThreadStatsOn())
++            s_riscosTileWaitStart = MonotonicTime::now();
 +#endif
 +    }
      scheduleUpdateLocked();
