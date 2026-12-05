@@ -915,7 +915,20 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/MathCommon.cpp web
 diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/Options.cpp webkitgtk-2.52.6/Source/JavaScriptCore/runtime/Options.cpp
 --- orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/Options.cpp
 +++ webkitgtk-2.52.6/Source/JavaScriptCore/runtime/Options.cpp
-@@ -596,9 +596,43 @@
+@@ -69,6 +69,12 @@
+ 
+ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
+ 
++#if OS(RISCOS)
++namespace WTF {
++WTF_EXPORT_PRIVATE int riscosMWCWorkers(); // NumberOfCores.cpp
++}
++#endif
++
+ namespace JSC {
+ 
+ bool useOSLogOptionHasChanged = false;
+@@ -596,9 +602,45 @@
      Options::worklistFTLLoadWeight() = 20;
  #endif
  
@@ -927,8 +940,10 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/Options.cpp webkit
 +    // waited in the queue and never reached the optimising JIT (fib(27):
 +    // 490 ms, slower than the interpreter's 340 ms; compiling in line,
 +    // 230 ms). With one core there's nothing to gain from compiling
-+    // alongside anyway.
-+    Options::useConcurrentJIT() = false;
++    // alongside anyway. With MWC's worker cores the compiler threads run
++    // there (WTF's NumberOfCores.cpp), alongside the JavaScript as
++    // elsewhere.
++    Options::useConcurrentJIT() = WTF::riscosMWCWorkers() > 0;
 +
 +    // riscos: no GC rate limiting (new in 2.46). After a few collections a
 +    // second it let the young generation grow to 8 x 32 MB before the next
@@ -960,7 +975,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/Options.cpp webkit
      Options::maximumFunctionForClosureCallInlineCandidateBytecodeCostForDFG() = 68;
      Options::maximumInliningCallerBytecodeCost() = 9912;
      Options::maximumInliningDepth() = 8;
-@@ -910,6 +944,14 @@
+@@ -910,6 +952,14 @@
      if (Options::useLOLJIT())
          Options::forceOSRExitToLLInt() = true;
  
@@ -1321,7 +1336,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/PlatformRegisters.h webkitgtk-2.5
 diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/Threading.cpp webkitgtk-2.52.6/Source/WTF/wtf/Threading.cpp
 --- orig/webkitgtk-2.52.6/Source/WTF/wtf/Threading.cpp
 +++ webkitgtk-2.52.6/Source/WTF/wtf/Threading.cpp
-@@ -66,6 +66,18 @@
+@@ -66,8 +66,25 @@
  #endif // USE(TZONE_MALLOC)
  #endif // !USE(SYSTEM_MALLOC)
  
@@ -1339,7 +1354,25 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/Threading.cpp webkitgtk-2.52.6/So
 +
  namespace WTF {
  
++#if OS(RISCOS)
++WTF_EXPORT_PRIVATE bool riscosThreadWantsWorkerCore(const char* name); // NumberOfCores.cpp
++WTF_EXPORT_PRIVATE void riscosNoteNewThread(const void* context, bool wantsWorkerCore);
++#endif
++
  // During suspend, suspend or resume should not be executed from the other threads.
+ // We use global lock instead of per thread lock.
+ // Consider the following case, there are threads A and B.
+@@ -270,6 +287,10 @@
+     {
+         MutexLocker locker(context->mutex);
+         context->ref(); // Adopted by Thread::entryPoint
++#if OS(RISCOS)
++        // riscos: whether it runs on an MWC worker core (NumberOfCores.cpp).
++        riscosNoteNewThread(context.ptr(), riscosThreadWantsWorkerCore(name.characters()));
++#endif
+         bool success = thread->establishHandle(context.get(), stackSize(threadType), qos, schedulingPolicy);
+         RELEASE_ASSERT(success);
+ 
 diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/posix/CPUTimePOSIX.cpp webkitgtk-2.52.6/Source/WTF/wtf/posix/CPUTimePOSIX.cpp
 --- orig/webkitgtk-2.52.6/Source/WTF/wtf/posix/CPUTimePOSIX.cpp
 +++ webkitgtk-2.52.6/Source/WTF/wtf/posix/CPUTimePOSIX.cpp
@@ -1423,7 +1456,29 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/posix/FileSystemPOSIX.cpp webkitg
 diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/posix/ThreadingPOSIX.cpp webkitgtk-2.52.6/Source/WTF/wtf/posix/ThreadingPOSIX.cpp
 --- orig/webkitgtk-2.52.6/Source/WTF/wtf/posix/ThreadingPOSIX.cpp
 +++ webkitgtk-2.52.6/Source/WTF/wtf/posix/ThreadingPOSIX.cpp
-@@ -190,7 +190,9 @@
+@@ -35,6 +35,10 @@
+ #if USE(PTHREADS)
+ 
+ #include <errno.h>
++#if OS(RISCOS)
++#include <stdio.h>
++#include <string.h>
++#endif
+ #include <wtf/MonotonicTime.h>
+ #include <wtf/NeverDestroyed.h>
+ #include <wtf/SafeStrerror.h>
+@@ -81,6 +85,10 @@
+ 
+ namespace WTF {
+ 
++#if OS(RISCOS)
++WTF_EXPORT_PRIVATE bool riscosNewThreadWantsWorkerCore(const void* context); // NumberOfCores.cpp
++#endif
++
+ Thread::~Thread() = default;
+ 
+ #if !OS(DARWIN)
+@@ -190,7 +198,9 @@
      }
      g_wtfConfig.isThreadSuspendResumeSignalConfigured = true;
  
@@ -1434,7 +1489,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/posix/ThreadingPOSIX.cpp webkitgt
      globalSemaphoreForSuspendResume.construct(0);
  
      // Signal handlers are process global configuration.
-@@ -231,7 +233,7 @@
+@@ -231,7 +241,7 @@
  
  void Thread::initializeCurrentThreadEvenIfNonWTFCreated()
  {
@@ -1443,7 +1498,34 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/posix/ThreadingPOSIX.cpp webkitgt
      RELEASE_ASSERT(g_wtfConfig.isThreadSuspendResumeSignalConfigured);
      sigset_t mask;
      sigemptyset(&mask);
-@@ -462,6 +464,16 @@
+@@ -316,7 +326,26 @@
+ #endif
+     if (stackSize)
+         pthread_attr_setstacksize(&attr, stackSize.value());
++#if OS(RISCOS)
++    // riscos: computing threads run on MWC's worker cores (NumberOfCores.cpp).
++    bool riscosOnWorker = riscosNewThreadWantsWorkerCore(&context);
++    if (riscosOnWorker)
++        pthread_attr_setmwc_np(&attr, 1);
++#endif
+     int error = pthread_create(&threadHandle, &attr, wtfThreadEntryPoint, &context);
++#if OS(RISCOS)
++    // A worker-core thread MWC or UnixLib can't make (a limit reached, such
++    // as with Reel's decoding threads there too) runs on core 0 instead:
++    // WebKit treats a thread it can't make as fatal (0.0.0.126; 0.0.0.124
++    // aborted at the start of a garbage collection on a video page).
++    if (error && riscosOnWorker) {
++        fprintf(stderr, "MWC: a thread couldn't be made on a worker core (%s): it runs on core 0\n", strerror(error));
++        pthread_attr_setmwc_np(&attr, 0);
++        error = pthread_create(&threadHandle, &attr, wtfThreadEntryPoint, &context);
++    }
++    if (error)
++        fprintf(stderr, "Threads: pthread_create failed: %s\n", strerror(error));
++#endif
+     pthread_attr_destroy(&attr);
+     if (error) {
+         LOG_ERROR("Failed to create pthread at entry point %p with context %p", wtfThreadEntryPoint, &context);
+@@ -462,6 +491,16 @@
      if (result != KERN_SUCCESS)
          return makeUnexpected(result);
      return { };
@@ -1460,7 +1542,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/posix/ThreadingPOSIX.cpp webkitgt
  #else
      if (!m_suspendCount) {
          targetThread.store(this);
-@@ -488,6 +500,10 @@
+@@ -488,6 +527,10 @@
  {
  #if OS(DARWIN)
      thread_resume(m_platformThread);
@@ -1471,7 +1553,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/posix/ThreadingPOSIX.cpp webkitgt
  #else
      if (m_suspendCount == 1) {
          // When allowing sigThreadSuspendResume interrupt in the signal handler by sigsuspend and SigThreadSuspendResume is actually issued,
-@@ -551,6 +567,10 @@
+@@ -551,6 +594,10 @@
          CRASH_WITH_INFO(result, KERN_SUCCESS);
      }
      return metadata.userCount * sizeof(uintptr_t);
@@ -5626,7 +5708,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/egl/PlatformDis
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp
-@@ -0,0 +1,990 @@
+@@ -0,0 +1,1013 @@
 +/*
 + * MediaPlayerPrivateReel: <video> and <audio> through reelcore (see the
 + * header). Copyright (c) 2026 Andrew Youll. BSD-2-Clause.
@@ -5659,8 +5741,30 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +#include <wtf/NeverDestroyed.h>
 +#include <wtf/text/CString.h>
 +#include <wtf/text/StringHash.h>
++#include <mutex>
++
++namespace WTF {
++WTF_EXPORT_PRIVATE int riscosMWCWorkers(); // NumberOfCores.cpp
++}
 +
 +namespace WebCore {
++
++// riscos: with MWC (and MiniBrowser$MWC not "off"), reelcore's decoding
++// threads (FFmpeg's frame and slice threads, dav1d's, swscale's, yadif's)
++// run on the worker cores; its reader thread and the rest of the web
++// task's threads stay where they are (reelcore 5.1.10-riscos25-mwc3,
++// reelcore_use_cores_decoding). Called before every open; the first call
++// decides.
++void riscosReelUseCores()
++{
++    static std::once_flag once;
++    std::call_once(once, [] {
++        if (WTF::riscosMWCWorkers() <= 0)
++            return;
++        int cores = reelcore_use_cores_decoding();
++        WTFLogAlways("reelcore: video decoding threads on MWC's worker cores (%d cores)", cores);
++    });
++}
 +
 +// The ticks: reelcore decodes inside reelcore_update(), and says how long
 +// it may be left (reelcore_idle_time). While playing, at least every 10 ms
@@ -5892,6 +5996,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    source.headers = headers.length() ? headers.data() : nullptr;
 +
 +    m_isNetwork = reelcore_is_network(location.data());
++    riscosReelUseCores();
 +    m_core = reelcore_open_source(&source, REELCORE_ASYNC | REELCORE_PAUSED);
 +    if (!m_core) {
 +        failed(MediaPlayer::NetworkState::FormatError);
@@ -6806,7 +6911,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
-@@ -0,0 +1,1707 @@
+@@ -0,0 +1,1709 @@
 +/*
 + * Copyright (C) 2026 Andrew Youll
 + *
@@ -6872,6 +6977,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +}
 +
 +namespace WebCore {
++void riscosReelUseCores(); // MediaPlayerPrivateReel.cpp
 +
 +static bool mseLogOn()
 +{
@@ -7958,6 +8064,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +
 +    ReelCoreIO videoIO { video.get(), ReelFeed::readCallback, nullptr, "matroska", "MSE video" };
 +    ReelCoreIO audioIO { audio.get(), ReelFeed::readCallback, nullptr, "matroska", "MSE sound" };
++    riscosReelUseCores(); // MediaPlayerPrivateReel.cpp
 +    m_core = reelcore_open_io(&videoIO, audio ? &audioIO : nullptr, REELCORE_ASYNC | REELCORE_PAUSED);
 +    if (!m_core) {
 +        WTFLogAlways("reelcore: couldn't open the MSE streams: %s", reelcore_last_error() ? reelcore_last_error() : "");
@@ -12753,8 +12860,13 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/NetworkProcess/soup/NetworkSession
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/Connection.cpp webkitgtk-2.52.6/Source/WebKit/Platform/IPC/Connection.cpp
 --- orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/Connection.cpp
 +++ webkitgtk-2.52.6/Source/WebKit/Platform/IPC/Connection.cpp
-@@ -26,6 +26,11 @@
+@@ -24,8 +24,16 @@
+  */
+ 
  #include "config.h"
++#if OS(RISCOS)
++#include <stdio.h>
++#endif
  #include "Connection.h"
  
 +#if OS(RISCOS)
@@ -12765,7 +12877,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/Connection.cpp webkit
  #include "Encoder.h"
  #include "GeneratedSerializers.h"
  #include "Logging.h"
-@@ -47,6 +52,10 @@
+@@ -47,6 +55,10 @@
  #include <wtf/text/WTFString.h>
  #include <wtf/threads/BinarySemaphore.h>
  
@@ -12776,7 +12888,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/Connection.cpp webkit
  #if PLATFORM(COCOA)
  #include "MachMessage.h"
  #include <CoreFoundation/CoreFoundation.h>
-@@ -74,6 +83,24 @@
+@@ -74,6 +86,24 @@
  static Lock s_connectionMapLock;
  #endif
  
@@ -12801,7 +12913,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/Connection.cpp webkit
  class Connection::SyncMessageState final : public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<SyncMessageState> {
  public:
      static Ref<SyncMessageState> getOrCreate(SerialFunctionDispatcher&);
-@@ -87,7 +114,18 @@
+@@ -87,7 +117,18 @@
  
      bool wait(Timeout timeout)
      {
@@ -12820,7 +12932,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/Connection.cpp webkit
      }
  
      // Returns true if this message will be handled on a client thread that is currently
-@@ -508,7 +546,14 @@
+@@ -508,7 +549,14 @@
              return Error::InvalidConnection;
          if (m_outgoingMessages.isEmpty())
              return Error::NoError;
@@ -12835,7 +12947,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/Connection.cpp webkit
      } while (!timeout.didTimeOut());
      return Error::Timeout;
  }
-@@ -815,7 +860,14 @@
+@@ -815,7 +863,14 @@
      }
  
      // Now wait for it to be set.
@@ -12850,7 +12962,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/Connection.cpp webkit
          // Handle any messages that are blocked on a response from us.
          bool wasMessageToWaitForAlreadyDispatched = false;
          protectedSyncState()->dispatchMessages([&](auto nameOfMessageToDispatch, uint64_t destinationOfMessageToDispatch) {
-@@ -846,7 +898,16 @@
+@@ -846,7 +901,16 @@
              return makeUnexpected(Error::InvalidConnection);
          }
  
@@ -12867,7 +12979,19 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/Connection.cpp webkit
          if (didTimeout) {
              m_waitingForMessage = nullptr;
              return makeUnexpected(Error::Timeout);
-@@ -1386,11 +1447,58 @@
+@@ -1196,6 +1260,11 @@
+ 
+ void Connection::connectionDidClose()
+ {
++#if OS(RISCOS)
++    // which path closed it: map the caller with the load offset given by
++    // this function's own address (the symbol table has both)
++    fprintf(stderr, "IPC: connection closed (called from %p; connectionDidClose is at %p)\n", __builtin_return_address(0), reinterpret_cast<void*>(&Connection::connectionDidClose));
++#endif
+     // The connection is now invalid.
+     m_isValid = false;
+     platformInvalidate();
+@@ -1386,11 +1455,58 @@
      }
  }
  
@@ -12944,7 +13068,16 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/Connection.h webkitgt
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.cpp webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.cpp
 --- orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.cpp
 +++ webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.cpp
-@@ -44,6 +44,40 @@
+@@ -24,6 +24,8 @@
+  */
+ 
+ #include "config.h"
++#include <pthread.h>
++#include <string.h>
+ #include "Connection.h"
+ 
+ #if USE(GLIB)
+@@ -44,6 +46,40 @@
  #include <wtf/SafeStrerror.h>
  #endif
  
@@ -12985,7 +13118,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
  namespace IPC {
  
  static constexpr size_t s_messageMaxSize = 4096;
-@@ -82,13 +116,520 @@
+@@ -82,14 +118,525 @@
      void setType(Type type) { m_type = type; }
  #endif // OS(ANDROID)
  
@@ -13064,7 +13197,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
 +    uint32_t users; // tasks using it
 +    uint32_t pad;
 +    uint32_t table[];
- };
++};
 +static constexpr uint32_t riscosAckMagic = 0x6b634153;
 +static const char riscosAckAreaName[] = "Strada acks";
 +static RISCOSAckArea* s_riscosAckArea;
@@ -13160,8 +13293,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
 +    int fd { -1 };
 +    void* address { nullptr };
 +    size_t size { 0 };
-+};
-+
+ };
+ 
 +static void riscosReleaseWhenOpened(RISCOSHold hold, unsigned number, MonotonicTime since)
 +{
 +    if (riscosAcknowledged(number) || MonotonicTime::now() - since > 300_s) {
@@ -13465,6 +13598,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
 +static uint32_t riscosOwnTask()
 +{
 +    static uint32_t task;
++    if (!task && WebKit::riscosMainOnWorker())
++        task = WebKit::riscosPumpTask(); // (stage 2: no Wimp SWIs here; no GTK poll word, the pump doesn't use GTK's poll)
 +    if (!task) {
 +        int handle = 0;
 +        if (!_swix(Wimp_ReadSysInfo, _IN(0) | _OUT(0), 5, &handle) && handle) {
@@ -13499,14 +13634,17 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
 +    r.r[0] = static_cast<int>(peer);
 +    if (WebCore::StradaIPC::call(WebCore::StradaIPC::Wake, r) && r.r[0] == 1)
 +        return; // its poll word set
++    if (WebKit::riscosMainOnWorker())
++        return; // (stage 2: no Wimp_SendMessage from a worker; the other task polls every 2 cs anyway)
 +    int block[5] = { 20, 0, 0, 0, messageStradaWake };
 +    _swix(Wimp_SendMessage, _INR(0, 2), 17, block, peer);
 +}
 +#endif
- 
++
  static_assert(sizeof(MessageInfo) + sizeof(AttachmentInfo) * s_attachmentMaxAmount <= s_messageMaxSize, "s_messageMaxSize is too small.");
  
-@@ -110,6 +651,12 @@
+ void Connection::platformInitialize(Identifier&& identifier)
+@@ -110,6 +657,12 @@
  
  void Connection::platformInvalidate()
  {
@@ -13519,7 +13657,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
      GUniqueOutPtr<GError> error;
      g_socket_close(m_socket.get(), &error.outPtr());
      if (error)
-@@ -173,6 +720,15 @@
+@@ -173,6 +726,15 @@
              RELEASE_ASSERT_NOT_REACHED();
          }
  #else
@@ -13535,7 +13673,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
          if (!attachmentInfo.isNull())
              attachments[attachmentIndex] = WTF::move(m_fileDescriptors[fdIndex++]);
  #endif
-@@ -188,6 +744,18 @@
+@@ -188,6 +750,18 @@
          return nullptr;
      }
  
@@ -13554,7 +13692,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
      auto handle = WebCore::SharedMemory::Handle { WTF::move(m_fileDescriptors[fdIndex]), messageInfo.bodySize() };
      auto messageBody = WebCore::SharedMemory::map(WTF::move(handle), WebCore::SharedMemory::Protection::ReadOnly);
      if (!messageBody) {
-@@ -198,6 +766,73 @@
+@@ -198,6 +772,73 @@
      return Decoder::create(messageBody->mutableSpan().first(messageInfo.bodySize()), WTF::move(attachments));
  }
  
@@ -13628,7 +13766,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
  IGNORE_CLANG_WARNINGS_BEGIN("unsafe-buffer-usage")
  static ssize_t readBytesFromSocket(GSocket* socket, Vector<uint8_t>& buffer, Vector<UnixFileDescriptor>& fileDescriptors, GCancellable* cancellable, GError** error)
  {
-@@ -254,7 +889,13 @@
+@@ -254,10 +895,29 @@
          m_fileDescriptors.shrink(0);
  
          GUniqueOutPtr<GError> error;
@@ -13642,7 +13780,33 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
          if (bytesRead < 0) {
              if (g_error_matches(error.get(), G_IO_ERROR, G_IO_ERROR_WOULD_BLOCK))
                  return;
-@@ -288,8 +929,12 @@
++#if OS(RISCOS)
++            // A failed read with errno 0 ("Success"): seen on a stage-2 web
++            // task, where the main thread is on an MWC worker core (UnixLib
++            // asked, 2026-12-03). Nothing has been read, so it is taken as
++            // "nothing to read yet", as EWOULDBLOCK would be.
++            if (error && error->domain == G_IO_ERROR && error->code == G_IO_ERROR_FAILED && strstr(error->message, "Success")) {
++                static unsigned riscosErrnoZero;
++                if (!riscosErrnoZero++ || !(riscosErrnoZero & 1023))
++                    fprintf(stderr, "IPC: reading socket %d failed with errno 0 (%u times, on %s thread %p): taken as nothing to read yet\n", g_socket_get_fd(m_socket.get()), riscosErrnoZero, isMainThread() ? "the main" : "a", reinterpret_cast<void*>(pthread_self()));
++                return;
++            }
++            fprintf(stderr, "IPC: reading socket %d: %s (code %d)%s\n", g_socket_get_fd(m_socket.get()), error ? error->message : "?", error ? error->code : 0, m_isConnected ? "" : " (not connected yet)");
++#endif
+ 
+             if (g_error_matches(error.get(), G_IO_ERROR, G_IO_ERROR_CONNECTION_CLOSED) || g_error_matches(error.get(), G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+                 connectionDidClose();
+@@ -272,6 +932,9 @@
+         }
+ 
+         if (!bytesRead) {
++#if OS(RISCOS)
++            fprintf(stderr, "IPC: socket %d read 0 bytes: the other end closed it\n", g_socket_get_fd(m_socket.get()));
++#endif
+             connectionDidClose();
+             return;
+         }
+@@ -288,8 +951,12 @@
          }
  #endif // OS(ANDROID)
  
@@ -13656,7 +13820,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
      }
  }
  
-@@ -349,6 +994,12 @@
+@@ -349,6 +1016,12 @@
              return false;
      }
  
@@ -13669,7 +13833,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
      return sendOutputMessage(WTF::move(outputMessage));
  }
  
-@@ -363,6 +1014,63 @@
+@@ -363,6 +1036,63 @@
  
      auto& messageInfo = outputMessage.messageInfo();
      const auto& attachments = outputMessage.attachments();
@@ -13867,7 +14031,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcessMain.h webk
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/RISCOSWimp.h webkitgtk-2.52.6/Source/WebKit/Shared/RISCOSWimp.h
 --- orig/webkitgtk-2.52.6/Source/WebKit/Shared/RISCOSWimp.h
 +++ webkitgtk-2.52.6/Source/WebKit/Shared/RISCOSWimp.h
-@@ -0,0 +1,311 @@
+@@ -0,0 +1,334 @@
 +/*
 + * RISCOSWimp.h - riscos-webkit: letting the other Wimp tasks run.
 + *
@@ -13897,6 +14061,29 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/RISCOSWimp.h webkitgtk-2.52
 +{
 +    static GPollFunc function; // one for the whole program (an inline function's static)
 +    return function;
++}
++
++// riscos (stage 2, 0.0.0.120, MiniBrowser$MainCore worker): WebKit's main
++// thread runs on one of MWC's worker cores, and the task's first thread
++// stays on core 0 as its Wimp pump (WebProcessMainGtk.cpp). The main thread
++// then never polls the Wimp itself (it can't: Wimp SWIs from another core
++// aren't allowed), so nothing that lets other tasks run from it does
++// anything.
++inline bool& riscosMainOnWorker()
++{
++    static bool onWorker;
++    return onWorker;
++}
++
++// riscos (stage 2, 0.0.0.121): the task's handle, read by the pump on core 0
++// (Wimp_ReadSysInfo 5, with Wimp_AddMessages for Message_StradaWake) before
++// the main thread starts on a worker, so the IPC code there needn't make
++// Wimp SWIs itself (MWC forwards them, but doesn't support them: they'd
++// run in a callback, perhaps in the middle of a Wimp filter).
++inline uint32_t& riscosPumpTask()
++{
++    static uint32_t task;
++    return task;
 +}
 +
 +// Let the other tasks have a turn, from the middle of something (a wait
@@ -14163,7 +14350,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/RISCOSWimp.h webkitgtk-2.52
 +
 +inline void riscosLetOtherTasksRun()
 +{
-+    if (!isMainThread() || !gdk_display_get_default())
++    if (riscosMainOnWorker() || !isMainThread() || !gdk_display_get_default())
 +        return;
 +    GPollFunc poll = riscosGtkPollFunction();
 +    if (!poll)
@@ -14302,7 +14489,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
          return false;
  
      if (!m_parameters.processIdentifier->toRawValue() || m_parameters.connectionIdentifier.handle.value() <= 0)
-@@ -92,6 +177,368 @@
+@@ -92,6 +177,401 @@
      return true;
  }
  
@@ -14349,6 +14536,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +}
 +namespace WebKit {
 +
++static gint riscosPollOnWorker(GPollFD*, guint numberOfFds, gint timeout);
++
 +void riscosStartTask(const char* kind, const char* taskName, int argc, char** argv)
 +{
 +    // Output from a Wimp task would open a command window: it goes to a
@@ -14382,6 +14571,14 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +        g_setenv("RISCOS_GTK_RISCOS_FONTS", "0", TRUE);
 +    g_set_application_name(taskName);
 +    gtk_init(nullptr, nullptr);
++    if (riscosMainOnWorker()) {
++        // stage 2: the main thread waits on its descriptors alone; the pump
++        // (WebProcessMainGtk.cpp) polls the Wimp and gives the desktop its
++        // turns, so no yield thread either.
++        riscosGtkPollFunction() = g_main_context_get_poll_func(nullptr);
++        g_main_context_set_poll_func(nullptr, riscosPollOnWorker);
++        return;
++    }
 +    riscosLetThreadsRunWhileWaiting();
 +    riscosStartWimpYieldThread();
 +}
@@ -14498,6 +14695,29 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +    if (result > 0)
 +        riscosNoteActivity();
 +    return result;
++}
++
++// stage 2: GLib's poll on the main thread when it runs on a worker core.
++// No Wimp here: look at the descriptors (GLib's wake-up pipe, which the
++// threads that read the IPC connections write to, among them), and if none
++// is ready sleep for up to 2 ms at a time (a futex wait with MWC: no SWIs,
++// so nothing for core 0 to serve) until GLib's timeout.
++static gint riscosPollOnWorker(GPollFD* fds, guint numberOfFds, gint timeout)
++{
++    gint64 deadline = timeout < 0 ? G_MAXINT64 : g_get_monotonic_time() + gint64(timeout) * 1000;
++    while (true) {
++        gint ready = numberOfFds ? poll(reinterpret_cast<struct pollfd*>(fds), numberOfFds, 0) : 0;
++        if (ready) {
++            if (ready > 0)
++                riscosNoteActivity();
++            return ready;
++        }
++        gint64 now = g_get_monotonic_time();
++        if (now >= deadline)
++            return 0;
++        gint64 left = deadline - now;
++        usleep(left < 2000 ? useconds_t(left) : 2000);
++    }
 +}
 +
 +void riscosLetThreadsRunWhileWaiting()
@@ -14807,7 +15027,20 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/CoordinatedGraphics/Draw
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp webkitgtk-2.52.6/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp
 --- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp
 +++ webkitgtk-2.52.6/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp
-@@ -48,12 +48,63 @@
+@@ -33,6 +33,12 @@
+ #include "IPCUtilities.h"
+ #include "ProcessExecutablePath.h"
+ #include <errno.h>
++#if OS(RISCOS)
++#include <pthread.h>
++#include <strings.h>
++#include <ucontext.h>
++#include <unistd.h>
++#endif
+ #include <fcntl.h>
+ #include <glib.h>
+ #include <sys/socket.h>
+@@ -48,12 +54,63 @@
  #include "ProcessProviderLibWPE.h"
  #endif
  
@@ -14871,7 +15104,90 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/Launcher/glib/ProcessLau
  namespace WebKit {
  
  #if OS(LINUX)
-@@ -102,7 +153,19 @@
+@@ -93,8 +150,82 @@
+     return IPC::PlatformConnectionOptions::SetCloexecOnClient | IPC::PlatformConnectionOptions::SetCloexecOnServer;
+ }
+ 
++#if OS(RISCOS)
++// The browser's watchdog (0.0.0.125). If its main loop hasn't run for 3 s
++// (a wait that doesn't poll the Wimp, such as after a web process has died),
++// it logs where the main thread is: pc, lr, sp and the code addresses on its
++// stack, with this function's own address to give the load offset (map them
++// with the build's symbols). Off with *Set MiniBrowser$Watchdog off.
++static pthread_t s_riscosMainPthread;
++static volatile gint64 s_riscosMainLoopRan;
++
++static gboolean riscosWatchdogTick(gpointer)
++{
++    s_riscosMainLoopRan = g_get_monotonic_time();
++    return G_SOURCE_CONTINUE;
++}
++
++static void* riscosWatchdogThread(void*)
++{
++    gint64 lastReport = 0;
++    while (true) {
++        usleep(1000000);
++        gint64 now = g_get_monotonic_time();
++        gint64 stuck = now - s_riscosMainLoopRan;
++        if (stuck < 3000000 || now - lastReport < 5000000)
++            continue;
++        lastReport = now;
++        mcontext_t context;
++        if (pthread_suspend_thread(s_riscosMainPthread))
++            continue;
++        pthread_get_thread_registers(s_riscosMainPthread, &context);
++        uintptr_t pc = context.gregs[15], lr = context.gregs[14], sp = context.gregs[13];
++        uintptr_t found[12];
++        unsigned count = 0;
++        uintptr_t self = reinterpret_cast<uintptr_t>(&riscosWatchdogThread);
++        // the stack's code addresses (anything within 160 MB of this code)
++        for (unsigned i = 0; i < 256 && count < 12 && sp && !(sp & 3); i++) {
++            uintptr_t word = reinterpret_cast<uintptr_t*>(sp)[i];
++            if (word > self - 0xA000000 && word < self + 0xA000000)
++                found[count++] = word;
++        }
++        pthread_resume_thread(s_riscosMainPthread);
++        char line[400];
++        int n = snprintf(line, sizeof(line), "Watchdog: the main loop hasn't run for %.1f s; main thread pc &%08x lr &%08x sp &%08x (riscosWatchdogThread is at &%08x); on its stack:", stuck / 1e6, unsigned(pc), unsigned(lr), unsigned(sp), unsigned(self));
++        for (unsigned i = 0; i < count && n < static_cast<int>(sizeof(line)) - 12; i++)
++            n += snprintf(line + n, sizeof(line) - n, " &%08x", unsigned(found[i]));
++        if (n < static_cast<int>(sizeof(line)) - 1)
++            line[n++] = '\n';
++        write(2, line, n);
++    }
++    return nullptr;
++}
++
++static void riscosStartWatchdog()
++{
++    static bool started;
++    if (started)
++        return;
++    started = true;
++    // 0.0.0.138: off unless asked for. Its always-running thread cost the
++    // browser task most of core 0 (GPU test page 2-4 fps instead of 60).
++    const char* setting = getenv("MiniBrowser$Watchdog");
++    if (!setting || strncasecmp(setting, "on", 2))
++        return;
++    s_riscosMainPthread = pthread_self();
++    s_riscosMainLoopRan = g_get_monotonic_time();
++    g_timeout_add(500, riscosWatchdogTick, nullptr);
++    pthread_t thread;
++    if (!pthread_create(&thread, nullptr, riscosWatchdogThread, nullptr))
++        pthread_detach(thread);
++}
++#endif
++
+ void ProcessLauncher::launchProcess()
+ {
++#if OS(RISCOS)
++    riscosStartWatchdog();
++#endif
+ #if ENABLE(BUBBLEWRAP_SANDBOX)
+     RELEASE_ASSERT(m_launchOptions.processType != ProcessLauncher::ProcessType::DBusProxy);
+ #endif
+@@ -102,7 +233,19 @@
      GUniquePtr<gchar> processIdentifier(g_strdup_printf("%" PRIu64, m_launchOptions.processIdentifier.toUInt64()));
  
      IPC::SocketPair webkitSocketPair = IPC::createPlatformConnection(SOCK_SEQPACKET, connectionOptions());
@@ -14891,7 +15207,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/Launcher/glib/ProcessLau
  
  #if USE(LIBWPE) && !ENABLE(BUBBLEWRAP_SANDBOX)
      if (ProcessProviderLibWPE::singleton().isEnabled()) {
-@@ -194,6 +257,23 @@
+@@ -194,6 +337,23 @@
      // must not use a child setup fuction.
      //
      // Please keep this comment in sync with the duplicate comment in XDGDBusProxy::launch.
@@ -14915,7 +15231,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/Launcher/glib/ProcessLau
      GRefPtr<GSubprocessLauncher> launcher = adoptGRef(g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_INHERIT_FDS));
      int webkitClientSocketValue = webkitSocketPair.client.release();
      g_subprocess_launcher_take_fd(launcher.get(), webkitClientSocketValue, webkitClientSocketValue);
-@@ -283,7 +363,9 @@
+@@ -283,7 +443,9 @@
      if (!m_processID)
          return;
  
@@ -15358,7 +15674,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
 --- orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
 +++ webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
-@@ -57,9 +57,94 @@
+@@ -57,9 +57,286 @@
  #include <wtf/SystemTracing.h>
  #endif
  
@@ -15370,6 +15686,11 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +#include <WebCore/CommonVM.h>
 +#include <pthread.h>
 +#include <unistd.h>
++#include <kernel.h>
++#include <swis.h>
++#include <string.h>
++#include <strings.h>
++#include <stdarg.h>
 +#endif
 +
  namespace WebKit {
@@ -15450,10 +15771,255 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +}
 +#endif
 +
++#if OS(RISCOS)
++// riscos, stage 2 (0.0.0.120, *Set MiniBrowser$MainCore worker; off by
++// default): WebKit's main thread (JavaScript, style, layout, building the
++// paint lists) runs on one of MWC's worker cores, as a thread of its own,
++// and the task's first thread stays on core 0 as its Wimp pump. Needs MWC
++// interface level 8 (0.12: the forward word, and bounded serving of
++// forwarded SWIs) and UnixLib rc13 (suspending a
++// thread on another core, for JavaScriptCore's collector).
++//
++// What runs where: the compositor, the IPC reading threads and the GL
++// threads stay on core 0 with the pump; the main thread's SWIs (sockets,
++// files) are carried out on core 0 in the task's turn, which MWC's forward
++// word (set as each one is asked for) brings round sooner.
++extern "C" int pthread_attr_setmwc_np(pthread_attr_t*, int);
++
++static int riscosMWCLevel()
++{
++    int number;
++    if (_swix(OS_SWINumberFromString, _IN(1) | _OUT(0), "MWC_Info", &number))
++        return 0;
++    _kernel_swi_regs regs;
++    memset(&regs, 0, sizeof(regs));
++    if (_kernel_swi(number, &regs, &regs) || regs.r[0] < 2 || regs.r[1] < 1)
++        return 0;
++    return regs.r[8];
++}
++
++static bool riscosWantMainOnWorker()
++{
++    const char* setting = getenv("MiniBrowser$MainCore");
++    if (!setting || strncasecmp(setting, "worker", 6) || setting[6 + strspn(setting + 6, " \t")])
++        return false;
++    const char* mwc = getenv("MiniBrowser$MWC");
++    if (mwc && !strncasecmp(mwc, "off", 3))
++        return false;
++    // level 8 (MWC 0.12): the serving of forwarded SWIs is bounded (40% of
++    // each centisecond), so the main thread's start-up, a stream of SWIs,
++    // can't keep the pump from the Wimp (the 0.0.0.120 freeze)
++    int level = riscosMWCLevel();
++    if (level < 8)
++        fprintf(stderr, "stage 2: needs MWC interface level 8 (MWC 0.12), this one is %d: the main thread stays on core 0\n", level);
++    return level >= 8;
++}
++
++// The forward word (RMA, OS_Module 6), unset before every exit this task
++// makes on purpose, so MWC never writes it once it may have gone.
++static volatile int* s_riscosForwardWord;
++
++static void riscosUnsetForwardWord()
++{
++    if (!s_riscosForwardWord)
++        return;
++    int number;
++    if (!_swix(OS_SWINumberFromString, _IN(1) | _OUT(0), "MWC_SetForwardWord", &number)) {
++        _kernel_swi_regs regs;
++        regs.r[0] = 0;
++        _kernel_swi(number, &regs, &regs);
++    }
++    s_riscosForwardWord = nullptr;
++}
++
++// The pump. Wimp_PollIdle with the forward word as a fast poll word: the
++// Wimp gives the task its turn as soon as the main thread (or another
++// thread on a worker) asks core 0 for something, and otherwise at least
++// every centisecond (null events) so the threads on core 0 (IPC readers, the
++// compositor) get their turns. Between polls the pump sleeps 1 ms at a time
++// while the task is busy, so those threads, and the SWIs MWC forwards, run;
++// it goes back to the Wimp once the task has had the processor for its
++// share (riscosWimpPollDue) or has nothing to do.
++// Stage 2's start-up and exits, timed, straight to stderr with write() (no
++// stdio lock: a thread holding it may have been stopped), so a stall shows
++// which step it was in.
++__attribute__((format(printf, 1, 2))) static void riscosStage2Note(const char* format, ...)
++{
++    static gint64 start = g_get_monotonic_time();
++    char line[200];
++    int n = snprintf(line, sizeof(line), "stage 2 [%lld ms]: ", static_cast<long long>((g_get_monotonic_time() - start) / 1000));
++    va_list arguments;
++    va_start(arguments, format);
++    n += vsnprintf(line + n, sizeof(line) - n - 1, format, arguments);
++    va_end(arguments);
++    if (n > static_cast<int>(sizeof(line)) - 2)
++        n = sizeof(line) - 2;
++    line[n++] = '\n';
++    write(2, line, n);
++}
++
++// Set once exit() has begun (an atexit handler registered after GTK's, so
++// run before its Wimp_CloseDown): the pump stops polling the Wimp then.
++static volatile bool s_riscosExiting;
++
++static void riscosStage2NoteExit()
++{
++    s_riscosExiting = true;
++    riscosStage2Note("exit() is running this task's atexit handlers");
++}
++
++static bool riscosStartMainOnWorker(int argc, char** argv);
++
++// The pump. Starts the main thread on a worker only after its first
++// Wimp_PollIdle has returned (0.0.0.122): until a task started with
++// Wimp_StartTask first polls, its starter (the browser task) is held in
++// Wimp_StartTask and the desktop with it. Returns only if the main thread
++// couldn't be started (the caller then runs it here, as without stage 2).
++static void riscosWimpPump(int argc, char** argv)
++{
++    riscosStage2Note("pump starting");
++    atexit(riscosStage2NoteExit);
++    volatile int* word = nullptr;
++    {
++        _kernel_swi_regs regs;
++        regs.r[0] = 6;
++        regs.r[3] = 4;
++        if (!_kernel_swi(OS_Module, &regs, &regs))
++            word = reinterpret_cast<volatile int*>(regs.r[2]);
++        int number;
++        if (word && !_swix(OS_SWINumberFromString, _IN(1) | _OUT(0), "MWC_SetForwardWord", &number)) {
++            *word = 0;
++            regs.r[0] = reinterpret_cast<int>(word);
++            if (_kernel_swi(number, &regs, &regs))
++                word = nullptr;
++        }
++        s_riscosForwardWord = word;
++        if (word)
++            atexit(riscosUnsetForwardWord);
++        riscosStage2Note("forward word %s", word ? "set" : "not set");
++    }
++    bool started = false;
++    static int block[64];
++    // null events and the poll word wanted, and messages (17, 18; Quit);
++    // redraw, pointer, mouse, keys, caret and acknowledgements masked (this
++    // task has no windows)
++    int mask = (1 << 1) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 8) | (1 << 11) | (1 << 12) | (1 << 19);
++    if (word)
++        mask |= (1 << 22) | (1 << 23);
++    unsigned pumps = 0, forwards = 0;
++    gint64 statsSince = g_get_monotonic_time();
++    static const bool stats = getenv("WEBKIT_POLL_STATS");
++    while (true) {
++        // the task's turn: core 0's threads and the forwarded SWIs
++        if (started) {
++            do {
++                if (word)
++                    *word = 0;
++                usleep(1000);
++            } while ((g_get_monotonic_time() < riscosActiveUntil() || (word && *word)) && !riscosWimpPollDue(10000, 50000));
++        }
++        while (s_riscosExiting)
++            usleep(10000); // (the task is ending: no more Wimp polls; the exit ends it)
++        _kernel_swi_regs regs;
++        _kernel_swi(OS_ReadMonotonicTime, &regs, &regs);
++        int now = regs.r[0];
++        regs.r[0] = mask;
++        regs.r[1] = reinterpret_cast<int>(block);
++        regs.r[2] = now + 1;
++        regs.r[3] = reinterpret_cast<int>(word);
++        gint64 pollStarted = g_get_monotonic_time();
++        _kernel_oserror* error = _kernel_swi(Wimp_PollIdle, &regs, &regs);
++        riscosReclaimVFP();
++        riscosNoteWimpPoll(pollStarted);
++        pumps++;
++        if (pumps <= 3)
++            riscosStage2Note("Wimp_PollIdle %u returned %d after %lld ms", pumps, error ? -1 : regs.r[0], static_cast<long long>((g_get_monotonic_time() - pollStarted) / 1000));
++        if (!started) {
++            if (!riscosStartMainOnWorker(argc, argv)) {
++                riscosStage2Note("the main thread couldn't be made on a worker: it runs here");
++                riscosUnsetForwardWord();
++                return;
++            }
++            started = true;
++        }
++        if (!error && regs.r[0] == 13)
++            forwards++;
++        if (!error && (regs.r[0] == 17 || regs.r[0] == 18) && block[4] == 0) { // Message_Quit
++            riscosStage2Note("Message_Quit: ending the task");
++            riscosUnsetForwardWord();
++            _exit(0);
++        }
++        if (stats && g_get_monotonic_time() - statsSince >= 5000000) {
++            fprintf(stderr, "Pump (stage 2): %u Wimp polls in 5 s, %u for the forward word\n", pumps, forwards);
++            pumps = forwards = 0;
++            statsSince = g_get_monotonic_time();
++        }
++    }
++}
++#endif
++
  class WebProcessMainGtk final: public AuxiliaryProcessMainBase<WebProcess> {
  public:
      bool platformInitialize() override
-@@ -118,6 +203,19 @@
+@@ -105,6 +382,57 @@
+     }
+ };
+ 
++#if OS(RISCOS)
++struct RISCOSMainArguments {
++    int argc;
++    char** argv;
++};
++
++static void* riscosMainThread(void* data)
++{
++    auto* arguments = static_cast<RISCOSMainArguments*>(data);
++    {
++        // where this thread's stack is, so a fault address (*MWCInfo) can be
++        // placed against it: just below the base is the guard page (an overflow)
++        pthread_attr_t attr;
++        void* base = nullptr;
++        size_t size = 0;
++        if (!pthread_getattr_np(pthread_self(), &attr)) {
++            pthread_attr_getstack(&attr, &base, &size);
++            pthread_attr_destroy(&attr);
++        }
++        int sp;
++        fprintf(stderr, "stage 2: main thread's stack &%08x-&%08x (sp &%08x)\n", static_cast<unsigned>(reinterpret_cast<uintptr_t>(base)), static_cast<unsigned>(reinterpret_cast<uintptr_t>(base) + size), static_cast<unsigned>(reinterpret_cast<uintptr_t>(&sp)));
++    }
++    int result = AuxiliaryProcessMain<WebProcessMainGtk>(arguments->argc, arguments->argv);
++    riscosStage2Note("WebKit's main thread returned %d: ending the task", result);
++    fflush(stderr);
++    riscosUnsetForwardWord();
++    _exit(result); // (UnixLib ends the task from core 0, MWC stops the threads)
++    return nullptr;
++}
++
++static bool riscosStartMainOnWorker(int argc, char** argv)
++{
++    static RISCOSMainArguments arguments;
++    arguments = { argc, argv };
++    pthread_attr_t attr;
++    pthread_attr_init(&attr);
++    // a main thread's depth for JavaScript and layout; mapped as it's made
++    pthread_attr_setstacksize(&attr, 8 * 1024 * 1024);
++    pthread_attr_setmwc_np(&attr, 1);
++    pthread_t thread;
++    int error = pthread_create(&thread, &attr, riscosMainThread, &arguments);
++    pthread_attr_destroy(&attr);
++    if (error)
++        return false;
++    pthread_detach(thread);
++    fprintf(stderr, "stage 2: WebKit's main thread runs on a worker core; this one is the Wimp pump\n");
++    return true;
++}
++
++#endif
++
+ int WebProcessMain(int argc, char** argv)
+ {
+ #if !USE(GTK4) && USE(CAIRO)
+@@ -118,6 +446,44 @@
      unsetenv("GTK_THEME");
  #endif
  
@@ -15466,7 +16032,32 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +    // so other programs don't claim too; a value already set wins, and an
 +    // older !MesaLibs or V3DRender ignores it.
 +    setenv("V3DM_RESERVE", "64", 0);
++    riscosMainOnWorker() = riscosWantMainOnWorker();
 +    riscosStartTask("Web", "WebKit web content", argc, argv);
++    if (riscosMainOnWorker()) {
++        // the task's handle and its messages, here on core 0 (RISCOSWimp.h)
++        int handle = 0;
++        if (!_swix(Wimp_ReadSysInfo, _IN(0) | _OUT(0), 5, &handle) && handle) {
++            static const int messages[] = { 0x5E6C0 /* Message_StradaWake, ConnectionGLib.cpp */, 0 };
++            _swix(Wimp_AddMessages, _IN(0), messages);
++            riscosPumpTask() = handle;
++        }
++        riscosWimpPump(argc, argv); // returns only if the main thread couldn't be made on a worker
++        riscosMainOnWorker() = false; // (as before)
++    }
++    // A test (0.0.0.125): *Set MiniBrowser$TestWebExit <seconds> makes each
++    // web process exit (0) that long after starting, as one that fails early
++    // would, to see what the browser does then.
++    if (const char* testExit = getenv("MiniBrowser$TestWebExit")) {
++        int seconds = atoi(testExit);
++        if (seconds > 0) {
++            fprintf(stderr, "test: this web process exits in %d s (MiniBrowser$TestWebExit)\n", seconds);
++            g_timeout_add_seconds(seconds, [](gpointer) -> gboolean {
++                fprintf(stderr, "test: exiting now (MiniBrowser$TestWebExit)\n");
++                exit(0);
++            }, nullptr);
++        }
++    }
 +    riscosLetOtherTasksRunDuringJavaScript();
 +#endif
 +
@@ -25441,7 +26032,32 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.cpp
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/TextureMapperLayer.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/TextureMapperLayer.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/TextureMapperLayer.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/TextureMapperLayer.cpp
-@@ -601,7 +601,13 @@
+@@ -490,11 +490,24 @@
+         return;
+     }
+ 
++#if OS(RISCOS)
++    // riscos (0.0.0.117): only when its buffer has changed. Each update of a
++    // contents layer (a video frame, a canvas, an async scrollbar repainted)
++    // commits a new buffer, so an unchanged pointer means unchanged
++    // contents. With Skia's GL context the scrollbars are such layers, and
++    // damaging them in every frame made the damage's bounding box (with an
++    // animation elsewhere) the whole window: every frame redrew all the
++    // page's tiles, about 6 times the GPU time (riscos-mesa's V3DM$Why 2,
++    // 1 Dec: 30 draws a frame against 11).
++    if (std::exchange(m_contentsLayerChanged, false) && m_contentsLayer && (!m_damageInLayerCoordinateSpace || m_damageInLayerCoordinateSpace->isEmpty()))
++        damageWholeLayer();
++#else
+     if (m_contentsLayer && (!m_damageInLayerCoordinateSpace || m_damageInLayerCoordinateSpace->isEmpty())) {
+         // Layers with content layer are fully damaged for now.
+         // FIXME: Remove that special case.
+         damageWholeLayer();
+     }
++#endif
+ 
+     TransformationMatrix transform;
+     transform.translate(options.offset.width(), options.offset.height());
+@@ -601,7 +614,13 @@
      options.textureMapper.setPatternTransform(TransformationMatrix());
  
      if (backingStore) {
@@ -25455,6 +26071,17 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/TextureM
          if (m_state.showDebugBorders)
              backingStore->drawBorder(options.textureMapper, m_state.debugBorderColor, m_state.debugBorderWidth, targetRect, transform);
          // Only draw repaint count for the main backing store.
+@@ -1454,6 +1473,10 @@
+ 
+ void TextureMapperLayer::setContentsLayer(TextureMapperPlatformLayer* platformLayer)
+ {
++#if OS(RISCOS)
++    if (platformLayer != m_contentsLayer)
++        m_contentsLayerChanged = true;
++#endif
+     m_contentsLayer = platformLayer;
+ }
+ 
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoGPU.h webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoGPU.h
 --- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoGPU.h
 +++ webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSVideoGPU.h
@@ -25995,7 +26622,133 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/html/HTMLMediaElement.cpp webkitg
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/PlatformDisplaySkia.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/PlatformDisplaySkia.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/PlatformDisplaySkia.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/PlatformDisplaySkia.cpp
-@@ -278,8 +278,94 @@
+@@ -37,6 +37,9 @@
+ #include <skia/gpu/ganesh/gl/GrGLBackendSurface.h>
+ #include <skia/gpu/ganesh/gl/GrGLDirectContext.h>
+ #include <skia/gpu/ganesh/gl/GrGLInterface.h>
++#if OS(RISCOS)
++#include <skia/gpu/ganesh/gl/GrGLAssembleInterface.h>
++#endif
+ 
+ #if USE(LIBEPOXY)
+ #include <epoxy/egl.h>
+@@ -51,6 +54,15 @@
+ #include <wtf/NeverDestroyed.h>
+ #include <wtf/ThreadSafeWeakPtr.h>
+ #include <wtf/text/StringToIntegerConversion.h>
++#if OS(RISCOS)
++#include <stdio.h>
++#include <strings.h>
++#if USE(LIBEPOXY)
++#include <epoxy/gl.h>
++#else
++#include <GLES2/gl2.h>
++#endif
++#endif
+ 
+ #if USE(LIBDRM)
+ #include <fcntl.h>
+@@ -77,10 +89,58 @@
+ #endif
+ 
+ #if !(PLATFORM(PLAYSTATION) && USE(COORDINATED_GRAPHICS))
++#if OS(RISCOS)
++// riscos: Skia's GL table is built here with each function from
++// eglGetProcAddress (libepoxy's for the core ones gives the same functions
++// in the end: riscos-mesa's, through somlink), naming any that come back
++// missing. 0.0.0.110 showed Skia's own table (MakeEpoxyEGL) failing its
++// validate() on the Pi (GLES 3.1, Mesa 26.1.6, V3D 4.2), so Skia had no GPU
++// context and tiles were painted by the processor.
++//
++// 0.0.0.111 named them: riscos-mesa (!MesaLibs 20.3.5-26/27test7)
++// advertises GL_EXT_clear_texture and GL_EXT_multi_draw_indirect but gives
++// no glClearTex[Sub]ImageEXT or glMultiDraw{Arrays,Elements}IndirectEXT,
++// and Skia refuses a GL that names an extension without its functions. So
++// an extension whose functions are missing is taken out of Skia's list
++// (Skia uses both only as optional shortcuts), and Skia gets its context.
++// Reported to riscos-mesa.
++static GrGLFuncPtr riscosSkiaGetProc(void*, const char name[])
++{
++    auto function = reinterpret_cast<GrGLFuncPtr>(eglGetProcAddress(name));
++    if (!function)
++        fprintf(stderr, "GPU: Skia: no %s from eglGetProcAddress\n", name);
++    return function;
++}
++
++static sk_sp<const GrGLInterface> riscosSkiaGLInterface()
++{
++    auto interface = GrGLMakeAssembledInterface(nullptr, riscosSkiaGetProc);
++    if (!interface)
++        return interface;
++    auto* fixable = const_cast<GrGLInterface*>(interface.get());
++    auto& functions = fixable->fFunctions;
++    auto drop = [&](const char* extension) {
++        if (fixable->fExtensions.has(extension) && fixable->fExtensions.remove(extension))
++            fprintf(stderr, "GPU: Skia: %s left out (its functions are missing)\n", extension);
++    };
++    if (!functions.fClearTexImage || !functions.fClearTexSubImage) {
++        drop("GL_EXT_clear_texture");
++        drop("GL_ARB_clear_texture");
++    }
++    if (!functions.fMultiDrawArraysIndirect || !functions.fMultiDrawElementsIndirect) {
++        drop("GL_EXT_multi_draw_indirect");
++        drop("GL_ARB_multi_draw_indirect");
++    }
++    return interface;
++}
++#endif
++
+ static sk_sp<const GrGLInterface> skiaGLInterface()
+ {
+     static NeverDestroyed<sk_sp<const GrGLInterface>> grGLInterface {
+-#if USE(LIBEPOXY)
++#if OS(RISCOS)
++        riscosSkiaGLInterface()
++#elif USE(LIBEPOXY)
+         GrGLInterfaces::MakeEpoxyEGL()
+ #else
+         GrGLInterfaces::MakeEGL()
+@@ -258,8 +318,27 @@
+     explicit SkiaGLContext(PlatformDisplay& display)
+     {
+         auto glContext = GLContext::createOffscreen(display);
++#if OS(RISCOS)
++        // riscos: say which step refuses Skia a GPU context (0.0.0.110)
++        if (!glContext) {
++            fprintf(stderr, "GPU: Skia: no offscreen GL context (EGL error 0x%x)\n", eglGetError());
++            return;
++        }
++        if (!glContext->makeContextCurrent()) {
++            fprintf(stderr, "GPU: Skia: its offscreen GL context can't be made current (EGL error 0x%x)\n", eglGetError());
++            return;
++        }
++        auto interface = skiaGLInterface();
++        if (!interface) {
++            fprintf(stderr, "GPU: Skia: no GL interface (GL version \"%s\")\n", reinterpret_cast<const char*>(glGetString(GL_VERSION)));
++            return;
++        }
++        if (!interface->validate())
++            fprintf(stderr, "GPU: Skia: its GL interface doesn't validate (standard %d, GL version \"%s\")\n", int(interface->fStandard), reinterpret_cast<const char*>(glGetString(GL_VERSION)));
++#else
+         if (!glContext || !glContext->makeContextCurrent())
+             return;
++#endif
+ 
+         // FIXME: add GrContextOptions, shader cache, etc.
+         GrContextOptions options;
+@@ -269,6 +348,11 @@
+             m_skiaGrContext = WTF::move(grContext);
+             m_sampleCount = initializeMSAASampleCount(m_skiaGrContext.get());
+         }
++#if OS(RISCOS)
++        else
++            fprintf(stderr, "GPU: Skia: GrDirectContexts::MakeGL refused (GL version \"%s\", renderer \"%s\")\n",
++                reinterpret_cast<const char*>(glGetString(GL_VERSION)), reinterpret_cast<const char*>(glGetString(GL_RENDERER)));
++#endif
+     }
+ 
+     std::unique_ptr<GLContext> m_skiaGLContext WTF_GUARDED_BY_LOCK(m_lock);
+@@ -278,8 +362,132 @@
  };
  #endif
  
@@ -26031,6 +26784,19 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/PlatformDi
 +    static int state = -1; // -1 not yet, 0 no, 1 yes
 +    if (state >= 0 || s_riscosProbing)
 +        return state != 0;
++    // riscos (0.0.0.114): GPU tile painting only on request
++    // (MiniBrowser$GPUPaint on). With Skia's context made, even with tiles
++    // painted by the processor, every frame the compositor drew cost the
++    // GPU about 6 times as long (GPU test page, 1 Dec: 400 render jobs
++    // 2.0 s in 5 s against 944 jobs 0.74 s without it), and the web task
++    // waited for them: 48-50 moving-box frames a second against 54.
++    // ("on" in any case, with or without trailing spaces: *Set keeps them)
++    if (const char* paint = getenv("MiniBrowser$GPUPaint"); !paint || strncasecmp(paint, "on", 2) || paint[2 + strspn(paint + 2, " \t")]) {
++        state = 0;
++        s_skiaGLContext = nullptr;
++        fprintf(stderr, "GPU: tiles are painted by the processor and put together by the GPU (MiniBrowser$GPUPaint on: painted by the GPU)\n");
++        return false;
++    }
 +    s_riscosProbing = true;
 +    bool result = false;
 +    unsigned texture = 0;
@@ -26049,21 +26815,45 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/PlatformDi
 +        BinarySemaphore done;
 +        Thread::create("Skia probe"_s, [&display, texture, &result, &done] {
 +            s_riscosProbing = true;
-+            if (auto* other = display.skiaGLContext(); other && other->makeContextCurrent()) {
++            // Each step says how it went (0.0.0.109), so a "can't share"
++            // names what refused: riscos-mesa's own two-thread test shares
++            // textures both ways on the Pi (sharetest, 30 Nov).
++            auto* other = display.skiaGLContext();
++            if (!other)
++                fprintf(stderr, "GPU: Skia probe: the second thread got no GL context\n");
++            else if (!other->makeContextCurrent())
++                fprintf(stderr, "GPU: Skia probe: the second thread's context can't be made current (EGL error 0x%x)\n", eglGetError());
++            else {
++                fprintf(stderr, "GPU: Skia probe: second context current; texture %u is %sa texture there (GL error 0x%x)\n", texture, glIsTexture(texture) ? "" : "not ", glGetError());
++                auto* grContext = display.skiaGrContext();
++                if (!grContext)
++                    fprintf(stderr, "GPU: Skia probe: Skia made no GPU context on the second thread\n");
 +                GrGLTextureInfo info;
 +                info.fTarget = GL_TEXTURE_2D;
 +                info.fID = texture;
 +                info.fFormat = GL_RGBA8;
 +                auto backendTexture = GrBackendTextures::MakeGL(64, 64, skgpu::Mipmapped::kNo, info);
-+                auto surface = SkSurfaces::WrapBackendTexture(display.skiaGrContext(), backendTexture, kTopLeft_GrSurfaceOrigin, 0, kRGBA_8888_SkColorType, SkColorSpace::MakeSRGB(), nullptr);
++                auto surface = grContext ? SkSurfaces::WrapBackendTexture(grContext, backendTexture, kTopLeft_GrSurfaceOrigin, 0, kRGBA_8888_SkColorType, SkColorSpace::MakeSRGB(), nullptr) : nullptr;
++                if (grContext && !surface)
++                    fprintf(stderr, "GPU: Skia probe: Skia wouldn't wrap the texture as a surface (RGBA8 %s renderable, GL error 0x%x)\n",
++                        grContext->colorTypeSupportedAsSurface(kRGBA_8888_SkColorType) ? "is" : "isn't", glGetError());
++                else if (surface && !surface->getCanvas())
++                    fprintf(stderr, "GPU: Skia probe: the surface has no canvas\n");
 +                if (surface && surface->getCanvas()) {
 +                    surface->getCanvas()->clear(SK_ColorWHITE);
-+                    if (auto* grContext = display.skiaGrContext())
-+                        grContext->flushAndSubmit(surface.get(), GrSyncCpu::kYes);
++                    grContext->flushAndSubmit(surface.get(), GrSyncCpu::kYes);
++                    fprintf(stderr, "GPU: Skia probe: drew into the shared texture (GL error 0x%x)\n", glGetError());
 +                    result = true;
 +                }
 +            }
 +            // its context kept, current to it: nothing to tidy away
++            // (STRADA_SKIA_PROBE release, 0.0.0.115 test: let it go, in
++            // case a context left current on an idle thread costs the
++            // compositor's frames)
++            if (const char* probe = getenv("STRADA_SKIA_PROBE"); probe && !strncasecmp(probe, "release", 7)) {
++                eglMakeCurrent(eglGetCurrentDisplay(), EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
++                fprintf(stderr, "GPU: Skia probe: its context released (STRADA_SKIA_PROBE release)\n");
++            }
 +            done.signal(); // result, done and texture aren't touched after this
 +            BinarySemaphore never;
 +            never.wait();
@@ -26071,7 +26861,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/PlatformDi
 +        done.wait();
 +        context->makeContextCurrent();
 +        glDeleteTextures(1, &texture);
-+    }
++    } else
++        fprintf(stderr, "GPU: Skia probe: %s\n", context ? "the first thread's context can't be made current" : "the first thread got no GL context for Skia");
 +    state = result ? 1 : 0;
 +    s_riscosProbing = false;
 +    fprintf(stderr, "GPU: %s\n", result ? "Skia's contexts share textures: tiles are painted by the GPU" : "Skia's contexts can't share textures: tiles are painted by the processor, put together by the GPU");
@@ -35965,3 +36756,372 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
      scheduleUpdateLocked();
  }
  
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/egl/GLContext.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/egl/GLContext.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/egl/GLContext.cpp
++++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/egl/GLContext.cpp
+@@ -37,8 +37,66 @@
+ #include <GLES2/gl2ext.h>
+ #endif
+ 
++#if OS(RISCOS)
++#include <pthread.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <time.h>
++#endif
++
+ namespace WebCore {
+ 
++#if OS(RISCOS)
++// riscos, WEBKIT_POLL_STATS (0.0.0.115): how often each thread switches GL
++// context (eglMakeCurrent), every 5 s of that thread's switching. Finding
++// why compositor frames cost the GPU 6 times as long once Skia's context
++// exists (1 Dec).
++static void riscosCountMakeCurrent()
++{
++    static int on = -1;
++    if (on < 0)
++        on = getenv("WEBKIT_POLL_STATS") ? 1 : 0;
++    if (!on)
++        return;
++    struct Slot { pthread_t thread; unsigned count; double since; };
++    static Slot slots[16];
++    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    double now = ts.tv_sec + ts.tv_nsec / 1e9;
++    pthread_t self = pthread_self();
++    pthread_mutex_lock(&lock);
++    Slot* slot = nullptr;
++    for (auto& s : slots) {
++        if (s.count && pthread_equal(s.thread, self)) {
++            slot = &s;
++            break;
++        }
++    }
++    if (!slot) {
++        for (auto& s : slots) {
++            if (!s.count) {
++                slot = &s;
++                slot->thread = self;
++                slot->since = now;
++                break;
++            }
++        }
++    }
++    if (slot) {
++        slot->count++;
++        if (now - slot->since >= 5) {
++            char name[32] = "";
++            pthread_getname_np(self, name, sizeof(name));
++            fprintf(stderr, "GL: %u context switches in %.1f s on thread \"%s\"\n", slot->count - 1, now - slot->since, name);
++            slot->count = 1;
++            slot->since = now;
++        }
++    }
++    pthread_mutex_unlock(&lock);
++}
++#endif
++
+ WTF_MAKE_TZONE_ALLOCATED_IMPL(GLContext);
+ 
+ const char* GLContext::errorString(int statusCode)
+@@ -407,6 +465,9 @@
+         context->unmakeCurrentImpl();
+ 
+     auto display = m_display.get();
++#if OS(RISCOS)
++    riscosCountMakeCurrent();
++#endif
+     if (display && eglMakeCurrent(display->eglDisplay(), m_surface, m_surface, m_context)) {
+         didMakeContextCurrent();
+         return true;
+diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/NumberOfCores.cpp webkitgtk-2.52.6/Source/WTF/wtf/NumberOfCores.cpp
+--- orig/webkitgtk-2.52.6/Source/WTF/wtf/NumberOfCores.cpp
++++ webkitgtk-2.52.6/Source/WTF/wtf/NumberOfCores.cpp
+@@ -38,10 +38,27 @@
+ #include <sys/syspage.h>
+ #elif OS(WINDOWS)
+ #include <windows.h>
++#elif OS(RISCOS)
++#include <algorithm>
++#include <cstring>
++#include <kernel.h>
++#include <pthread.h>
++#include <strings.h>
++#include <swis.h>
+ #endif
+ 
+ namespace WTF {
+ 
++#if OS(RISCOS)
++// riscos: declared where they're used (Threading.cpp, ThreadingPOSIX.cpp,
++// JavaScriptCore's Options.cpp), not in a header: NumberOfCores.h is in
++// most of JavaScriptCore.
++WTF_EXPORT_PRIVATE int riscosMWCWorkers();
++WTF_EXPORT_PRIVATE bool riscosThreadWantsWorkerCore(const char* name);
++WTF_EXPORT_PRIVATE void riscosNoteNewThread(const void* context, bool wantsWorkerCore);
++WTF_EXPORT_PRIVATE bool riscosNewThreadWantsWorkerCore(const void* context);
++#endif
++
+ int numberOfProcessorCores()
+ {
+     const int defaultIfUnavailable = 1;
+@@ -75,6 +92,10 @@
+ #elif OS(QNX)
+     int numCpuQNX = _syspage_ptr->num_cpu;
+     s_numberOfCores = numCpuQNX < 0 ? defaultIfUnavailable : numCpuQNX;
++#elif OS(RISCOS)
++    // riscos: core 0 and MWC's worker cores (the threads that ask for one
++    // run there: riscosThreadWantsWorkerCore). Without MWC, one.
++    s_numberOfCores = riscosMWCWorkers() + defaultIfUnavailable;
+ #elif OS(WINDOWS)
+     UNUSED_PARAM(defaultIfUnavailable);
+     SYSTEM_INFO sysInfo;
+@@ -87,6 +108,108 @@
+     return s_numberOfCores;
+ }
+ 
++#if OS(RISCOS)
++
++// riscos: MWC_Info (found by name: its SWI chunk isn't allocated yet) gives
++// r1 the worker cores and r8 the interface level. UnixLib makes threads
++// that ask for it (pthread_attr_setmwc_np) on those cores with MWC 0.02
++// or later loaded (r0 = 2), which is checked as UnixLib checks it.
++// MiniBrowser$MWC "off" keeps every thread on core 0.
++int riscosMWCWorkers()
++{
++    static int s_workers = -1;
++    if (s_workers >= 0)
++        return s_workers;
++    int workers = 0;
++    const char* setting = getenv("MiniBrowser$MWC");
++    // "off", in any case, with or without trailing spaces (*Set leaves any
++    // spaces typed after the value in it).
++    bool off = setting && !strncasecmp(setting, "off", 3) && !setting[3 + strspn(setting + 3, " \t")];
++    if (!off) {
++        int number;
++        _kernel_swi_regs regs;
++        memset(&regs, 0, sizeof(regs));
++        if (!_swix(OS_SWINumberFromString, _IN(1) | _OUT(0), "MWC_Info", &number)
++            && !_kernel_swi(number, &regs, &regs)
++            && regs.r[0] >= 2 && regs.r[8] >= 1 && (regs.r[6] == 0 || regs.r[6] == 1) && regs.r[1] >= 1)
++            workers = std::min(regs.r[1], 7);
++    }
++    s_workers = workers;
++    if (workers)
++        SAFE_FPRINTF(stderr, "MWC: %d worker cores\n", workers);
++    return workers;
++}
++
++// riscos: threads that do only computing (no Wimp, few SWIs: those an MWC
++// thread makes are carried out on core 0 in the task's turn), and that no
++// other thread suspends (UnixLib can't suspend a thread on a worker core,
++// and JavaScriptCore suspends only threads that run JavaScript):
++//   the JIT's compiler threads (with the JIT compiling alongside
++//     the JavaScript: Options.cpp),
++//   the garbage collector's marking helpers,
++//   Skia's CPU painting threads (when tiles are painted by the CPU),
++//   CSS filters' parallel jobs (blur, lighting: ParallelJobs),
++//   Web Audio's convolution reverb (0.0.0.118).
++// Not the collector's own thread (it suspends the JavaScript thread on
++// core 0), the compositor, the network and IPC threads, Reelcore, or
++// threads that run a GLib main loop. WEBKIT_MWC_THREADS, a comma-separated
++// list of the beginnings of thread names, replaces the list (testing).
++bool riscosThreadWantsWorkerCore(const char* name)
++{
++    static const char* const defaults = "JIT Worklist Helper Thread,Heap Helper Thread,SkiaCPUWorker,Parallel worker,convolution background thread";
++    if (!name || !*name || !riscosMWCWorkers())
++        return false;
++    const char* list = getenv("WEBKIT_MWC_THREADS");
++    if (!list)
++        list = defaults;
++    while (*list) {
++        const char* end = strchr(list, ',');
++        size_t length = end ? static_cast<size_t>(end - list) : strlen(list);
++        if (length && !strncmp(name, list, length))
++            return true;
++        if (!end)
++            break;
++        list = end + 1;
++    }
++    return false;
++}
++
++// riscos: Thread::create (Threading.cpp) decides from the new thread's
++// name, and establishHandle (ThreadingPOSIX.cpp), which can't see the name,
++// asks with the same context before pthread_create.
++static pthread_mutex_t s_newThreadsLock = PTHREAD_MUTEX_INITIALIZER;
++static const void* s_newThreads[16];
++
++void riscosNoteNewThread(const void* context, bool wantsWorkerCore)
++{
++    if (!wantsWorkerCore)
++        return;
++    pthread_mutex_lock(&s_newThreadsLock);
++    for (auto& slot : s_newThreads) {
++        if (!slot) {
++            slot = context;
++            break;
++        }
++    }
++    pthread_mutex_unlock(&s_newThreadsLock);
++}
++
++bool riscosNewThreadWantsWorkerCore(const void* context)
++{
++    bool found = false;
++    pthread_mutex_lock(&s_newThreadsLock);
++    for (auto& slot : s_newThreads) {
++        if (slot == context) {
++            slot = nullptr;
++            found = true;
++            break;
++        }
++    }
++    pthread_mutex_unlock(&s_newThreadsLock);
++    return found;
++}
++#endif
++
+ #if OS(DARWIN)
+ int numberOfPhysicalProcessorCores()
+ {
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/TextureMapperLayer.h webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/TextureMapperLayer.h
+--- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/TextureMapperLayer.h
++++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/TextureMapperLayer.h
+@@ -221,6 +221,11 @@
+     WeakPtr<TextureMapperLayer> m_effectTarget;
+     TextureMapperBackingStore* m_backingStore { nullptr };
+     TextureMapperPlatformLayer* m_contentsLayer { nullptr };
++#if OS(RISCOS)
++    // riscos: the contents layer was set to another buffer since the damage
++    // was last collected (TextureMapperLayer.cpp, collectDamageSelf).
++    bool m_contentsLayerChanged { true };
++#endif
+     std::unique_ptr<TextureMapperFlattenedLayer> m_flattenedLayer;
+     float m_currentOpacity { 1.0 };
+     FilterOperations m_currentFilters;
+diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcess.cpp webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcess.cpp
+--- orig/webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcess.cpp
++++ webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcess.cpp
+@@ -24,6 +24,13 @@
+  */
+ 
+ #include "config.h"
++#if OS(RISCOS)
++#include <stdio.h>
++#include <stdlib.h>
++#include <strings.h>
++#include <unistd.h>
++#include <kernel.h>
++#endif
+ #include "AuxiliaryProcess.h"
+ 
+ #include "AuxiliaryProcessCreationParameters.h"
+@@ -72,6 +79,9 @@
+ 
+ void AuxiliaryProcess::didClose(IPC::Connection&)
+ {
++#if OS(RISCOS)
++    fprintf(stderr, "IPC: the connection to the browser closed: this process's run loop stops\n");
++#endif
+ // Stop the run loop for GTK and WPE to ensure a normal exit, since we need
+ // atexit handlers to be called to cleanup resources like EGL displays.
+ #if PLATFORM(GTK) || PLATFORM(WPE)
+@@ -136,8 +146,95 @@
+ {
+ }
+ 
++#if OS(RISCOS)
++// 0.0.0.141 (a test of Strada's close lock, 4 Dec): MiniBrowser$ChildExit.
++// The browser ends the web and network tasks together (a Quit each), so
++// they run their atexit handlers at the same time, switching between them,
++// and the lock came during those (most are Mesa's). This handler is
++// registered once the task is connected, after Mesa's, so it runs before
++// them:
++//   serial  wait (polling the Wimp) until no other of Strada's tasks is
++//           exiting, so the two run their handlers one after the other
++//   quick   _exit: none of the handlers registered before this one run
++// Whether a Wimp task with this handle is running (TaskManager_EnumerateTasks).
++static bool riscosTaskExists(unsigned handle)
++{
++    _kernel_swi_regs r;
++    int buf[64];
++    r.r[0] = 0;
++    do {
++        r.r[1] = (int) buf;
++        r.r[2] = sizeof buf;
++        if (_kernel_swi(0x42681, &r, &r))
++            return true; // can't tell: assume it's still there
++        for (int* p = buf; p + 4 <= (int*) r.r[1]; p += 4) {
++            if ((unsigned) p[0] == handle)
++                return true;
++        }
++    } while (r.r[0] >= 0);
++    return false;
++}
++
++static void riscosChildExitTurn()
++{
++    const char* mode = getenv("MiniBrowser$ChildExit");
++    if (!mode)
++        return;
++    if (!strncasecmp(mode, "quick", 5)) {
++        fprintf(stderr, "Exit: leaving at once (MiniBrowser$ChildExit quick)\n");
++        fflush(nullptr);
++        _exit(EXIT_SUCCESS);
++    }
++    if (strncasecmp(mode, "serial", 6))
++        return;
++    _kernel_swi_regs r;
++    r.r[0] = 5;
++    unsigned self = _kernel_swi(0x400F2, &r, &r) ? 0 : (unsigned) r.r[0]; // Wimp_ReadSysInfo 5
++    r.r[0] = 0;
++    _kernel_swi(0x42, &r, &r); // OS_ReadMonotonicTime
++    unsigned start = (unsigned) r.r[0];
++    int polls = 0;
++    for (;;) {
++        char value[16] = { };
++        r.r[0] = (int) "Strada$ExitTurn";
++        r.r[1] = (int) value;
++        r.r[2] = sizeof value - 1;
++        r.r[3] = 0;
++        r.r[4] = 3;
++        unsigned owner = 0;
++        if (!_kernel_swi(0x23, &r, &r)) // OS_ReadVarVal
++            owner = (unsigned) strtoul(value, nullptr, 16);
++        bool free = !owner || owner == self;
++        if (!free)
++            free = !riscosTaskExists(owner);
++        r.r[0] = 0;
++        _kernel_swi(0x42, &r, &r);
++        if (free || (unsigned) r.r[0] - start > 1500) {
++            snprintf(value, sizeof value, "%X", self);
++            r.r[0] = (int) "Strada$ExitTurn";
++            r.r[1] = (int) value;
++            r.r[2] = strlen(value);
++            r.r[3] = 0;
++            r.r[4] = 0;
++            _kernel_swi(0x24, &r, &r); // OS_SetVarVal
++            fprintf(stderr, "Exit: this task's turn to exit (waited %u cs, %d polls; MiniBrowser$ChildExit serial)\n", (unsigned) r.r[0] - start, polls);
++            return;
++        }
++        int block[64];
++        r.r[0] = 0xE3972; // null events (and the reasons that can't be masked); messages masked
++        r.r[1] = (int) block;
++        _kernel_swi(0x400C7, &r, &r); // Wimp_Poll
++        polls++;
++    }
++}
++#endif
++
+ void AuxiliaryProcess::initializeConnection(IPC::Connection* connection)
+ {
++#if OS(RISCOS)
++    if (getenv("MiniBrowser$ChildExit"))
++        atexit(riscosChildExitTurn);
++#endif
+ #if OS(LINUX) && USE(GLIB)
+     // When bubblewrap sandbox is used isInsideFlatpak() also returns true in the web process.
+     if (isInsideFlatpak())

@@ -20,6 +20,12 @@ In this build:
    *Set MiniBrowser$GPU off before starting turns the GPU off (the old
    default); *Set MiniBrowser$GPU always puts every page through it. The
    Log's "GPU:" line says which. Test.gpu, from the test page, times it.
+ - Tiles are painted by the processor. *Set MiniBrowser$GPUPaint on before
+   starting has the GPU paint them too (slower on a Pi 4 for now).
+ - Multicore: with MWC loaded, the JavaScript compiler's and garbage
+   collector's helper threads, painting and video decoding run on the
+   other cores. *Set MiniBrowser$MWC off before starting keeps them all on
+   the first core.
  - The StradaIPC module (in !Strada, loaded by !Run): a video's frames go
    from the web task straight into the overlay, shown at the next vsync,
    without passing through the browser task; and Strada's tasks wake one

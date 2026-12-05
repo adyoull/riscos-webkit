@@ -54,7 +54,7 @@ if [ "${SPLIT:-0}" = 1 ]; then
   cp "$B/split/Code" "$A/Code,ffd"
   cp "$B/split/Data" "$A/Data,ffd"
   L=package/minibrowser/split
-  "$TC/bin/arm-riscos-gnueabihf-gcc" -O2 -marm -mfloat-abi=soft -mfpu=vfp -ffreestanding -fno-builtin -nostdlib -fno-pic -Wall -Wextra -Werror -c "$L/loader.c" -o "$T/loader.o"
+  "$TC/bin/arm-riscos-gnueabihf-gcc" -O2 -marm -mfloat-abi=soft -mfpu=vfp -ffreestanding -fno-builtin -nostdlib -fno-pic -Wall -Wextra -Werror ${LOADER_CFLAGS:-} -c "$L/loader.c" -o "$T/loader.o"
   "$TC/bin/arm-riscos-gnueabihf-as" -o "$T/head.o" "$L/head.s"
   "$TC/bin/arm-riscos-gnueabihf-ld" -T "$L/loader.ld" -o "$T/loader.elf" "$T/head.o" "$T/loader.o"
   "$TC/bin/arm-riscos-gnueabihf-objcopy" -O binary -j .text "$T/loader.elf" "$A/MiniBrowser,ff8"

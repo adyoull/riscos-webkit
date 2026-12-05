@@ -6,7 +6,7 @@ SECTIONS
   . = 0x8000;
   .text : { *(.head) *(.text .text.*) *(.rodata .rodata.*) *(.data .data.*) }
   . = ALIGN(8);
-  .bss : { *(.bss .bss.*) *(COMMON) }
+  .bss : { bss_start = .; *(.bss .bss.*) *(COMMON) . = ALIGN(4); bss_end = .; }
   loader_end = .;
   ASSERT(loader_end < 0x18000, "the loader is too big")
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.comment) *(.ARM.attributes) *(.note*) }

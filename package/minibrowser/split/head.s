@@ -43,6 +43,15 @@ got_address:
 	.word	0			@ +&40 SOManager: this task's client
 	.word	0			@ +&44 (SOManager's workspace is 20 bytes)
 start:
+@ 0.0.0.145: clear the loader's .bss (it isn't in the file, and the slot
+@ holds what the last program left there: its flags and counts, read as
+@ set, reset the code area's user count at random, 4-5 Dec)
+	ldr	r0, =bss_start
+	ldr	r1, =bss_end
+	mov	r2, #0
+1:	cmp	r0, r1
+	strlo	r2, [r0], #4
+	blo	1b
 	ldr	sp, =stack_top
 	bl	loader_main		@ returns the entry point in r0
 	mov	r4, r0
@@ -63,10 +72,19 @@ split_exit:
 	mov	r5, r1
 	mov	r6, r2
 	ldr	sp, =stack_top
+	mov	r0, r6
 	bl	loader_exit
 	mov	r0, r4
 	mov	r1, r5
-	bx	r6
+	cmp	r6, #0
+	bxne	r6
+@ r2 = 0 (riscos-unixlib-web web30): UnixLib's leave-at-once path (an exit
+@ within the exit), which has no SharedUnixLibrary routine to go to: OS_Exit
+@ with "ABEX" and r1 as the return code.
+	mov	r2, r5
+	ldr	r1, =0x58454241		@ "ABEX"
+	mov	r0, #0
+	swi	0x11			@ OS_Exit
 
 @ unsigned os_getenv (void): the end of the application slot
 	.global	os_getenv
@@ -134,6 +152,86 @@ os_dynamic_area:
 	stmia	r9, {r0-r8}
 	mov	r0, r12
 	pop	{r4-r9, pc}
+
+@ const void *os_enumerate_tasks (unsigned regs[3]): r0-r2 in and out
+@ (TaskManager_EnumerateTasks); 0, or the error
+	.global	os_enumerate_tasks
+os_enumerate_tasks:
+	push	{r4, lr}
+	mov	r4, r0
+	ldmia	r4, {r0-r2}
+	swi	0x62681			@ XTaskManager_EnumerateTasks
+	movvs	r12, r0
+	movvc	r12, #0
+	stmia	r4, {r0-r2}
+	mov	r0, r12
+	pop	{r4, pc}
+
+@ int os_trace_open (const char *name): the file opened for update with
+@ its pointer at the end, or 0 (LOADER_TRACE)
+	.global	os_trace_open
+os_trace_open:
+	push	{r4, lr}
+	mov	r1, r0
+	mov	r4, r1
+	mov	r0, #0xCC		@ open for update; error if absent (as UnixLib)
+	swi	0x2000D			@ XOS_Find
+	movvs	r0, #0
+	cmp	r0, #0
+	bne	1f
+	mov	r1, r4
+	mov	r0, #0x8C		@ absent: create it
+	swi	0x2000D
+	movvs	r0, #0
+	cmp	r0, #0
+	popeq	{r4, pc}
+1:
+	mov	r4, r0
+	mov	r1, r0
+	mov	r0, #2
+	swi	0x20009			@ XOS_Args 2: the extent
+	mov	r0, #1
+	mov	r1, r4
+	swi	0x20009			@ XOS_Args 1: the pointer to it
+	mov	r0, r4
+	pop	{r4, pc}
+
+@ void os_trace_write (int handle, const char *text, unsigned bytes)
+	.global	os_trace_write
+os_trace_write:
+	push	{r4, lr}
+	mov	r3, r2
+	mov	r2, r1
+	mov	r1, r0
+	mov	r0, #2			@ OS_GBPB 2: write at the pointer
+	swi	0x2000C
+	pop	{r4, pc}
+
+@ unsigned os_read_var (const char *var, char *to, unsigned size): its
+@ length, or 0
+	.global	os_read_var
+os_read_var:
+	push	{r4, lr}
+	mov	r3, #0
+	mov	r4, #3			@ expanded to a string
+	swi	0x20023			@ XOS_ReadVarVal
+	movvs	r0, #0
+	movvc	r0, r2
+	pop	{r4, pc}
+
+@ unsigned os_task (void): the Wimp task handle paged in, or 0
+	.global	os_task
+os_task:
+	mov	r0, #5
+	swi	0x600F2			@ XWimp_ReadSysInfo 5
+	movvs	r0, #0
+	bx	lr
+
+@ unsigned os_monotonic (void): OS_ReadMonotonicTime
+	.global	os_monotonic
+os_monotonic:
+	swi	0x42			@ OS_ReadMonotonicTime
+	bx	lr
 
 @ void os_synchronise (void *start, void *end)
 	.global	os_synchronise

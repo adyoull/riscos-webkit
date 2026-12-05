@@ -25,7 +25,9 @@
    A task adds itself at +16 here. It takes itself off, and the last one
    removes the area, as it exits: riscos-unixlib-web (W23) leaves through
    the routine at &8004 (head.s). A task that dies without exiting stays
-   counted, and the area stays (and is used again by the next start).
+   counted, and the area stays (and is used again by the next start);
+   from 0.0.0.130 the first task of the next start finds none of the
+   program's tasks running and takes such counts as stale.
 
    Freestanding C: no library. Copyright (c) 2026 Andrew Youll. MIT licence.  */
 
@@ -39,7 +41,9 @@ extern void os_close (int handle);
 extern u32 os_extent (int handle);
 extern const void *os_read (int handle, void *to, u32 bytes, u32 offset);
 extern const void *os_dynamic_area (u32 regs[9]);
+extern const void *os_enumerate_tasks (u32 regs[3]);
 extern void os_synchronise (void *start, void *end);
+extern u32 os_task (void);
 extern void os_error (const void *block) __attribute__ ((noreturn));
 extern u32 gott_base, got_address;
 
@@ -50,6 +54,7 @@ extern u32 gott_base, got_address;
 struct area
 {
   u32 magic, build, ready, code, users, number, size;
+  u32 last_start;		/* OS_ReadMonotonicTime of the last task's start (0.0.0.143) */
 };
 
 static struct { u32 number; char text[124]; } error;
@@ -178,9 +183,87 @@ same_start (const char *start, const char *b)
 }
 
 static void remove_area (u32 number);
+#ifdef LOADER_TRACE
+static void ltrace (const char *what, u32 a, u32 b);
+#else
+#define ltrace(w, a, b) ((void) (a), (void) (b))
+#endif
 static struct area *the_area;	/* the one this task is using */
 
+/* 2026 (0.0.0.130): whether any of Strada's tasks is running, from the
+   Task Manager's list. A task that ends without leaving through
+   split_exit (stopped from outside, or faulting on its way out) stays
+   counted, and the area then stayed until the machine restarted (138 MB
+   found on the Pi after a quit, 3 Dec). This task isn't in the list yet
+   (it hasn't called Wimp_Initialise), so with none of the program's
+   tasks there every count is stale. If the list can't be read, assume
+   one is running.  */
+static int
+strada_running_but (u32 self)
+{
+  u32 r[3], buf[64];
+
+  r[0] = 0;
+  do
+    {
+      u32 *p;
+
+      r[1] = (u32) buf;
+      r[2] = sizeof buf;
+      if (os_enumerate_tasks (r))
+	return 1;
+      for (p = buf; p + 4 <= (u32 *) r[1]; p += 4)
+	{
+	  const char *name = (const char *) p[1];
+
+	  if (p[0] != self
+	      && (same ("Strada", name) || same ("WebKit network", name)
+		  || same ("WebKit web content", name)))
+	    return 1;
+	}
+    }
+  while ((int) r[0] >= 0);
+  return 0;
+}
+
+static int
+strada_running (void)
+{
+  return strada_running_but ((u32) -1);
+}
+
+extern u32 os_monotonic (void);
+static int stale_checked, stale;	/* asked once */
+
+/* 2026 (0.0.0.143): the Task Manager hears of a new task only when it next
+   polls (PRM: TaskManager_TaskNameFromHandle), so a task the browser has
+   just started may not see the browser in its list: the count was reset
+   by one of the browser's own children (users one short; seen 4-5 Dec).
+   Counts are stale only if none of Strada's tasks is listed and no task
+   has started in the last minute.  */
+static int none_running_checked, none_running;	/* asked once */
+static int counts_were_reset;	/* this start set its area's count to 0 */
+
+static int
+counts_stale (const struct area *a)
+{
+  if (!none_running_checked)
+    none_running_checked = 1, none_running = !strada_running ();
+  stale_checked = 1;
+  stale = none_running
+    && (a->ready != 1 || os_monotonic () - a->last_start > 6000);
+  return stale;
+}
+
+#ifdef PRIVATE_CODE
+/* 2026 (0.0.0.137, a test build): each task makes a code area of its own
+   ("Strada code <build> p<time>") and never shares it, to see whether
+   Strada's close lock needs the shared area.  */
+extern u32 os_monotonic (void);
+static char area_name[] = "Strada code 00000000 p00000000";
+#else
 static char area_name[] = "Strada code 00000000";
+#endif
 
 /* The code's area for this build, if there is one.  */
 static struct area *
@@ -191,6 +274,14 @@ find_area (u32 build)
 
   for (i = 0; i < 8; i++)
     area_name[12 + i] = "0123456789ABCDEF"[(build >> (28 - 4 * i)) & 15];
+#ifdef PRIVATE_CODE
+  {
+    u32 t = os_monotonic ();
+
+    for (i = 0; i < 8; i++)
+      area_name[22 + i] = "0123456789ABCDEF"[(t >> (28 - 4 * i)) & 15];
+  }
+#endif
   for (;;)
     {
       r[0] = 3;			/* the next area's number */
@@ -207,7 +298,11 @@ find_area (u32 build)
 	  struct area *a = (struct area *) r[3];
 
 	  if (a->magic == CODE_MAGIC && a->build == build && a->number == number)
-	    return a;
+	    {
+	      if (a->users && counts_stale (a))
+		a->users = 0, counts_were_reset = 1;	/* tasks that died without exiting */
+	      return a;
+	    }
 	}
       else if (same_start ("Strada code ", (const char *) r[8]) && r[2] >= HEADER_PAGE)
 	{
@@ -215,7 +310,8 @@ find_area (u32 build)
 	     exiting): removed if no one is using it.  */
 	  struct area *a = (struct area *) r[3];
 
-	  if (a->magic == CODE_MAGIC && a->number == number && a->users == 0)
+	  if (a->magic == CODE_MAGIC && a->number == number
+	      && (a->users == 0 || counts_stale (a)))
 	    {
 	      remove_area (number);
 	      number = (u32) -1;	/* start again: the list has changed */
@@ -351,7 +447,11 @@ loader_main (void)
   delta = area->code - linked;
   adjust_words (spare, places, (u8 *) load, delta);
   area->users++;
+  area->last_start = os_monotonic ();
   the_area = area;
+  ltrace ("loader: start (area, users; counts reset)", (u32) area,
+	  area->users | (counts_were_reset ? 0x10000u : 0)
+	  | (none_running ? 0x20000u : 0));
 
   got_address = got;
   gott_base = (u32) &got_address;
@@ -360,12 +460,62 @@ loader_main (void)
 
 /* The program is exiting (head.s, split_exit): one task fewer, and the
    last one removes the code.  */
+#ifdef LOADER_TRACE
+/* 2026 (0.0.0.140, a test build): lines in UnixLib's exit trace file
+   (UnixLib$MWCTrace) from the loader, after UnixLib's last one ("to
+   SharedUnixLibrary"), to see whether Strada's close lock is in the
+   loader, in SharedUnixLibrary's exit routine, or after it.  */
+extern int os_trace_open (const char *name);
+extern void os_trace_write (int handle, const char *text, u32 bytes);
+extern u32 os_read_var (const char *var, char *to, u32 size);
+
+static void
+ltrace (const char *what, u32 a, u32 b)
+{
+  char name[200], line[112];
+  u32 len, id, v[2] = { a, b };
+  int n = 0, h, k, i;
+
+  len = os_read_var ("UnixLib$MWCTrace", name, sizeof name - 1);
+  if (len == 0 || len >= sizeof name)
+    return;
+  name[len] = 0;
+  id = os_task ();
+  line[n++] = 't';
+  for (i = 0; i < 4; i++)
+    line[n++] = "0123456789ABCDEF"[(id >> (12 - 4 * i)) & 15];
+  line[n++] = ' ';
+  while (*what && n < 66)
+    line[n++] = *what++;
+  for (k = 0; k < 2; k++)
+    {
+      line[n++] = ' ';
+      for (i = 0; i < 8; i++)
+	line[n++] = "0123456789ABCDEF"[(v[k] >> (28 - 4 * i)) & 15];
+    }
+  line[n++] = '\n';
+  h = os_trace_open (name);
+  if (h)
+    {
+      os_trace_write (h, line, n);
+      os_close (h);
+    }
+}
+#endif
+
 void
-loader_exit (void)
+loader_exit (u32 sul_exit)
 {
   struct area *area = the_area;
 
+  ltrace ("loader: exit (area, users)", (u32) area, area ? area->users : 0);
   the_area = 0;
-  if (area && area->magic == CODE_MAGIC && area->users && --area->users == 0)
-    remove_area (area->number);
+  if (area && area->magic == CODE_MAGIC && area->users && --area->users == 0
+      && !strada_running_but (os_task ()))
+    {
+      ltrace ("loader: last task, removing the code area", area->number, 0);
+      remove_area (area->number);
+      ltrace ("loader: code area removed", 0, 0);
+    }
+  ltrace ("loader: to SharedUnixLibrary's exit routine", sul_exit, 0);
 }
