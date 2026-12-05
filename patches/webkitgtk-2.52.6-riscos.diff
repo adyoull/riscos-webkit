@@ -13118,7 +13118,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
  namespace IPC {
  
  static constexpr size_t s_messageMaxSize = 4096;
-@@ -82,14 +118,525 @@
+@@ -82,14 +118,555 @@
      void setType(Type type) { m_type = type; }
  #endif // OS(ANDROID)
  
@@ -13203,10 +13203,40 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
 +static RISCOSAckArea* s_riscosAckArea;
 +static int s_riscosAckAreaNumber = -1;
 +
++/* 0.0.0.146: whether another of Strada's tasks is running (the Task
++   Manager's list, less this task): a shared area is removed only when
++   none is, whatever its count says. */
++static int riscosOtherStradaTask()
++{
++    _kernel_swi_regs r;
++    int buf[64];
++    unsigned self = 0;
++    r.r[0] = 5;
++    if (!_kernel_swi(0x400F2, &r, &r)) /* Wimp_ReadSysInfo 5: this task */
++        self = (unsigned) r.r[0];
++    r.r[0] = 0;
++    do {
++        r.r[1] = (int) buf;
++        r.r[2] = sizeof buf;
++        if (_kernel_swi(0x42681, &r, &r)) /* TaskManager_EnumerateTasks */
++            return 1; /* can't tell: keep it */
++        for (int *p = buf; p + 4 <= (int *) r.r[1]; p += 4) {
++            const char *name = reinterpret_cast<const char*>(p[1]);
++            if ((unsigned) p[0] == self)
++                continue;
++            if ((!strncmp(name, "Strada", 6) && name[6] < 32)
++                || (!strncmp(name, "WebKit network", 14) && name[14] < 32)
++                || (!strncmp(name, "WebKit web content", 18) && name[18] < 32))
++                return 1;
++        }
++    } while (r.r[0] >= 0);
++    return 0;
++}
++
 +static void riscosAckRelease()
 +{
 +    auto* area = s_riscosAckArea;
-+    if (!area || area->magic != riscosAckMagic || --area->users)
++    if (!area || area->magic != riscosAckMagic || --area->users || riscosOtherStradaTask())
 +        return;
 +    _kernel_swi_regs r;
 +    r.r[0] = 1; // OS_DynamicArea 1: remove it
@@ -13644,7 +13674,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
  static_assert(sizeof(MessageInfo) + sizeof(AttachmentInfo) * s_attachmentMaxAmount <= s_messageMaxSize, "s_messageMaxSize is too small.");
  
  void Connection::platformInitialize(Identifier&& identifier)
-@@ -110,6 +657,12 @@
+@@ -110,6 +687,12 @@
  
  void Connection::platformInvalidate()
  {
@@ -13657,7 +13687,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
      GUniqueOutPtr<GError> error;
      g_socket_close(m_socket.get(), &error.outPtr());
      if (error)
-@@ -173,6 +726,15 @@
+@@ -173,6 +756,15 @@
              RELEASE_ASSERT_NOT_REACHED();
          }
  #else
@@ -13673,7 +13703,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
          if (!attachmentInfo.isNull())
              attachments[attachmentIndex] = WTF::move(m_fileDescriptors[fdIndex++]);
  #endif
-@@ -188,6 +750,18 @@
+@@ -188,6 +780,18 @@
          return nullptr;
      }
  
@@ -13692,7 +13722,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
      auto handle = WebCore::SharedMemory::Handle { WTF::move(m_fileDescriptors[fdIndex]), messageInfo.bodySize() };
      auto messageBody = WebCore::SharedMemory::map(WTF::move(handle), WebCore::SharedMemory::Protection::ReadOnly);
      if (!messageBody) {
-@@ -198,6 +772,73 @@
+@@ -198,6 +802,73 @@
      return Decoder::create(messageBody->mutableSpan().first(messageInfo.bodySize()), WTF::move(attachments));
  }
  
@@ -13766,7 +13796,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
  IGNORE_CLANG_WARNINGS_BEGIN("unsafe-buffer-usage")
  static ssize_t readBytesFromSocket(GSocket* socket, Vector<uint8_t>& buffer, Vector<UnixFileDescriptor>& fileDescriptors, GCancellable* cancellable, GError** error)
  {
-@@ -254,10 +895,29 @@
+@@ -254,10 +925,29 @@
          m_fileDescriptors.shrink(0);
  
          GUniqueOutPtr<GError> error;
@@ -13796,7 +13826,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
  
              if (g_error_matches(error.get(), G_IO_ERROR, G_IO_ERROR_CONNECTION_CLOSED) || g_error_matches(error.get(), G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
                  connectionDidClose();
-@@ -272,6 +932,9 @@
+@@ -272,6 +962,9 @@
          }
  
          if (!bytesRead) {
@@ -13806,7 +13836,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
              connectionDidClose();
              return;
          }
-@@ -288,8 +951,12 @@
+@@ -288,8 +981,12 @@
          }
  #endif // OS(ANDROID)
  
@@ -13820,7 +13850,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
      }
  }
  
-@@ -349,6 +1016,12 @@
+@@ -349,6 +1046,12 @@
              return false;
      }
  
@@ -13833,7 +13863,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
      return sendOutputMessage(WTF::move(outputMessage));
  }
  
-@@ -363,6 +1036,63 @@
+@@ -363,6 +1066,63 @@
  
      auto& messageInfo = outputMessage.messageInfo();
      const auto& attachments = outputMessage.attachments();
@@ -20795,7 +20825,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
          "win.reload", "F5", "<Ctrl>R", NULL,
          "win.reload-no-cache", "<Ctrl>F5", "<Ctrl><Shift>R", NULL,
          "win.toggle-inspector", "<Ctrl><Shift>I", "F12", NULL,
-@@ -750,12 +939,74 @@
+@@ -750,13 +939,75 @@
          "win.quit", "<Ctrl>Q", NULL,
          "find.next", "F3", "<Ctrl>G", NULL,
          "find.previous", "<Shift>F3", "<Ctrl><Shift>G", NULL,
@@ -20814,8 +20844,8 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
 +    g_action_map_add_action(G_ACTION_MAP(application), G_ACTION(preferences));
 +    g_object_unref(preferences);
 +#endif
-+}
-+
+ }
+ 
 +#ifdef __riscos__
 +#include <kernel.h>
 +
@@ -20855,7 +20885,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
 +        }
 +    }
 +    return __real__kernel_swi(number, in, out);
- }
++}
 +#endif
 +
 +#ifdef __riscos__
@@ -20867,9 +20897,10 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
 +    return G_SOURCE_REMOVE;
 +}
 +#endif
- 
++
  static void colorSchemeChanged(GtkSettings *settings)
  {
+     gboolean useDarkMode = g_settings_get_enum(interfaceSettings, "color-scheme") == 1;
 @@ -882,6 +1133,21 @@
          g_type_class_unref(enumClass);
      }
@@ -20944,7 +20975,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
              if (sessionFile)
                  browser_window_load_session(mainWindow, sessionFile);
              else if (!automationMode) {
-@@ -984,10 +1281,283 @@
+@@ -984,10 +1281,313 @@
  
      gtk_widget_grab_focus(firstTab);
      gtk_widget_show(GTK_WIDGET(mainWindow));
@@ -20954,8 +20985,8 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
 +       idle call, so the window has been drawn first. */
 +    g_idle_add_full(G_PRIORITY_LOW, riscos_tell_starter, NULL, NULL);
 +#endif
-+}
-+
+ }
+ 
 +#ifdef __riscos__
 +/* riscos: settings, fonts, the Log and file names as riscos-gtk programs
 +   have them (<MiniBrowser$Dir> is set by !Run) */
@@ -21018,11 +21049,41 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
 +            return (struct icu_area *) r.r[3];
 +        }
 +    }
- }
- 
++}
++
++/* 0.0.0.146: whether another of Strada's tasks is running (the Task
++   Manager's list, less this task): a shared area is removed only when
++   none is, whatever its count says. */
++static int riscos_other_strada_task(void)
++{
++    _kernel_swi_regs r;
++    int buf[64];
++    unsigned self = 0;
++    r.r[0] = 5;
++    if (!_kernel_swi(0x400F2, &r, &r)) /* Wimp_ReadSysInfo 5: this task */
++        self = (unsigned) r.r[0];
++    r.r[0] = 0;
++    do {
++        r.r[1] = (int) buf;
++        r.r[2] = sizeof buf;
++        if (_kernel_swi(0x42681, &r, &r)) /* TaskManager_EnumerateTasks */
++            return 1; /* can't tell: keep it */
++        for (int *p = buf; p + 4 <= (int *) r.r[1]; p += 4) {
++            const char *name = (const char *) p[1];
++            if ((unsigned) p[0] == self)
++                continue;
++            if ((!strncmp(name, "Strada", 6) && name[6] < 32)
++                || (!strncmp(name, "WebKit network", 14) && name[14] < 32)
++                || (!strncmp(name, "WebKit web content", 18) && name[18] < 32))
++                return 1;
++        }
++    } while (r.r[0] >= 0);
++    return 0;
++}
++
 +static void icu_area_release(void)
 +{
-+    if (!icu_area || --icu_area->users)
++    if (!icu_area || --icu_area->users || riscos_other_strada_task())
 +        return;
 +    _kernel_swi_regs r;
 +    r.r[0] = 1; /* OS_DynamicArea 1: remove it */
@@ -21228,7 +21289,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
  #if ENABLE_DEVELOPER_MODE
      g_setenv("WEBKIT_INJECTED_BUNDLE_PATH", WEBKIT_INJECTED_BUNDLE_PATH, FALSE);
  #endif
-@@ -996,6 +1566,12 @@
+@@ -996,6 +1596,12 @@
      gtk_init();
  #else
      gtk_init(&argc, &argv);
@@ -21241,7 +21302,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
  #endif
  
      GOptionContext *context = g_option_context_new(NULL);
-@@ -1003,14 +1579,69 @@
+@@ -1003,14 +1609,69 @@
  #if !GTK_CHECK_VERSION(3, 98, 0)
      g_option_context_add_group(context, gtk_get_option_group(TRUE));
  #endif
@@ -21312,7 +21373,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
  
      if (!addSettingsGroupToContext(context, webkitSettings))
          g_clear_object(&webkitSettings);
-@@ -1058,7 +1689,14 @@
+@@ -1058,7 +1719,14 @@
          return 0;
      }
  
@@ -37005,21 +37066,17 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/TextureM
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcess.cpp webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcess.cpp
 --- orig/webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcess.cpp
 +++ webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcess.cpp
-@@ -24,6 +24,13 @@
+@@ -24,6 +24,9 @@
   */
  
  #include "config.h"
 +#if OS(RISCOS)
 +#include <stdio.h>
-+#include <stdlib.h>
-+#include <strings.h>
-+#include <unistd.h>
-+#include <kernel.h>
 +#endif
  #include "AuxiliaryProcess.h"
  
  #include "AuxiliaryProcessCreationParameters.h"
-@@ -72,6 +79,9 @@
+@@ -72,6 +75,9 @@
  
  void AuxiliaryProcess::didClose(IPC::Connection&)
  {
@@ -37029,99 +37086,3 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcess.cpp webkit
  // Stop the run loop for GTK and WPE to ensure a normal exit, since we need
  // atexit handlers to be called to cleanup resources like EGL displays.
  #if PLATFORM(GTK) || PLATFORM(WPE)
-@@ -136,8 +146,95 @@
- {
- }
- 
-+#if OS(RISCOS)
-+// 0.0.0.141 (a test of Strada's close lock, 4 Dec): MiniBrowser$ChildExit.
-+// The browser ends the web and network tasks together (a Quit each), so
-+// they run their atexit handlers at the same time, switching between them,
-+// and the lock came during those (most are Mesa's). This handler is
-+// registered once the task is connected, after Mesa's, so it runs before
-+// them:
-+//   serial  wait (polling the Wimp) until no other of Strada's tasks is
-+//           exiting, so the two run their handlers one after the other
-+//   quick   _exit: none of the handlers registered before this one run
-+// Whether a Wimp task with this handle is running (TaskManager_EnumerateTasks).
-+static bool riscosTaskExists(unsigned handle)
-+{
-+    _kernel_swi_regs r;
-+    int buf[64];
-+    r.r[0] = 0;
-+    do {
-+        r.r[1] = (int) buf;
-+        r.r[2] = sizeof buf;
-+        if (_kernel_swi(0x42681, &r, &r))
-+            return true; // can't tell: assume it's still there
-+        for (int* p = buf; p + 4 <= (int*) r.r[1]; p += 4) {
-+            if ((unsigned) p[0] == handle)
-+                return true;
-+        }
-+    } while (r.r[0] >= 0);
-+    return false;
-+}
-+
-+static void riscosChildExitTurn()
-+{
-+    const char* mode = getenv("MiniBrowser$ChildExit");
-+    if (!mode)
-+        return;
-+    if (!strncasecmp(mode, "quick", 5)) {
-+        fprintf(stderr, "Exit: leaving at once (MiniBrowser$ChildExit quick)\n");
-+        fflush(nullptr);
-+        _exit(EXIT_SUCCESS);
-+    }
-+    if (strncasecmp(mode, "serial", 6))
-+        return;
-+    _kernel_swi_regs r;
-+    r.r[0] = 5;
-+    unsigned self = _kernel_swi(0x400F2, &r, &r) ? 0 : (unsigned) r.r[0]; // Wimp_ReadSysInfo 5
-+    r.r[0] = 0;
-+    _kernel_swi(0x42, &r, &r); // OS_ReadMonotonicTime
-+    unsigned start = (unsigned) r.r[0];
-+    int polls = 0;
-+    for (;;) {
-+        char value[16] = { };
-+        r.r[0] = (int) "Strada$ExitTurn";
-+        r.r[1] = (int) value;
-+        r.r[2] = sizeof value - 1;
-+        r.r[3] = 0;
-+        r.r[4] = 3;
-+        unsigned owner = 0;
-+        if (!_kernel_swi(0x23, &r, &r)) // OS_ReadVarVal
-+            owner = (unsigned) strtoul(value, nullptr, 16);
-+        bool free = !owner || owner == self;
-+        if (!free)
-+            free = !riscosTaskExists(owner);
-+        r.r[0] = 0;
-+        _kernel_swi(0x42, &r, &r);
-+        if (free || (unsigned) r.r[0] - start > 1500) {
-+            snprintf(value, sizeof value, "%X", self);
-+            r.r[0] = (int) "Strada$ExitTurn";
-+            r.r[1] = (int) value;
-+            r.r[2] = strlen(value);
-+            r.r[3] = 0;
-+            r.r[4] = 0;
-+            _kernel_swi(0x24, &r, &r); // OS_SetVarVal
-+            fprintf(stderr, "Exit: this task's turn to exit (waited %u cs, %d polls; MiniBrowser$ChildExit serial)\n", (unsigned) r.r[0] - start, polls);
-+            return;
-+        }
-+        int block[64];
-+        r.r[0] = 0xE3972; // null events (and the reasons that can't be masked); messages masked
-+        r.r[1] = (int) block;
-+        _kernel_swi(0x400C7, &r, &r); // Wimp_Poll
-+        polls++;
-+    }
-+}
-+#endif
-+
- void AuxiliaryProcess::initializeConnection(IPC::Connection* connection)
- {
-+#if OS(RISCOS)
-+    if (getenv("MiniBrowser$ChildExit"))
-+        atexit(riscosChildExitTurn);
-+#endif
- #if OS(LINUX) && USE(GLIB)
-     // When bubblewrap sandbox is used isInsideFlatpak() also returns true in the web process.
-     if (isInsideFlatpak())
