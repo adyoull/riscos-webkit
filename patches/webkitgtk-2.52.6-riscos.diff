@@ -15704,7 +15704,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
 --- orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
 +++ webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
-@@ -57,9 +57,286 @@
+@@ -57,9 +57,293 @@
  #include <wtf/SystemTracing.h>
  #endif
  
@@ -15934,8 +15934,15 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +    // redraw, pointer, mouse, keys, caret and acknowledgements masked (this
 +    // task has no windows)
 +    int mask = (1 << 1) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 8) | (1 << 11) | (1 << 12) | (1 << 19);
++    // The forward word is an ordinary poll word (bit 22), not a
++    // high-priority one (bit 23): 0.0.0.148's first stage-2 run (5 Dec)
++    // starved the desktop. The main thread, at start-up, kept asking core
++    // 0 for something (about 40,000 SWIs a second) while waiting for the
++    // browser task; the high-priority word won the Wimp every time, so the
++    // browser task never ran to answer and the clock stopped. Wanted again
++    // with *Set MiniBrowser$FastPump 1 (testing).
 +    if (word)
-+        mask |= (1 << 22) | (1 << 23);
++        mask |= (1 << 22) | (getenv("MiniBrowser$FastPump") ? (1 << 23) : 0);
 +    unsigned pumps = 0, forwards = 0;
 +    gint64 statsSince = g_get_monotonic_time();
 +    static const bool stats = getenv("WEBKIT_POLL_STATS");
@@ -15991,7 +15998,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  class WebProcessMainGtk final: public AuxiliaryProcessMainBase<WebProcess> {
  public:
      bool platformInitialize() override
-@@ -105,6 +382,57 @@
+@@ -105,6 +389,57 @@
      }
  };
  
@@ -16049,7 +16056,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  int WebProcessMain(int argc, char** argv)
  {
  #if !USE(GTK4) && USE(CAIRO)
-@@ -118,6 +446,44 @@
+@@ -118,6 +453,44 @@
      unsetenv("GTK_THEME");
  #endif
  
@@ -36939,7 +36946,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/NumberOfCores.cpp webkitgtk-2.52.
  #elif OS(WINDOWS)
      UNUSED_PARAM(defaultIfUnavailable);
      SYSTEM_INFO sysInfo;
-@@ -87,6 +108,108 @@
+@@ -87,6 +108,109 @@
      return s_numberOfCores;
  }
  
@@ -36984,14 +36991,15 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/NumberOfCores.cpp webkitgtk-2.52.
 +//   the garbage collector's marking helpers,
 +//   Skia's CPU painting threads (when tiles are painted by the CPU),
 +//   CSS filters' parallel jobs (blur, lighting: ParallelJobs),
-+//   Web Audio's convolution reverb (0.0.0.118).
++//   Web Audio's convolution reverb (0.0.0.118),
++//   image decoding (0.0.0.148: ImageFrameWorkQueue.cpp's pool).
 +// Not the collector's own thread (it suspends the JavaScript thread on
 +// core 0), the compositor, the network and IPC threads, Reelcore, or
 +// threads that run a GLib main loop. WEBKIT_MWC_THREADS, a comma-separated
 +// list of the beginnings of thread names, replaces the list (testing).
 +bool riscosThreadWantsWorkerCore(const char* name)
 +{
-+    static const char* const defaults = "JIT Worklist Helper Thread,Heap Helper Thread,SkiaCPUWorker,Parallel worker,convolution background thread";
++    static const char* const defaults = "JIT Worklist Helper Thread,Heap Helper Thread,SkiaCPUWorker,Parallel worker,convolution background thread,Image decoder worker";
 +    if (!name || !*name || !riscosMWCWorkers())
 +        return false;
 +    const char* list = getenv("WEBKIT_MWC_THREADS");
@@ -37086,3 +37094,261 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcess.cpp webkit
  // Stop the run loop for GTK and WPE to ensure a normal exit, since we need
  // atexit handlers to be called to cleanup resources like EGL displays.
  #if PLATFORM(GTK) || PLATFORM(WPE)
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/ImageFrameWorkQueue.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/ImageFrameWorkQueue.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/ImageFrameWorkQueue.cpp
++++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/ImageFrameWorkQueue.cpp
+@@ -0,0 +1,254 @@
++/*
++ * Copyright (C) 2024 Apple Inc. All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE INC. ``AS IS'' AND ANY
++ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL APPLE INC. OR
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
++ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
++ * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++#include "ImageFrameWorkQueue.h"
++
++#include "BitmapImageSource.h"
++#include "ImageDecoder.h"
++#include "Logging.h"
++#include <wtf/SystemTracing.h>
++#include <wtf/text/TextStream.h>
++#if OS(RISCOS)
++#include <wtf/HashMap.h>
++#include <wtf/NeverDestroyed.h>
++#include <wtf/WorkerPool.h>
++
++namespace WTF {
++WTF_EXPORT_PRIVATE int riscosMWCWorkers(); // NumberOfCores.cpp
++}
++#endif
++
++namespace WebCore {
++
++#if OS(RISCOS)
++// riscos (0.0.0.148): images are decoded on a shared pool of plain threads
++// ("Image decoder worker", put on the worker cores when MWC is loaded:
++// NumberOfCores.cpp), not on a GLib WorkQueue (a thread with a GLib main
++// loop, so kept on core 0) for each image. Each image's requests wait in
++// a list of their own, keyed by its request queue; one task at a time
++// takes them in order (an image's decoder is used by one thread at once),
++// and ends when the list is empty, so a pool thread is never held.
++struct RISCOSDecodeWork {
++    Deque<ImageFrameWorkQueue::Request> pending;
++    bool running { false };
++};
++static Lock s_riscosDecodeLock;
++static HashMap<const void*, RISCOSDecodeWork>& riscosDecodeWork()
++{
++    static NeverDestroyed<HashMap<const void*, RISCOSDecodeWork>> work;
++    return work.get();
++}
++static WorkerPool& riscosDecodePool()
++{
++    static NeverDestroyed<Ref<WorkerPool>> pool(WorkerPool::create("Image decoder worker"_s, std::max(2, WTF::riscosMWCWorkers())));
++    return pool.get();
++}
++#endif
++
++Ref<ImageFrameWorkQueue> ImageFrameWorkQueue::create(BitmapImageSource& source)
++{
++    return adoptRef(*new ImageFrameWorkQueue(source));
++}
++
++ImageFrameWorkQueue::ImageFrameWorkQueue(BitmapImageSource& source)
++    : m_source(source)
++{
++}
++
++ImageFrameWorkQueue::RequestQueue& ImageFrameWorkQueue::requestQueue()
++{
++    if (!m_requestQueue)
++        m_requestQueue = RequestQueue::create();
++
++    return *m_requestQueue;
++}
++
++void ImageFrameWorkQueue::start()
++{
++    ASSERT(isMainThread());
++#if OS(RISCOS)
++    {
++        RefPtr decoder = protectedSource()->decoder();
++        if (!decoder)
++            return;
++        Ref queue = requestQueue();
++        {
++            Locker locker { s_riscosDecodeLock };
++            auto& work = riscosDecodeWork().add(queue.ptr(), RISCOSDecodeWork { }).iterator->value;
++            if (work.running || work.pending.isEmpty())
++                return;
++            work.running = true;
++        }
++        riscosDecodePool().postTask([protectedThis = Ref { *this }, protectedSource = this->protectedSource(), protectedDecoder = decoder.releaseNonNull(), protectedRequestQueue = WTF::move(queue)] () mutable {
++            for (;;) {
++                Request request;
++                {
++                    Locker locker { s_riscosDecodeLock };
++                    auto it = riscosDecodeWork().find(protectedRequestQueue.ptr());
++                    if (it == riscosDecodeWork().end())
++                        break;
++                    if (it->value.pending.isEmpty()) {
++                        riscosDecodeWork().remove(it);
++                        break;
++                    }
++                    request = it->value.pending.takeFirst();
++                }
++                PlatformImagePtr platformImage = protectedDecoder->createFrameImageAtIndex(request.index, request.subsamplingLevel, request.options);
++                RefPtr nativeImage = NativeImage::create(WTF::move(platformImage));
++                callOnMainThread([protectedThis, protectedRequestQueue, protectedSource, request, nativeImage = WTF::move(nativeImage)] () mutable {
++                    // The image's decoding was stopped (and maybe started again) meanwhile.
++                    if (protectedRequestQueue.ptr() != protectedThis->m_requestQueue || protectedSource.ptr() != protectedThis->m_source.get())
++                        return;
++                    if (protectedThis->decodeQueue().isEmpty() || protectedThis->decodeQueue().first() != request)
++                        return;
++                    protectedThis->decodeQueue().removeFirst();
++                    protectedSource->imageFrameDecodeAtIndexHasFinished(request.index, request.subsamplingLevel, request.animatingState, request.options, WTF::move(nativeImage));
++                });
++            }
++            // Ensure destruction happens on the creating thread.
++            callOnMainThread([protectedThis = WTF::move(protectedThis), protectedSource = WTF::move(protectedSource), protectedDecoder = WTF::move(protectedDecoder), protectedRequestQueue = WTF::move(protectedRequestQueue)] () mutable { });
++        });
++        return;
++    }
++#endif
++
++    if (m_workQueue)
++        return;
++
++    RefPtr decoder = protectedSource()->decoder();
++    if (!decoder)
++        return;
++
++    m_workQueue = WorkQueue::create("org.webkit.ImageDecoder"_s, WorkQueue::QOS::Default);
++
++    m_workQueue->dispatch([protectedThis = Ref { *this }, protectedWorkQueue = Ref { *m_workQueue }, protectedSource = this->protectedSource(), protectedDecoder = Ref { *decoder }, protectedRequestQueue = Ref { requestQueue() }] () mutable {
++        Request request;
++        while (protectedRequestQueue->dequeue(request)) {
++            TraceScope tracingScope(AsyncImageDecodeStart, AsyncImageDecodeEnd);
++
++            auto minimumDecodingDuration = protectedThis->minimumDecodingDurationForTesting();
++
++            MonotonicTime startingTime;
++            if (minimumDecodingDuration > 0_s)
++                startingTime = MonotonicTime::now();
++
++            PlatformImagePtr platformImage = protectedDecoder->createFrameImageAtIndex(request.index, request.subsamplingLevel, request.options);
++            RefPtr nativeImage = NativeImage::create(WTF::move(platformImage));
++
++            // Pretend as if decoding the frame took minimumDecodingDuration.
++            if (minimumDecodingDuration > 0_s) {
++                auto actualDecodingDuration = MonotonicTime::now() - startingTime;
++                if (minimumDecodingDuration > actualDecodingDuration)
++                    sleep(minimumDecodingDuration - actualDecodingDuration);
++            }
++
++            // Even if we fail to decode the frame, it is important to sync the main thread with this result.
++            callOnMainThread([protectedThis, protectedWorkQueue, protectedSource, request, nativeImage = WTF::move(nativeImage)] () mutable {
++                // The WorkQueue may have been recreated before the frame was decoded.
++                if (protectedWorkQueue.ptr() != protectedThis->m_workQueue || protectedSource.ptr() != protectedThis->m_source.get()) {
++                    LOG(Images, "ImageFrameWorkQueue::%s - %p - url: %s. WorkQueue was recreated at index = %d.", __FUNCTION__, protectedThis.ptr(), protectedSource->sourceUTF8().data(), request.index);
++                    return;
++                }
++
++                // The DecodeQueue may have been cleared before the frame was decoded.
++                if (protectedThis->decodeQueue().isEmpty() || protectedThis->decodeQueue().first() != request) {
++                    LOG(Images, "ImageFrameWorkQueue::%s - %p - url: %s. DecodeQueue was cleared at index = %d.", __FUNCTION__, protectedThis.ptr(), protectedSource->sourceUTF8().data(), request.index);
++                    return;
++                }
++
++                protectedThis->decodeQueue().removeFirst();
++                protectedSource->imageFrameDecodeAtIndexHasFinished(request.index, request.subsamplingLevel, request.animatingState, request.options, WTF::move(nativeImage));
++            });
++        }
++
++        // Ensure destruction happens on creation thread.
++        callOnMainThread([protectedThis = WTF::move(protectedThis), protectedWorkQueue = WTF::move(protectedWorkQueue), protectedSource = WTF::move(protectedSource)] () mutable { });
++    });
++}
++
++void ImageFrameWorkQueue::dispatch(const Request& request)
++{
++    ASSERT(isMainThread());
++
++#if OS(RISCOS)
++    {
++        Ref queue = requestQueue();
++        Locker locker { s_riscosDecodeLock };
++        riscosDecodeWork().add(queue.ptr(), RISCOSDecodeWork { }).iterator->value.pending.append(request);
++    }
++#else
++    requestQueue().enqueue(request);
++#endif
++    decodeQueue().append(request);
++
++    start();
++}
++
++void ImageFrameWorkQueue::stop()
++{
++    ASSERT(isMainThread());
++
++    Ref source = protectedSource();
++
++    for (auto& request : m_decodeQueue) {
++        LOG(Images, "ImageFrameWorkQueue::%s - %p - url: %s. Decoding was cancelled for frame at index = %d.", __FUNCTION__, this, source->sourceUTF8().data(), request.index);
++        source->destroyNativeImageAtIndex(request.index);
++    }
++
++#if OS(RISCOS)
++    if (m_requestQueue) {
++        Locker locker { s_riscosDecodeLock };
++        riscosDecodeWork().remove(m_requestQueue.get());
++    }
++#endif
++    if (m_requestQueue) {
++        m_requestQueue->close();
++        m_requestQueue = nullptr;
++    }
++
++    m_decodeQueue.clear();
++    m_workQueue = nullptr;
++}
++
++bool ImageFrameWorkQueue::isPendingDecodingAtIndex(unsigned index, SubsamplingLevel subsamplingLevel, const DecodingOptions& options) const
++{
++    ASSERT(isMainThread());
++
++    auto it = std::find_if(m_decodeQueue.begin(), m_decodeQueue.end(), [index, subsamplingLevel, &options](const Request& request) {
++        return request.index == index && subsamplingLevel >= request.subsamplingLevel && request.options.isCompatibleWith(options);
++    });
++    return it != m_decodeQueue.end();
++}
++
++void ImageFrameWorkQueue::dump(TextStream& ts) const
++{
++    if (isIdle())
++        return;
++
++    ts.dumpProperty("pending-for-decoding"_s, m_decodeQueue.size());
++}
++
++} // namespace WebCore
