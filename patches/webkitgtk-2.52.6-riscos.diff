@@ -14639,7 +14639,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
          return false;
  
      if (!m_parameters.processIdentifier->toRawValue() || m_parameters.connectionIdentifier.handle.value() <= 0)
-@@ -92,6 +179,644 @@
+@@ -92,6 +179,652 @@
      return true;
  }
  
@@ -15077,7 +15077,15 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +        }
 +    }
 +    RISCOSWorkerPoll wait { fds, numberOfFds, deadline, 0, 0, true, mainThread, PTHREAD_COND_INITIALIZER, nullptr };
-+    pthread_once(&s_pollThreadKeyOnce, [] { pthread_key_create(&s_pollThreadKey, nullptr); });
++    pthread_once(&s_pollThreadKeyOnce, [] {
++        // (a thread that ends stops being counted)
++        pthread_key_create(&s_pollThreadKey, [](void*) {
++            pthread_mutex_lock(&s_workerPollLock);
++            if (s_pollThreads)
++                s_pollThreads--;
++            pthread_mutex_unlock(&s_workerPollLock);
++        });
++    });
 +    bool counted = pthread_getspecific(s_pollThreadKey);
 +    if (!counted)
 +        pthread_setspecific(s_pollThreadKey, reinterpret_cast<void*>(1));
@@ -16080,7 +16088,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  #include "WebProcess.h"
  #include <libintl.h>
  #include <locale.h>
-@@ -57,9 +63,361 @@
+@@ -57,9 +63,375 @@
  #include <wtf/SystemTracing.h>
  #endif
  
@@ -16270,6 +16278,10 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +static volatile bool s_riscosExiting;
 +// WebKit's main thread has returned (on its worker): the pump ends the task.
 +static volatile bool s_riscosMainReturned;
++// The pump's turns (for its statistics line): how many, their total
++// length, and how many ended early (nothing to serve).
++static unsigned s_turns, s_turnsLeftEarly;
++static gint64 s_turnTime;
 +static volatile int s_riscosMainResult;
 +
 +static void riscosStage2NoteExit()
@@ -16373,17 +16385,25 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +            // riscosActiveUntil 100 ms ahead) held animations to 35 frames
 +            // a second.
 +            unsigned idleServes = 0;
++            gint64 turnStarted = g_get_monotonic_time();
 +            while ((g_get_monotonic_time() < riscosActiveUntil() || (word && *word && !riscosWorkerPollWaiting())) && !riscosWimpPollDue(2000, 50000)) {
 +                if (word)
 +                    *word = 0;
 +                usleep(1000);
 +                bool woke = riscosServeWorkerPoll();
-+                if (!woke && !(word && *word) && riscosAllWaitersParked()) {
-+                    if (++idleServes >= 2)
++                // (0.0.0.163: not riscosAllWaitersParked() as well; a thread
++                // blocked anywhere else, or gone, kept it false, so every
++                // turn ran to its 50 ms cap: one Wimp round every 62 ms)
++                if (!woke && !(word && *word)) {
++                    if (++idleServes >= 2) {
++                        s_turnsLeftEarly++;
 +                        break;
++                    }
 +                } else
 +                    idleServes = 0;
 +            }
++            s_turnTime += g_get_monotonic_time() - turnStarted;
++            s_turns++;
 +        }
 +        if (s_riscosMainReturned && !s_riscosExiting) {
 +            // (on core 0: UnixLib's ordinary exit frees the task's areas
@@ -16431,7 +16451,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +        if (stats && g_get_monotonic_time() - statsSince >= 5000000) {
 +            unsigned served, forwarded;
 +            riscosWorkerPollStats(served, forwarded);
-+            fprintf(stderr, "Pump (stage 2): %u Wimp polls in 5 s, %u for the forward word; the main thread's waits: %u ended by the pump, %u polls of its own\n", pumps, forwards, served, forwarded);
++            fprintf(stderr, "Pump (stage 2): %u Wimp polls in 5 s, %u for the forward word; the main thread's waits: %u ended by the pump, %u polls of its own; turns: %u, %.1f ms each, %u ended early\n", pumps, forwards, served, forwarded, s_turns, s_turns ? s_turnTime / 1000.0 / s_turns : 0.0, s_turnsLeftEarly);
++            s_turns = s_turnsLeftEarly = 0;
++            s_turnTime = 0;
 +            pumps = forwards = 0;
 +            statsSince = g_get_monotonic_time();
 +        }
@@ -16442,7 +16464,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  class WebProcessMainGtk final: public AuxiliaryProcessMainBase<WebProcess> {
  public:
      bool platformInitialize() override
-@@ -68,10 +426,16 @@
+@@ -68,10 +440,16 @@
          SysprofAnnotator::createIfNeeded("WebKit (Web)"_s);
  #endif
  
@@ -16459,7 +16481,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  #if USE(SKIA)
          SkGraphics::Init();
  #if USE(SKIA_OPENTYPE_SVG)
-@@ -84,13 +448,22 @@
+@@ -84,13 +462,22 @@
              g_usleep(30 * G_USEC_PER_SEC);
  #endif
  
@@ -16482,7 +16504,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
          bindtextdomain(GETTEXT_PACKAGE, LOCALEDIR);
          bind_textdomain_codeset(GETTEXT_PACKAGE, "UTF-8");
  
-@@ -105,6 +478,66 @@
+@@ -105,6 +492,66 @@
      }
  };
  
@@ -16549,7 +16571,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  int WebProcessMain(int argc, char** argv)
  {
  #if !USE(GTK4) && USE(CAIRO)
-@@ -118,6 +551,44 @@
+@@ -118,6 +565,44 @@
      unsetenv("GTK_THEME");
  #endif
  
@@ -23374,7 +23396,19 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
      m_committedBuffer = nullptr;
  
      if (m_gdkGLContext && m_gdkGLContext.get() == gdk_gl_context_get_current())
-@@ -796,6 +921,357 @@
+@@ -789,13 +914,369 @@
+     m_pendingBuffer->didUpdateContents(m_committedBuffer.get(), m_pendingDamageRects);
+     m_pendingDamageRects = { };
+ 
+-    if (m_committedBuffer)
++    if (m_committedBuffer) {
++#if OS(RISCOS)
++        RISCOSGPUPresent::finish(); // (a copy from it may still be in flight)
++#endif
+         m_committedBuffer->release();
++    }
+ 
+     m_committedBuffer = WTF::move(m_pendingBuffer);
      return true;
  }
  
@@ -23628,6 +23662,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +
 +void AcceleratedBackingStore::riscosHandBackPixelArea()
 +{
++    RISCOSGPUPresent::finish(); // (a copy from it may still be in flight)
 +    if (!m_riscosPixelAreaShown)
 +        return;
 +    m_riscosPixelAreaShown = false;
@@ -23732,7 +23767,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
  #if USE(GTK4)
  bool AcceleratedBackingStore::snapshot(GtkSnapshot* gtkSnapshot)
  {
-@@ -812,6 +1288,11 @@
+@@ -812,6 +1293,11 @@
  #else
  bool AcceleratedBackingStore::paint(cairo_t* cr, const IntRect& clipRect)
  {
@@ -26327,7 +26362,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/glib/UserAgentGLib.cpp w
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.h webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.h
 --- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.h
 +++ webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.h
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,53 @@
 +/*
 + * riscos: the page's frames copied into the window by the GPU (V3DRender's
 + * DRM_IOCTL_RISCOS_PRESENT, through RISC3D) in place of GDK's CPU plot of
@@ -26373,6 +26408,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.h w
 +bool present(const void* pixels, int stride, int width, int height, bool rgba, const RISCOSPresentRect*, int count);
 +// the buffer's memory is going: its import is closed
 +void forget(const void* pixels);
++// wait for the last copy submitted (before its buffer is handed back)
++void finish();
 +
 +}
 +
@@ -26382,7 +26419,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.h w
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.cpp webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.cpp
 --- orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.cpp
 +++ webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.cpp
-@@ -0,0 +1,288 @@
+@@ -0,0 +1,338 @@
 +/*
 + * riscos: the page's frames copied into the window by the GPU
 + * (RISCOSGPUPresent.h).
@@ -26400,6 +26437,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.cpp
 +
 +#include <algorithm>
 +#include <errno.h>
++#include <glib.h>
 +#include <kernel.h>
 +#include <stdio.h>
 +#include <stdlib.h>
@@ -26467,6 +26505,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.cpp
 +    bool failed { false }; // an error other than EBUSY: none until the mode changes
 +    HashMap<uintptr_t, Import> imports;
 +    unsigned presents { 0 }, rects { 0 }, busy { 0 };
++    bool pending { false }; // a copy submitted, not yet waited for (0.0.0.163)
++    uint64_t submitUs { 0 }, waitUs { 0 }; // (statistics)
 +} s;
 +
 +static bool logging()
@@ -26601,6 +26641,50 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.cpp
 +    return import.handle;
 +}
 +
++static uint64_t microseconds()
++{
++    return static_cast<uint64_t>(g_get_monotonic_time());
++}
++
++// Wait for the last copy submitted, if it hasn't been waited for. Until
++// 0.0.0.163 present() waited for each copy before returning, and the
++// browser spent about 18 ms a frame there (the copy queued behind the web
++// task's GPU work), core 0 held for it, in both modes. Now a copy is waited
++// for just before the next is submitted, and before a buffer is handed back
++// or forgotten. *Set MiniBrowser$PresentWait 1: wait for each (as before).
++static bool waitPending()
++{
++    if (!s.pending)
++        return true;
++    s.pending = false;
++    uint64_t started = microseconds();
++    _kernel_swi_regs r;
++    _kernel_swi(OS_ReadMonotonicTime, &r, &r);
++    SyncobjWait wait { reinterpret_cast<uintptr_t>(&s.syncobj), (static_cast<int64_t>(static_cast<unsigned>(r.r[0])) + 200) * 10000000LL, 1, 0, 0, 0 };
++    int error = ioctl(syncobjWait, &wait);
++    s.waitUs += microseconds() - started;
++    if (error < 0) {
++        s.failed = true;
++        fprintf(stderr, "GPU present: waiting for the copy failed (%d); GDK plots the page until the mode changes\n", error);
++        return false;
++    }
++    return true;
++}
++
++static bool waitEachCopy()
++{
++    static int each = -1;
++    if (each < 0)
++        each = getenv("MiniBrowser$PresentWait") ? 1 : 0;
++    return each;
++}
++
++void finish()
++{
++    if (!s.off)
++        waitPending();
++}
++
 +bool present(const void* pixels, int stride, int width, int height, bool rgba, const RISCOSPresentRect* rects, int count)
 +{
 +    if (!pixels || width <= 0 || height <= 0 || stride < width * 4 || !available())
@@ -26626,7 +26710,11 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.cpp
 +        request.rectCount = n;
 +        request.rects = reinterpret_cast<uintptr_t>(list);
 +        request.outSync = s.syncobj;
++        if (!waitPending()) // (the previous copy: one in flight at a time)
++            return false;
++        uint64_t submitted = microseconds();
 +        int error = ioctl(presentRequest, &request);
++        s.submitUs += microseconds() - submitted;
 +        if (error < 0) {
 +            if (error == -EBUSY)
 +                s.busy++;
@@ -26636,22 +26724,20 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.cpp
 +            }
 +            return false;
 +        }
-+        // finished before GDK goes back to the Wimp, which may then draw
-+        // over these rectangles (a menu)
-+        _kernel_swi_regs r;
-+        _kernel_swi(OS_ReadMonotonicTime, &r, &r);
-+        SyncobjWait wait { reinterpret_cast<uintptr_t>(&s.syncobj), (static_cast<int64_t>(static_cast<unsigned>(r.r[0])) + 200) * 10000000LL, 1, 0, 0, 0 };
-+        if (int error = ioctl(syncobjWait, &wait); error < 0) {
-+            s.failed = true;
-+            fprintf(stderr, "GPU present: waiting for the copy failed (%d); GDK plots the page until the mode changes\n", error);
++        s.pending = true;
++        // (a Wimp redraw of another task over these rectangles before the
++        // copy lands would be overwritten for a frame: cosmetic, and only
++        // with MiniBrowser$PresentWait unset)
++        if (waitEachCopy() && !waitPending())
 +            return false;
-+        }
 +        s.presents++;
 +        s.rects += n;
 +        done += n;
 +    }
-+    if (logging() && !(s.presents % 500))
-+        fprintf(stderr, "GPU present: %u presents, %u rectangles, %u busy\n", s.presents, s.rects, s.busy);
++    if (logging() && !(s.presents % 300)) {
++        fprintf(stderr, "GPU present: %u presents, %u rectangles, %u busy; last 300: submitting %.2f ms, waiting %.2f ms each\n", s.presents, s.rects, s.busy, s.submitUs / 300000.0, s.waitUs / 300000.0);
++        s.submitUs = s.waitUs = 0;
++    }
 +    return true;
 +}
 +
@@ -26659,6 +26745,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.cpp
 +{
 +    if (s.off || !pixels)
 +        return;
++    waitPending(); // (its copy may still be reading it)
 +    auto it = s.imports.find(reinterpret_cast<uintptr_t>(pixels));
 +    if (it == s.imports.end())
 +        return;
