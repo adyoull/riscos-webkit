@@ -1467,18 +1467,19 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/posix/ThreadingPOSIX.cpp webkitgt
  #include <wtf/MonotonicTime.h>
  #include <wtf/NeverDestroyed.h>
  #include <wtf/SafeStrerror.h>
-@@ -81,6 +85,10 @@
+@@ -81,6 +85,11 @@
  
  namespace WTF {
  
 +#if OS(RISCOS)
 +WTF_EXPORT_PRIVATE bool riscosNewThreadWantsWorkerCore(const void* context); // NumberOfCores.cpp
++using RISCOSThreadFactory = int (*)(pthread_t*, pthread_attr_t*, void* (*)(void*), void*);
 +#endif
 +
  Thread::~Thread() = default;
  
  #if !OS(DARWIN)
-@@ -190,7 +198,9 @@
+@@ -190,7 +199,9 @@
      }
      g_wtfConfig.isThreadSuspendResumeSignalConfigured = true;
  
@@ -1489,7 +1490,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/posix/ThreadingPOSIX.cpp webkitgt
      globalSemaphoreForSuspendResume.construct(0);
  
      // Signal handlers are process global configuration.
-@@ -231,7 +241,7 @@
+@@ -231,7 +242,7 @@
  
  void Thread::initializeCurrentThreadEvenIfNonWTFCreated()
  {
@@ -1498,17 +1499,44 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/posix/ThreadingPOSIX.cpp webkitgt
      RELEASE_ASSERT(g_wtfConfig.isThreadSuspendResumeSignalConfigured);
      sigset_t mask;
      sigemptyset(&mask);
-@@ -316,7 +326,26 @@
+@@ -303,6 +314,13 @@
+ }
+ #endif
+ 
++#if OS(RISCOS)
++// UnixLib: whether the calling thread is on one of MWC's worker cores.
++extern "C" int __ul_mwc_aux_self(void);
++// Set by the web task in stage 2 (its pump makes the thread on core 0).
++RISCOSThreadFactory riscosCore0ThreadFactory;
++#endif
++
+ bool Thread::establishHandle(NewThreadContext& context, std::optional<size_t> stackSize, QOS qos, SchedulingPolicy schedulingPolicy)
+ {
+     pthread_t threadHandle;
+@@ -316,7 +334,38 @@
  #endif
      if (stackSize)
          pthread_attr_setstacksize(&attr, stackSize.value());
+-    int error = pthread_create(&threadHandle, &attr, wtfThreadEntryPoint, &context);
 +#if OS(RISCOS)
 +    // riscos: computing threads run on MWC's worker cores (NumberOfCores.cpp).
 +    bool riscosOnWorker = riscosNewThreadWantsWorkerCore(&context);
 +    if (riscosOnWorker)
 +        pthread_attr_setmwc_np(&attr, 1);
 +#endif
-     int error = pthread_create(&threadHandle, &attr, wtfThreadEntryPoint, &context);
++    int error;
++#if OS(RISCOS)
++    // Stage 2 (0.0.0.158): a thread made from a thread on a worker core is
++    // on a worker too (UnixLib), whatever it asks. Only computing threads
++    // belong there: one that makes SWIs (the compositor and its GL calls,
++    // the IPC queues) would have each of them carried out on core 0 in the
++    // task's turn. So those are made on core 0 by the web task's pump
++    // (riscosCore0ThreadFactory, Shared/unix/AuxiliaryProcessMain.cpp).
++    if (!riscosOnWorker && riscosCore0ThreadFactory && __ul_mwc_aux_self())
++        error = riscosCore0ThreadFactory(&threadHandle, &attr, wtfThreadEntryPoint, &context);
++    else
++#endif
++    error = pthread_create(&threadHandle, &attr, wtfThreadEntryPoint, &context);
 +#if OS(RISCOS)
 +    // A worker-core thread MWC or UnixLib can't make (a limit reached, such
 +    // as with Reel's decoding threads there too) runs on core 0 instead:
@@ -1525,7 +1553,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/posix/ThreadingPOSIX.cpp webkitgt
      pthread_attr_destroy(&attr);
      if (error) {
          LOG_ERROR("Failed to create pthread at entry point %p with context %p", wtfThreadEntryPoint, &context);
-@@ -357,6 +386,18 @@
+@@ -357,6 +406,18 @@
  #else
      UNUSED_PARAM(threadName);
  #endif
@@ -1544,7 +1572,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/posix/ThreadingPOSIX.cpp webkitgt
      initializeCurrentThreadEvenIfNonWTFCreated();
  }
  
-@@ -462,6 +503,16 @@
+@@ -462,6 +523,16 @@
      if (result != KERN_SUCCESS)
          return makeUnexpected(result);
      return { };
@@ -1561,7 +1589,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/posix/ThreadingPOSIX.cpp webkitgt
  #else
      if (!m_suspendCount) {
          targetThread.store(this);
-@@ -488,6 +539,10 @@
+@@ -488,6 +559,10 @@
  {
  #if OS(DARWIN)
      thread_resume(m_platformThread);
@@ -1572,7 +1600,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/posix/ThreadingPOSIX.cpp webkitgt
  #else
      if (m_suspendCount == 1) {
          // When allowing sigThreadSuspendResume interrupt in the signal handler by sigsuspend and SigThreadSuspendResume is actually issued,
-@@ -551,6 +606,10 @@
+@@ -551,6 +626,10 @@
          CRASH_WITH_INFO(result, KERN_SUCCESS);
      }
      return metadata.userCount * sizeof(uintptr_t);
@@ -13137,7 +13165,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
  namespace IPC {
  
  static constexpr size_t s_messageMaxSize = 4096;
-@@ -82,14 +118,567 @@
+@@ -82,14 +118,572 @@
      void setType(Type type) { m_type = type; }
  #endif // OS(ANDROID)
  
@@ -13674,6 +13702,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
 +    return task;
 +}
 +
++extern "C" int __ul_mwc_aux_self(void); // UnixLib: the caller is on a worker core
++
 +static void riscosWakePeer(int socketDescriptor)
 +{
 +    static const bool off = getenv("WEBKIT_NO_WAKE");
@@ -13688,7 +13718,10 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
 +    // input event's acknowledgement sent just after go unannounced, so the
 +    // browser held the next event (a click's release, a close) until
 +    // something else woke it (0.0.0.156; 6 Dec: clicks took minutes).
-+    if (!peer || (s_riscosWokenAt[socketDescriptor] == now && !WebKit::riscosMainOnWorker()) || !riscosOwnTask())
++    // (0.0.0.158: only for a sender on a worker; the IPC queues are on
++    // core 0 again, and waking the browser for every frame from them made
++    // the two tasks wake each other without end while a page animated)
++    if (!peer || (s_riscosWokenAt[socketDescriptor] == now && !(WebKit::riscosMainOnWorker() && __ul_mwc_aux_self())) || !riscosOwnTask())
 +        return;
 +    s_riscosWokenAt[socketDescriptor] = now;
 +    _kernel_swi_regs r;
@@ -13705,7 +13738,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
  static_assert(sizeof(MessageInfo) + sizeof(AttachmentInfo) * s_attachmentMaxAmount <= s_messageMaxSize, "s_messageMaxSize is too small.");
  
  void Connection::platformInitialize(Identifier&& identifier)
-@@ -110,6 +699,12 @@
+@@ -110,6 +704,12 @@
  
  void Connection::platformInvalidate()
  {
@@ -13718,7 +13751,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
      GUniqueOutPtr<GError> error;
      g_socket_close(m_socket.get(), &error.outPtr());
      if (error)
-@@ -173,6 +768,15 @@
+@@ -173,6 +773,15 @@
              RELEASE_ASSERT_NOT_REACHED();
          }
  #else
@@ -13734,7 +13767,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
          if (!attachmentInfo.isNull())
              attachments[attachmentIndex] = WTF::move(m_fileDescriptors[fdIndex++]);
  #endif
-@@ -188,6 +792,18 @@
+@@ -188,6 +797,18 @@
          return nullptr;
      }
  
@@ -13753,7 +13786,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
      auto handle = WebCore::SharedMemory::Handle { WTF::move(m_fileDescriptors[fdIndex]), messageInfo.bodySize() };
      auto messageBody = WebCore::SharedMemory::map(WTF::move(handle), WebCore::SharedMemory::Protection::ReadOnly);
      if (!messageBody) {
-@@ -198,6 +814,73 @@
+@@ -198,6 +819,73 @@
      return Decoder::create(messageBody->mutableSpan().first(messageInfo.bodySize()), WTF::move(attachments));
  }
  
@@ -13827,7 +13860,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
  IGNORE_CLANG_WARNINGS_BEGIN("unsafe-buffer-usage")
  static ssize_t readBytesFromSocket(GSocket* socket, Vector<uint8_t>& buffer, Vector<UnixFileDescriptor>& fileDescriptors, GCancellable* cancellable, GError** error)
  {
-@@ -254,10 +937,29 @@
+@@ -254,10 +942,29 @@
          m_fileDescriptors.shrink(0);
  
          GUniqueOutPtr<GError> error;
@@ -13857,7 +13890,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
  
              if (g_error_matches(error.get(), G_IO_ERROR, G_IO_ERROR_CONNECTION_CLOSED) || g_error_matches(error.get(), G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
                  connectionDidClose();
-@@ -272,6 +974,9 @@
+@@ -272,6 +979,9 @@
          }
  
          if (!bytesRead) {
@@ -13867,7 +13900,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
              connectionDidClose();
              return;
          }
-@@ -288,8 +993,12 @@
+@@ -288,8 +998,12 @@
          }
  #endif // OS(ANDROID)
  
@@ -13881,7 +13914,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
      }
  }
  
-@@ -349,6 +1058,12 @@
+@@ -349,6 +1063,12 @@
              return false;
      }
  
@@ -13894,7 +13927,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
      return sendOutputMessage(WTF::move(outputMessage));
  }
  
-@@ -363,6 +1078,63 @@
+@@ -363,6 +1083,63 @@
  
      auto& messageInfo = outputMessage.messageInfo();
      const auto& attachments = outputMessage.attachments();
@@ -14604,7 +14637,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
          return false;
  
      if (!m_parameters.processIdentifier->toRawValue() || m_parameters.connectionIdentifier.handle.value() <= 0)
-@@ -92,6 +179,546 @@
+@@ -92,6 +179,623 @@
      return true;
  }
  
@@ -14649,8 +14682,14 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +    fflush(stderr);
 +    __real_abort();
 +}
++extern "C" int pthread_attr_setmwc_np(pthread_attr_t*, int);
++extern "C" int __ul_mwc_aux_self(void); // UnixLib: the caller is on a worker core
++
 +namespace WTF {
 +extern GPollFunc riscosRunLoopPollFunction; // (RunLoopGLib.cpp)
++using RISCOSThreadFactory = int (*)(pthread_t*, pthread_attr_t*, void* (*)(void*), void*);
++extern RISCOSThreadFactory riscosCore0ThreadFactory; // (posix/ThreadingPOSIX.cpp)
++extern volatile int* volatile riscosStage2WakeWord; // (RunLoopGLib.cpp)
 +}
 +// GLib's worker context (gmain.c; exported, not in its public headers)
 +extern "C" GMainContext* g_get_worker_context(void);
@@ -14659,6 +14698,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +
 +static gint riscosPollOnWorker(GPollFD*, guint numberOfFds, gint timeout);
 +static gint riscosPollOnRunLoop(GPollFD*, guint numberOfFds, gint timeout);
++static int riscosCore0Create(pthread_t*, pthread_attr_t*, void* (*)(void*), void*);
 +
 +void riscosStage2Step(const char* step)
 +{
@@ -14712,6 +14752,14 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +        riscosGtkPollFunction() = g_main_context_get_poll_func(nullptr);
 +        g_main_context_set_poll_func(nullptr, riscosPollOnWorker);
 +        WTF::riscosRunLoopPollFunction = riscosPollOnRunLoop; // (and every RunLoop thread's)
++        // threads made from a worker that don't compute: on core 0, by the
++        // pump (*Set MiniBrowser$Stage2Threads worker: all on workers, as
++        // in 0.0.0.157)
++        {
++            const char* placing = getenv("MiniBrowser$Stage2Threads");
++            if (!placing || strncasecmp(placing, "worker", 6))
++                WTF::riscosCore0ThreadFactory = riscosCore0Create;
++        }
 +        // GLib's own worker thread ("gmain", GIO's loop) made now, here on
 +        // core 0 (0.0.0.155): made later, from a thread on a worker, it was
 +        // on a worker too, and its idle wait spun in UnixLib's
@@ -14883,12 +14931,74 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +    return itself;
 +}
 +
++// Stage 2's core-0 thread factory (0.0.0.158). A thread on a worker core
++// can't make a thread on core 0 (UnixLib makes it on a worker too), so it
++// asks the pump, which makes it here on core 0 in its next turn and wakes
++// the asker. WTF uses it for every thread that isn't a computing one
++// (posix/ThreadingPOSIX.cpp), so the compositor with its GL calls and the
++// IPC queues make their SWIs on core 0 directly, as without stage 2.
++struct RISCOSCore0Create {
++    pthread_t* thread;
++    pthread_attr_t* attributes;
++    void* (*entry)(void*);
++    void* argument;
++    int result;
++    volatile bool done;
++    pthread_cond_t finished;
++    RISCOSCore0Create* next;
++};
++static RISCOSCore0Create* s_core0Creates;
++static unsigned s_core0Made;
++
++static int riscosCore0Create(pthread_t* thread, pthread_attr_t* attributes, void* (*entry)(void*), void* argument)
++{
++    RISCOSCore0Create request { thread, attributes, entry, argument, 0, false, PTHREAD_COND_INITIALIZER, nullptr };
++    pthread_mutex_lock(&s_workerPollLock);
++    RISCOSCore0Create** link = &s_core0Creates;
++    while (*link)
++        link = &(*link)->next;
++    *link = &request; // (in order)
++    if (volatile int* word = WTF::riscosStage2WakeWord)
++        *word = 1; // the pump's turn at the Wimp's next look
++    while (!request.done)
++        pthread_cond_wait(&request.finished, &s_workerPollLock);
++    pthread_mutex_unlock(&s_workerPollLock);
++    pthread_cond_destroy(&request.finished);
++    return request.result;
++}
++
++// (the pump, on core 0, with s_workerPollLock held)
++static void riscosMakeCore0Threads()
++{
++    // (made with the lock let go: pthread_create may switch threads, and
++    // the waits of the threads on workers shouldn't stall for it)
++    RISCOSCore0Create* requests = s_core0Creates;
++    if (!requests)
++        return;
++    s_core0Creates = nullptr;
++    pthread_mutex_unlock(&s_workerPollLock);
++    for (RISCOSCore0Create* request = requests; request; request = request->next) {
++        pthread_attr_setmwc_np(request->attributes, 0);
++        request->result = pthread_create(request->thread, request->attributes, request->entry, request->argument);
++        if (!request->result)
++            s_core0Made++;
++    }
++    pthread_mutex_lock(&s_workerPollLock);
++    for (RISCOSCore0Create* request = requests; request;) {
++        RISCOSCore0Create* next = request->next; // (the asker's, gone once it's woken)
++        request->done = true;
++        pthread_cond_signal(&request->finished);
++        request = next;
++    }
++}
++
 +bool riscosServeWorkerPoll()
 +{
-+    if (!riscosMainOnWorker() || riscosWorkerPollsItself() || !s_workerPolls)
++    if (!riscosMainOnWorker() || (!s_core0Creates && (riscosWorkerPollsItself() || !s_workerPolls)))
 +        return false;
 +    bool woke = false;
 +    pthread_mutex_lock(&s_workerPollLock);
++    riscosMakeCore0Threads();
 +    gint64 now = g_get_monotonic_time();
 +    for (RISCOSWorkerPoll** link = &s_workerPolls; *link;) {
 +        RISCOSWorkerPoll* wait = *link;
@@ -14929,7 +15039,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +    s_workerPollsForwarded++;
 +    gint ready = numberOfFds ? poll(reinterpret_cast<struct pollfd*>(fds), numberOfFds, 0) : 0;
 +    if (ready || !timeout) {
-+        if (ready > 0 && mainThread)
++        if (ready > 0 && (mainThread || !__ul_mwc_aux_self())) // (a core-0 thread too: it runs only in the pump's turn)
 +            riscosNoteActivity();
 +        return ready;
 +    }
@@ -14944,7 +15054,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +            s_workerPollsForwarded++;
 +            ready = numberOfFds ? poll(reinterpret_cast<struct pollfd*>(fds), numberOfFds, 0) : 0;
 +            if (ready) {
-+                if (ready > 0 && mainThread)
++                if (ready > 0 && (mainThread || !__ul_mwc_aux_self())) // (a core-0 thread too: it runs only in the pump's turn)
 +                    riscosNoteActivity();
 +                return ready;
 +            }
@@ -14963,7 +15073,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +    ready = wait.result;
 +    if (ready < 0)
 +        errno = wait.error;
-+    if (ready > 0 && mainThread)
++    if (ready > 0 && (mainThread || !__ul_mwc_aux_self())) // (a core-0 thread too: it runs only in the pump's turn)
 +        riscosNoteActivity();
 +    return ready;
 +}
