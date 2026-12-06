@@ -72,6 +72,13 @@ if [ "${NEON:-0}" = 1 ]; then
   B=$B-neon
   CPU="-mfpu=neon -mtune=cortex-a72 -mcpu=generic-armv7-a"
 fi
+# WASM=1: WebAssembly (JavaScriptCore's in-place interpreter and BBQ JIT on
+# 32-bit ARM), in a build folder of its own (-wasm)
+WASM_OPTS="-DENABLE_WEBASSEMBLY=OFF"
+if [ "${WASM:-0}" = 1 ]; then
+  B=$B-wasm
+  WASM_OPTS="-DENABLE_WEBASSEMBLY=ON"
+fi
 SRC=$S/webkitgtk-$WEBKIT_VERSION
 # WebKitGTK 2.52 (WEBKIT=2.52 GCC16=1): Skia draws pages (Cairo is gone
 # from WebKit); it is in WebKit's own source tree. Media stays Reelcore's
@@ -148,7 +155,7 @@ cmake -G Ninja -S "$SRC" -B "$B" \
   -DENABLE_WEBGL=OFF -DENABLE_XSLT=OFF -DENABLE_GEOLOCATION=OFF \
   -DENABLE_ACCESSIBILITY=OFF \
   $ENGINE $V252 \
-  -DENABLE_WEBASSEMBLY=OFF -DENABLE_SAMPLING_PROFILER=OFF -DUSE_SYSTEM_MALLOC=ON \
+  $WASM_OPTS -DENABLE_SAMPLING_PROFILER=OFF -DUSE_SYSTEM_MALLOC=ON \
   -DENABLE_API_TESTS=OFF -DDEVELOPER_MODE=OFF \
   -DCMAKE_C_FLAGS="$THUMB $CPU $GC $INC $MAP $PGOF" -DCMAKE_CXX_FLAGS="$THUMB $CPU $GC $INC $MAP $PGOF" \
   -DCMAKE_EXE_LINKER_FLAGS="$PGOL -L$UL_LIB -L$P/lib $P/lib/icudata-stub.o -Wl,--gc-sections -Wl,-u,eglGetProcAddress -Wl,-u,riscos_mesa_gpu -Wl,-u,WebKitResourcesGResourceBundle_get_resource" \

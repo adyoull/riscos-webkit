@@ -14104,7 +14104,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/unix/UnixMessage.h we
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcessMain.h webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcessMain.h
 --- orig/webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcessMain.h
 +++ webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcessMain.h
-@@ -36,6 +36,33 @@
+@@ -36,6 +36,34 @@
  
  namespace WebKit {
  
@@ -14125,6 +14125,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcessMain.h webk
 +bool riscosServeWorkerPoll();
 +// Is the main thread waiting for its descriptors (not working)?
 +bool riscosWorkerPollWaiting();
++unsigned riscosWorkerPollsTimedOut();
 +// Is every thread that uses those waits waiting (nothing wants core 0)?
 +bool riscosAllWaitersParked();
 +void riscosWorkerPollStats(unsigned& served, unsigned& forwarded);
@@ -14138,7 +14139,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcessMain.h webk
  class AuxiliaryProcessMainCommon {
  public:
      AuxiliaryProcessMainCommon();
-@@ -65,15 +92,30 @@
+@@ -65,15 +93,30 @@
          m_parameters.processType = AuxiliaryProcessType::processType;
          setAuxiliaryProcessType(m_parameters.processType);
  
@@ -14672,7 +14673,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
          return false;
  
      if (!m_parameters.processIdentifier->toRawValue() || m_parameters.connectionIdentifier.handle.value() <= 0)
-@@ -92,6 +179,652 @@
+@@ -92,6 +179,699 @@
      return true;
  }
  
@@ -15082,6 +15083,19 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +    s_workerPollsServed = s_workerPollsForwarded = 0;
 +}
 +
++// MiniBrowser$Stage2SelfTimeout 1: a waiter on a worker times out by itself.
++// Off: in 0.0.0.167 the page never drew and the desktop froze (a forwarded
++// OS_Word waited 2.8 s), not yet understood; with it off the page works.
++static bool s_pollSelfTimeout = getenv("MiniBrowser$Stage2SelfTimeout") && atoi(getenv("MiniBrowser$Stage2SelfTimeout"));
++static unsigned s_workerPollsTimedOut;
++
++unsigned riscosWorkerPollsTimedOut()
++{
++    unsigned count = s_workerPollsTimedOut;
++    s_workerPollsTimedOut = 0;
++    return count;
++}
++
 +static gint riscosPollWaiting(GPollFD* fds, guint numberOfFds, gint timeout, bool mainThread)
 +{
 +    // first a look of its own (one forwarded SWI): work already waiting
@@ -15130,8 +15144,42 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +    s_workerPolls = &wait;
 +    if (mainThread)
 +        s_mainThreadWaiting = true;
-+    while (wait.waiting)
-+        pthread_cond_wait(&wait.done, &s_workerPollLock);
++    // A waiter on a worker with a deadline times out by itself (0.0.0.167):
++    // otherwise its deadline is only seen when the pump serves, and with
++    // the pump out of its turn a timer waited for the Wimp's next null
++    // event, up to a centisecond late. (A CLOCK_MONOTONIC condition
++    // variable: MWC times it on the worker, no forwarded SWI.)
++    bool timed = deadline != G_MAXINT64 && s_pollSelfTimeout && __ul_mwc_aux_self();
++    if (timed) {
++        pthread_cond_destroy(&wait.done);
++        pthread_condattr_t attributes;
++        pthread_condattr_init(&attributes);
++        pthread_condattr_setclock(&attributes, CLOCK_MONOTONIC);
++        pthread_cond_init(&wait.done, &attributes);
++        pthread_condattr_destroy(&attributes);
++    }
++    struct timespec until { static_cast<time_t>(deadline / 1000000), static_cast<long>(deadline % 1000000) * 1000 };
++    while (wait.waiting) {
++        if (!timed) {
++            pthread_cond_wait(&wait.done, &s_workerPollLock);
++            continue;
++        }
++        if (pthread_cond_timedwait(&wait.done, &s_workerPollLock, &until) == ETIMEDOUT && wait.waiting) {
++            for (RISCOSWorkerPoll** link = &s_workerPolls; *link; link = &(*link)->next) {
++                if (*link == &wait) {
++                    *link = wait.next;
++                    break;
++                }
++            }
++            if (mainThread)
++                s_mainThreadWaiting = false;
++            wait.waiting = false;
++            wait.result = 0;
++            if (s_pollParked)
++                s_pollParked--;
++            s_workerPollsTimedOut++;
++        }
++    }
 +    pthread_mutex_unlock(&s_workerPollLock);
 +    pthread_cond_destroy(&wait.done);
 +    ready = wait.result;
@@ -16108,7 +16156,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
 --- orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
 +++ webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
-@@ -28,6 +28,12 @@
+@@ -28,6 +28,13 @@
  #include "WebProcessMain.h"
  
  #include "AuxiliaryProcessMain.h"
@@ -16116,12 +16164,13 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +#include <WebCore/StradaIPC.h>
 +namespace WTF {
 +extern volatile int* volatile riscosStage2WakeWord; // (RunLoopGLib.cpp)
++extern volatile unsigned riscosStage2Nudges; // (RunLoopGLib.cpp)
 +}
 +#endif
  #include "WebProcess.h"
  #include <libintl.h>
  #include <locale.h>
-@@ -57,9 +63,455 @@
+@@ -57,9 +64,476 @@
  #include <wtf/SystemTracing.h>
  #endif
  
@@ -16326,6 +16375,10 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +static bool s_pumpInFlight, s_pumpFrameEnd = true;
 +// MiniBrowser$PumpSleep 1: usleep(1000) between serves, as up to 0.0.0.165
 +static bool s_pumpSleep;
++// (0 by default: 4 ms gave scrolling 36.0 frames a second against 40.6)
++static gint64 s_pumpMainHold = 0;
++static bool s_pumpWord;
++static unsigned s_turnMainBusy;
 +static gint64 s_pumpHold = 4000;
 +static gint64 s_turnTime;
 +static volatile int s_riscosMainResult;
@@ -16387,6 +16440,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +    }
 +    s_pumpOld = getenv("MiniBrowser$PumpOld");
 +    s_pumpSleep = getenv("MiniBrowser$PumpSleep") && atoi(getenv("MiniBrowser$PumpSleep"));
++    s_pumpWord = getenv("MiniBrowser$PumpWord") && atoi(getenv("MiniBrowser$PumpWord"));
++    if (const char* mainHold = getenv("MiniBrowser$PumpMainHold"))
++        s_pumpMainHold = std::max(0, atoi(mainHold)) * 1000;
 +    s_pumpInFlight = getenv("MiniBrowser$PumpInFlight") && atoi(getenv("MiniBrowser$PumpInFlight"));
 +    if (const char* frameEnd = getenv("MiniBrowser$PumpFrameEnd"))
 +        s_pumpFrameEnd = atoi(frameEnd);
@@ -16467,8 +16523,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +                //   serves that wake nothing.
 +                riscosFrameSent() = false;
 +                // (no turn at all when nothing is happening: as before)
-+                bool wanted = turnStarted < riscosActiveUntil() || (word && *word) || riscosRenderPending() || (s_pumpInFlight && riscosCore0FrameInFlight() > 0);
++                bool wanted = turnStarted < riscosActiveUntil() || (word && *word) || riscosRenderPending() || (s_pumpMainHold && !riscosWorkerPollWaiting()) || (s_pumpInFlight && riscosCore0FrameInFlight() > 0);
 +                bool wakeLast = false;
++                unsigned lastNudges = ::WTF::riscosStage2Nudges;
 +                while (wanted) {
 +                    gint64 now = g_get_monotonic_time();
 +                    bool inFlight = s_pumpInFlight && riscosCore0FrameInFlight() > 0;
@@ -16493,8 +16550,21 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +                    else
 +                        sched_yield();
 +                    bool woke = riscosServeWorkerPoll();
-+                    wakeLast = woke || (word && *word) || riscosRenderPending();
-+                    if (!wakeLast && !(s_pumpInFlight && riscosCore0FrameInFlight())) {
++                    // (a nudge from a worker, not the word as such: MWC sets
++                    // that for each forwarded SWI too; MiniBrowser$PumpWord 1
++                    // counts the word, as 0.0.0.166-167)
++                    unsigned nudges = ::WTF::riscosStage2Nudges;
++                    bool nudged = nudges != lastNudges;
++                    lastNudges = nudges;
++                    wakeLast = woke || nudged || (s_pumpWord && word && *word) || riscosRenderPending();
++                    // (0.0.0.167: and not while the main thread is working,
++                    // for up to MiniBrowser$PumpMainHold ms (4): its update
++                    // goes on to the compositor and its SWIs are served in
++                    // this turn, not the next)
++                    bool mainBusy = !riscosWorkerPollWaiting() && g_get_monotonic_time() - turnStarted < s_pumpMainHold;
++                    if (mainBusy)
++                        s_turnMainBusy++;
++                    if (!wakeLast && !mainBusy && !(s_pumpInFlight && riscosCore0FrameInFlight())) {
 +                        if (++idleServes >= 2) {
 +                            s_turnsLeftEarly++;
 +                            break;
@@ -16564,8 +16634,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +        if (stats && g_get_monotonic_time() - statsSince >= 5000000) {
 +            unsigned served, forwarded;
 +            riscosWorkerPollStats(served, forwarded);
-+            fprintf(stderr, "Pump (stage 2): %u Wimp polls in 5 s, %u for the forward word; the main thread's waits: %u ended by the pump, %u polls of its own; turns: %u, %.1f ms each, %u ended early (idle), %u after a frame, %u at the hold, %u at the cap\n", pumps, forwards, served, forwarded, s_turns, s_turns ? s_turnTime / 1000.0 / s_turns : 0.0, s_turnsLeftEarly, s_turnsFrameEnd, s_turnsHeld, s_turnsCapped);
-+            s_turns = s_turnsLeftEarly = s_turnsFrameEnd = s_turnsHeld = s_turnsCapped = 0;
++            fprintf(stderr, "Pump (stage 2): %u Wimp polls in 5 s, %u for the forward word; the main thread's waits: %u ended by the pump, %u polls of its own; turns: %u, %.1f ms each, %u ended early (idle), %u after a frame, %u at the hold, %u at the cap; %u serves kept for the main thread, %u waits timed out by themselves\n", pumps, forwards, served, forwarded, s_turns, s_turns ? s_turnTime / 1000.0 / s_turns : 0.0, s_turnsLeftEarly, s_turnsFrameEnd, s_turnsHeld, s_turnsCapped, s_turnMainBusy, riscosWorkerPollsTimedOut());
++            s_turns = s_turnsLeftEarly = s_turnsFrameEnd = s_turnsHeld = s_turnsCapped = s_turnMainBusy = 0;
 +            s_turnTime = 0;
 +            pumps = forwards = 0;
 +            statsSince = g_get_monotonic_time();
@@ -16577,7 +16647,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  class WebProcessMainGtk final: public AuxiliaryProcessMainBase<WebProcess> {
  public:
      bool platformInitialize() override
-@@ -68,10 +520,16 @@
+@@ -68,10 +542,16 @@
          SysprofAnnotator::createIfNeeded("WebKit (Web)"_s);
  #endif
  
@@ -16594,7 +16664,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  #if USE(SKIA)
          SkGraphics::Init();
  #if USE(SKIA_OPENTYPE_SVG)
-@@ -84,13 +542,22 @@
+@@ -84,13 +564,22 @@
              g_usleep(30 * G_USEC_PER_SEC);
  #endif
  
@@ -16617,7 +16687,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
          bindtextdomain(GETTEXT_PACKAGE, LOCALEDIR);
          bind_textdomain_codeset(GETTEXT_PACKAGE, "UTF-8");
  
-@@ -105,6 +572,66 @@
+@@ -105,6 +594,66 @@
      }
  };
  
@@ -16684,7 +16754,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  int WebProcessMain(int argc, char** argv)
  {
  #if !USE(GTK4) && USE(CAIRO)
-@@ -118,6 +645,44 @@
+@@ -118,6 +667,44 @@
      unsetenv("GTK_THEME");
  #endif
  
@@ -24551,7 +24621,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/glib/RunLoopGLib.cpp webkitgtk-2.
          runLoopSource.runLoop->notifyEvent(RunLoop::Event::DidDispatch, name);
          return returnValue;
      },
-@@ -133,12 +243,46 @@
+@@ -133,12 +243,54 @@
      nullptr, // closure_marshall
  };
  
@@ -24572,6 +24642,12 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/glib/RunLoopGLib.cpp webkitgtk-2.
 +// riscos, stage 2: serves the waiting threads at once (the pump's
 +// riscosServeWorkerPoll); called by a waker on core 0 (0.0.0.162).
 +bool (*riscosStage2ServeNow)();
++// riscos, stage 2: how many times a worker asked the pump for its turn
++// (riscosStage2Nudge). The pump keeps its turn going for these, not for the
++// forward word as such: MWC sets that for every forwarded SWI too, which
++// kept the pump spinning through every turn while the main thread ran
++// JavaScript (0.0.0.166-167: Octane's Richards 4,300 -> 1,580).
++volatile unsigned riscosStage2Nudges;
 +extern "C" int __ul_mwc_aux_self(void); // UnixLib: the caller is on a worker core
 +
 +// Another thread gave a RunLoop work (or a timer): wake its thread now if
@@ -24580,8 +24656,10 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/glib/RunLoopGLib.cpp webkitgtk-2.
 +{
 +    if (riscosStage2ServeNow && !__ul_mwc_aux_self())
 +        riscosStage2ServeNow();
-+    else if (volatile int* word = riscosStage2WakeWord)
++    else if (volatile int* word = riscosStage2WakeWord) {
++        riscosStage2Nudges++; // (a lost count now and then doesn't matter)
 +        *word = 1;
++    }
 +}
 +#endif
 +
@@ -24598,7 +24676,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/glib/RunLoopGLib.cpp webkitgtk-2.
  
      m_source = adoptGRef(g_source_new(&RunLoop::s_runLoopSourceFunctions, sizeof(RunLoopSource)));
      auto& runLoopSource = *reinterpret_cast<RunLoopSource*>(m_source.get());
-@@ -226,6 +370,19 @@
+@@ -226,6 +378,19 @@
  void RunLoop::wakeUp()
  {
      g_source_set_ready_time(m_source.get(), 0);
@@ -24618,7 +24696,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/glib/RunLoopGLib.cpp webkitgtk-2.
  }
  
  RunLoop::CycleResult RunLoop::cycle(RunLoopMode)
-@@ -374,6 +531,13 @@
+@@ -374,6 +539,13 @@
      m_interval = interval;
      m_isRepeating = repeat;
      updateReadyTime();

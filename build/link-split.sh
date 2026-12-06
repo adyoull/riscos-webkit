@@ -18,6 +18,7 @@ cd "$(dirname "$0")/.."
 . build/env.sh
 B=$WORK/webkit-jit-build${MEDIA:+-media}${WEBRTC:+-rtc}
 [ "${NEON:-0}" = 1 ] && B=$B-neon
+[ "${WASM:-0}" = 1 ] && B=$B-wasm
 [ -f "$B/build.ninja" ] || { echo "no build in $B (MEDIA and WEBRTC as for build-webkit.sh)" >&2; exit 1; }
 O=$B/split
 mkdir -p "$O"

@@ -26,6 +26,7 @@ if [ "${MEDIA:-0}" = 1 ]; then B=$B-media; REEL_DEVKIT=${REEL_DEVKIT:-$WORK/ffmp
 # WEBRTC=1 (with MEDIA=1): the build with WebRTC by libdatachannel
 if [ "${WEBRTC:-0}" = 1 ]; then B=$B-rtc; fi
 if [ "${NEON:-0}" = 1 ]; then B=$B-neon; fi
+if [ "${WASM:-0}" = 1 ]; then B=$B-wasm; fi
 D=$GTK_SDK/share/riscos-gtk
 ELF2AIF=$UNIXLIB_WEB/tools/elf2aif/elf2aif
 PTHTICKER=$UNIXLIB_WEB/build/work/build/pthticker
