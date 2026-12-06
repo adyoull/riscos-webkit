@@ -16057,7 +16057,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  #include "WebProcess.h"
  #include <libintl.h>
  #include <locale.h>
-@@ -57,9 +63,338 @@
+@@ -57,9 +63,349 @@
  #include <wtf/SystemTracing.h>
  #endif
  
@@ -16245,6 +16245,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +// Set once exit() has begun (an atexit handler registered after GTK's, so
 +// run before its Wimp_CloseDown): the pump stops polling the Wimp then.
 +static volatile bool s_riscosExiting;
++// WebKit's main thread has returned (on its worker): the pump ends the task.
++static volatile bool s_riscosMainReturned;
++static volatile int s_riscosMainResult;
 +
 +static void riscosStage2NoteExit()
 +{
@@ -16347,6 +16350,14 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +                riscosServeWorkerPoll();
 +            }
 +        }
++        if (s_riscosMainReturned && !s_riscosExiting) {
++            // (on core 0: UnixLib's ordinary exit frees the task's areas
++            // and runs the atexit handlers, as without stage 2)
++            riscosStage2Note("ending the task from the pump (core 0), status %d", s_riscosMainResult);
++            fflush(stderr);
++            riscosUnsetForwardWord();
++            exit(s_riscosMainResult);
++        }
 +        while (s_riscosExiting) {
 +            // (the task is ending: no more Wimp polls; the exit ends it. Its
 +            // handlers may still wait for the main thread's descriptors.)
@@ -16396,7 +16407,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  class WebProcessMainGtk final: public AuxiliaryProcessMainBase<WebProcess> {
  public:
      bool platformInitialize() override
-@@ -68,10 +403,16 @@
+@@ -68,10 +414,16 @@
          SysprofAnnotator::createIfNeeded("WebKit (Web)"_s);
  #endif
  
@@ -16413,7 +16424,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  #if USE(SKIA)
          SkGraphics::Init();
  #if USE(SKIA_OPENTYPE_SVG)
-@@ -84,13 +425,22 @@
+@@ -84,13 +436,22 @@
              g_usleep(30 * G_USEC_PER_SEC);
  #endif
  
@@ -16436,7 +16447,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
          bindtextdomain(GETTEXT_PACKAGE, LOCALEDIR);
          bind_textdomain_codeset(GETTEXT_PACKAGE, "UTF-8");
  
-@@ -105,6 +455,57 @@
+@@ -105,6 +466,66 @@
      }
  };
  
@@ -16463,10 +16474,19 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +        fprintf(stderr, "stage 2: main thread's stack &%08x-&%08x (sp &%08x)\n", static_cast<unsigned>(reinterpret_cast<uintptr_t>(base)), static_cast<unsigned>(reinterpret_cast<uintptr_t>(base) + size), static_cast<unsigned>(reinterpret_cast<uintptr_t>(&sp)));
 +    }
 +    int result = AuxiliaryProcessMain<WebProcessMainGtk>(arguments->argc, arguments->argv);
-+    riscosStage2Note("WebKit's main thread returned %d: ending the task", result);
-+    fflush(stderr);
-+    riscosUnsetForwardWord();
-+    _exit(result); // (UnixLib ends the task from core 0, MWC stops the threads)
++    riscosStage2Note("WebKit's main thread returned %d: the pump ends the task", result);
++    // The task ends from core 0, through the pump (0.0.0.161): until
++    // 0.0.0.160 this thread called _exit here, on its worker, and UnixLib's
++    // exit from an aux thread left the task's heap and mmap areas behind
++    // (6 Dec: about 600 MB after a stage-2 Octane run, so the next start
++    // couldn't get address space), and the atexit handlers (GL, Mesa) never
++    // ran (V3DRender's buffer areas grew by about 130 MB).
++    s_riscosMainResult = result;
++    s_riscosMainReturned = true;
++    if (s_riscosForwardWord)
++        *s_riscosForwardWord = 1; // the pump's turn at the Wimp's next look
++    while (true)
++        sleep(60); // (stopped by the exit)
 +    return nullptr;
 +}
 +
@@ -16494,7 +16514,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  int WebProcessMain(int argc, char** argv)
  {
  #if !USE(GTK4) && USE(CAIRO)
-@@ -118,6 +519,44 @@
+@@ -118,6 +539,44 @@
      unsetenv("GTK_THEME");
  #endif
  
