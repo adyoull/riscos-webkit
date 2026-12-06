@@ -3,7 +3,7 @@
 30 REM (the Acorn URI handler and the ANT "open URL" message) to the browser.
 40 REM Copyright (c) 2026 Andrew Youll. BSD-2-Clause.
 50 ON ERROR PROCfail
-60 DIM b% 1024, c% 2048, t% 256, w% 512
+60 DIM b% 1024, c% 2048, t% 256, w% 512, rm%(15)
 70 task%=0:child%=0:win%=0:icon%=-1
 80 SYS "OS_GetEnv" TO env%
 90 PROCcommand(env%)
@@ -149,7 +149,7 @@
 1490 DEF PROCmessage
 1500 CASE b%!16 OF
 1510 WHEN 0:PROCend
-1520 WHEN &400C3:IF child%<>0 AND b%!4=child% THEN PROCend
+1520 WHEN &400C3:IF child%<>0 AND b%!4=child% THEN child%=0:PROCtidy:PROCend
 1530 WHEN &4E382:PROCuri
 1540 WHEN &4AF80:PROCant
 1550 ENDCASE
@@ -212,3 +212,43 @@
 2120 IF child%=0 THEN SYS "XOS_CLI",c%
 2130 END
 2140 ENDPROC
+2150 :
+2160 DEF PROCtidy
+2170 REM The browser has closed and its two helper tasks leave just after it.
+2180 REM Each of the three removes the shared areas (code, ICU data, acks)
+2190 REM only if no other Strada task is listed, so when they leave together
+2200 REM none of them may (6 Dec: 137 MB of code, 30 MB of ICU data left).
+2210 REM Once none is left (or after 20 s), remove what they left, unless
+2220 REM another Strada has started meanwhile (its own "Strada links").
+2230 LOCAL t0%,now%,r%
+2240 SYS "OS_ReadMonotonicTime" TO t0%
+2250 REPEAT
+2260 SYS "OS_ReadMonotonicTime" TO now%
+2270 SYS "Wimp_PollIdle",0,b%,now%+25 TO r%
+2280 IF r%<>0 THEN PROCevent(r%)
+2290 UNTIL NOT FNany OR now%-t0%>2000
+2300 IF NOT FNany THEN PROCremove
+2310 ENDPROC
+2320 :
+2330 DEF FNany
+2340 REM Is any Strada task listed, other than this one?
+2350 LOCAL n%,e%,f%,v%,a$
+2360 n%=0:f%=FALSE
+2370 REPEAT
+2380 SYS "XTaskManager_EnumerateTasks",n%,t%,16 TO n%,e%;v%
+2390 IF v% AND 1 THEN n%=-1:f%=TRUE ELSE IF e%>t% AND t%!0<>task% THEN a$=FNstr(t%!4):IF a$="Strada" OR a$="Strada links" OR a$="WebKit network" OR a$="WebKit web content" THEN f%=TRUE
+2400 UNTIL n%<0 OR f%
+2410 =f%
+2420 :
+2430 DEF PROCremove
+2440 REM OS_DynamicArea 3 lists the areas, 2 gives a name (r8), 1 removes one
+2450 LOCAL n%,nm%,k%,i%,a$
+2460 n%=-1:k%=0
+2470 REPEAT
+2480 SYS "OS_DynamicArea",3,n% TO ,n%
+2490 IF n%<>-1 THEN SYS "OS_DynamicArea",2,n% TO ,,,,,,,,nm%:a$=FNstr(nm%):IF LEFT$(a$,12)="Strada code " OR a$="Strada acks" OR a$="WebKit ICU data" THEN IF k%<=15 THEN rm%(k%)=n%:k%+=1
+2500 UNTIL n%=-1
+2510 FOR i%=0 TO k%-1
+2520 SYS "XOS_DynamicArea",1,rm%(i%)
+2530 NEXT
+2540 ENDPROC
