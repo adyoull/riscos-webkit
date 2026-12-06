@@ -14040,7 +14040,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/unix/UnixMessage.h we
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcessMain.h webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcessMain.h
 --- orig/webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcessMain.h
 +++ webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcessMain.h
-@@ -36,6 +36,17 @@
+@@ -36,6 +36,31 @@
  
  namespace WebKit {
  
@@ -14048,6 +14048,20 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcessMain.h webk
 +// riscos: start as a Wimp task (output to <Wimp$ScrapDir>.WebKit<kind><id>),
 +// before anything else in a web or network process's main.
 +void riscosStartTask(const char* kind, const char* taskName, int argc, char** argv);
++
++// riscos, stage 2: a timed line in the task's log for each step of the
++// main thread's start-up, when it runs on a worker core (so a stall shows
++// which step it was in); nothing otherwise.
++void riscosStage2Step(const char* step);
++
++// riscos, stage 2: called by the pump (on core 0) each turn: polls the
++// main thread's descriptors for it and wakes it if one is ready or its
++// wait is over (true then). The counts since the last call, for the pump's
++// statistics: waits served by the pump, polls the main thread made itself.
++bool riscosServeWorkerPoll();
++// Is the main thread waiting for its descriptors (not working)?
++bool riscosWorkerPollWaiting();
++void riscosWorkerPollStats(unsigned& served, unsigned& forwarded);
 +
 +// riscos: let this task's other threads (IPC, timers, the network) run
 +// each time its main thread waits for the Wimp. Call once GTK is set up,
@@ -14058,6 +14072,37 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcessMain.h webk
  class AuxiliaryProcessMainCommon {
  public:
      AuxiliaryProcessMainCommon();
+@@ -65,15 +90,30 @@
+         m_parameters.processType = AuxiliaryProcessType::processType;
+         setAuxiliaryProcessType(m_parameters.processType);
+ 
++#if OS(RISCOS)
++        riscosStage2Step("platformInitialize");
++#endif
+         if (!platformInitialize())
+             return EXIT_FAILURE;
+ 
++#if OS(RISCOS)
++        riscosStage2Step("parseCommandLine");
++#endif
+         if (!parseCommandLine(argc, argv))
+             return EXIT_FAILURE;
+ 
++#if OS(RISCOS)
++        riscosStage2Step("InitializeWebKit2");
++#endif
+         InitializeWebKit2();
+ 
++#if OS(RISCOS)
++        riscosStage2Step("initializeAuxiliaryProcess");
++#endif
+         initializeAuxiliaryProcess(WTF::move(m_parameters));
++#if OS(RISCOS)
++        riscosStage2Step("RunLoop::run");
++#endif
+         RunLoop::run();
+         platformFinalize();
+ 
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/RISCOSWimp.h webkitgtk-2.52.6/Source/WebKit/Shared/RISCOSWimp.h
 --- orig/webkitgtk-2.52.6/Source/WebKit/Shared/RISCOSWimp.h
 +++ webkitgtk-2.52.6/Source/WebKit/Shared/RISCOSWimp.h
@@ -14415,7 +14460,16 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/glib/ProcessExecutablePathG
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
 --- orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
 +++ webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
-@@ -46,6 +46,83 @@
+@@ -31,6 +31,8 @@
+ #include <signal.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <strings.h>
++#include <errno.h>
+ #include <wtf/text/StringToIntegerConversion.h>
+ #include <wtf/unix/UnixFileDescriptor.h>
+ 
+@@ -46,6 +48,83 @@
  __attribute__((weak)) extern "C" int __llvm_profile_dump(void);
  #endif
  
@@ -14499,7 +14553,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
  namespace WebKit {
  
  AuxiliaryProcessMainCommon::AuxiliaryProcessMainCommon()
-@@ -73,9 +150,17 @@
+@@ -73,9 +152,17 @@
      } else
          return false;
  
@@ -14519,7 +14573,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
          return false;
  
      if (!m_parameters.processIdentifier->toRawValue() || m_parameters.connectionIdentifier.handle.value() <= 0)
-@@ -92,6 +177,401 @@
+@@ -92,6 +179,538 @@
      return true;
  }
  
@@ -14564,9 +14618,26 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +    fflush(stderr);
 +    __real_abort();
 +}
++namespace WTF {
++extern GPollFunc riscosRunLoopPollFunction; // (RunLoopGLib.cpp)
++}
++
 +namespace WebKit {
 +
 +static gint riscosPollOnWorker(GPollFD*, guint numberOfFds, gint timeout);
++static gint riscosPollOnRunLoop(GPollFD*, guint numberOfFds, gint timeout);
++
++void riscosStage2Step(const char* step)
++{
++    if (!riscosMainOnWorker())
++        return;
++    static gint64 start = g_get_monotonic_time();
++    char line[160];
++    int n = snprintf(line, sizeof(line), "stage 2 step [%lld ms]: %s\n", static_cast<long long>((g_get_monotonic_time() - start) / 1000), step);
++    if (n > static_cast<int>(sizeof(line)) - 1)
++        n = sizeof(line) - 1;
++    write(2, line, n); // (no stdio lock: a thread holding it may be stopped)
++}
 +
 +void riscosStartTask(const char* kind, const char* taskName, int argc, char** argv)
 +{
@@ -14607,6 +14678,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +        // turns, so no yield thread either.
 +        riscosGtkPollFunction() = g_main_context_get_poll_func(nullptr);
 +        g_main_context_set_poll_func(nullptr, riscosPollOnWorker);
++        WTF::riscosRunLoopPollFunction = riscosPollOnRunLoop; // (and every RunLoop thread's)
 +        return;
 +    }
 +    riscosLetThreadsRunWhileWaiting();
@@ -14732,22 +14804,141 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +// threads that read the IPC connections write to, among them), and if none
 +// is ready sleep for up to 2 ms at a time (a futex wait with MWC: no SWIs,
 +// so nothing for core 0 to serve) until GLib's timeout.
++// Stage 2's wait for the main thread's descriptors (0.0.0.152). Until
++// 0.0.0.151 the main thread, on a worker, polled them itself every 2 ms:
++// each poll() (a socket SWI), clock read and usleep is a SWI MWC carries
++// out on core 0, so the forward word was set without end, the pump held
++// core 0 for it, and the task took most of core 0 even with nothing to do
++// (6 Dec: the network task's AddWebsiteDataStore took 171 s, not 1 s, and
++// the page never loaded). Now, when nothing is ready, the main thread waits
++// on a condition variable (a futex wait on its own core: no SWIs), and the
++// pump polls the descriptors on core 0 in each of its turns, waking it when
++// one is ready or its time is up (riscosServeWorkerPoll).
++// *Set MiniBrowser$Stage2Poll worker: the old way (testing).
++static pthread_mutex_t s_workerPollLock = PTHREAD_MUTEX_INITIALIZER;
++// One for each thread waiting (on its own stack, listed while it waits):
++// the main thread, and in stage 2 every RunLoop thread (WorkQueues, IPC),
++// which are on worker cores too (riscosRunLoopPollFunction, RunLoopGLib.cpp).
++struct RISCOSWorkerPoll {
++    GPollFD* fds;
++    guint count;
++    gint64 deadline; // (G_MAXINT64: none)
++    gint result;
++    int error; // (poll's errno, set on the pump's thread: given to the waiting one's)
++    volatile bool waiting;
++    bool mainThread;
++    pthread_cond_t done;
++    RISCOSWorkerPoll* next;
++};
++static RISCOSWorkerPoll* s_workerPolls;
++static volatile bool s_mainThreadWaiting;
++static unsigned s_workerPollsServed, s_workerPollsForwarded;
++
++static bool riscosWorkerPollsItself()
++{
++    static int itself = -1;
++    if (itself < 0) {
++        const char* setting = getenv("MiniBrowser$Stage2Poll");
++        itself = setting && !strncasecmp(setting, "worker", 6);
++    }
++    return itself;
++}
++
++bool riscosServeWorkerPoll()
++{
++    if (!riscosMainOnWorker() || riscosWorkerPollsItself() || !s_workerPolls)
++        return false;
++    bool woke = false;
++    pthread_mutex_lock(&s_workerPollLock);
++    gint64 now = g_get_monotonic_time();
++    for (RISCOSWorkerPoll** link = &s_workerPolls; *link;) {
++        RISCOSWorkerPoll* wait = *link;
++        gint ready = wait->count ? poll(reinterpret_cast<struct pollfd*>(wait->fds), wait->count, 0) : 0;
++        if (!ready && now < wait->deadline) {
++            link = &wait->next;
++            continue;
++        }
++        wait->result = ready;
++        wait->error = ready < 0 ? errno : 0;
++        *link = wait->next;
++        if (wait->mainThread)
++            s_mainThreadWaiting = false;
++        wait->waiting = false;
++        s_workerPollsServed++;
++        pthread_cond_signal(&wait->done);
++        woke = true;
++    }
++    pthread_mutex_unlock(&s_workerPollLock);
++    return woke;
++}
++
++bool riscosWorkerPollWaiting()
++{
++    return riscosMainOnWorker() && !riscosWorkerPollsItself() && s_mainThreadWaiting;
++}
++
++void riscosWorkerPollStats(unsigned& served, unsigned& forwarded)
++{
++    served = s_workerPollsServed;
++    forwarded = s_workerPollsForwarded;
++    s_workerPollsServed = s_workerPollsForwarded = 0;
++}
++
++static gint riscosPollWaiting(GPollFD* fds, guint numberOfFds, gint timeout, bool mainThread)
++{
++    // first a look of its own (one forwarded SWI): work already waiting
++    s_workerPollsForwarded++;
++    gint ready = numberOfFds ? poll(reinterpret_cast<struct pollfd*>(fds), numberOfFds, 0) : 0;
++    if (ready || !timeout) {
++        if (ready > 0 && mainThread)
++            riscosNoteActivity();
++        return ready;
++    }
++    gint64 deadline = timeout < 0 ? G_MAXINT64 : g_get_monotonic_time() + gint64(timeout) * 1000;
++    if (riscosWorkerPollsItself()) {
++        while (true) {
++            gint64 now = g_get_monotonic_time();
++            if (now >= deadline)
++                return 0;
++            gint64 left = deadline - now;
++            usleep(left < 2000 ? useconds_t(left) : 2000);
++            s_workerPollsForwarded++;
++            ready = numberOfFds ? poll(reinterpret_cast<struct pollfd*>(fds), numberOfFds, 0) : 0;
++            if (ready) {
++                if (ready > 0 && mainThread)
++                    riscosNoteActivity();
++                return ready;
++            }
++        }
++    }
++    RISCOSWorkerPoll wait { fds, numberOfFds, deadline, 0, 0, true, mainThread, PTHREAD_COND_INITIALIZER, nullptr };
++    pthread_mutex_lock(&s_workerPollLock);
++    wait.next = s_workerPolls;
++    s_workerPolls = &wait;
++    if (mainThread)
++        s_mainThreadWaiting = true;
++    while (wait.waiting)
++        pthread_cond_wait(&wait.done, &s_workerPollLock);
++    pthread_mutex_unlock(&s_workerPollLock);
++    pthread_cond_destroy(&wait.done);
++    ready = wait.result;
++    if (ready < 0)
++        errno = wait.error;
++    if (ready > 0 && mainThread)
++        riscosNoteActivity();
++    return ready;
++}
++
++// the default context's (WebKit's main thread)
 +static gint riscosPollOnWorker(GPollFD* fds, guint numberOfFds, gint timeout)
 +{
-+    gint64 deadline = timeout < 0 ? G_MAXINT64 : g_get_monotonic_time() + gint64(timeout) * 1000;
-+    while (true) {
-+        gint ready = numberOfFds ? poll(reinterpret_cast<struct pollfd*>(fds), numberOfFds, 0) : 0;
-+        if (ready) {
-+            if (ready > 0)
-+                riscosNoteActivity();
-+            return ready;
-+        }
-+        gint64 now = g_get_monotonic_time();
-+        if (now >= deadline)
-+            return 0;
-+        gint64 left = deadline - now;
-+        usleep(left < 2000 ? useconds_t(left) : 2000);
-+    }
++    return riscosPollWaiting(fds, numberOfFds, timeout, true);
++}
++
++// a RunLoop thread's own context (stage 2: also on a worker)
++static gint riscosPollOnRunLoop(GPollFD* fds, guint numberOfFds, gint timeout)
++{
++    return riscosPollWaiting(fds, numberOfFds, timeout, false);
 +}
 +
 +void riscosLetThreadsRunWhileWaiting()
@@ -15704,7 +15895,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
 --- orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
 +++ webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
-@@ -57,9 +57,293 @@
+@@ -57,9 +57,313 @@
  #include <wtf/SystemTracing.h>
  #endif
  
@@ -15947,16 +16138,34 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +    gint64 statsSince = g_get_monotonic_time();
 +    static const bool stats = getenv("WEBKIT_POLL_STATS");
 +    while (true) {
-+        // the task's turn: core 0's threads and the forwarded SWIs
++        // the task's turn: core 0's threads (IPC readers, the compositor)
++        // while the task is busy, and the main thread's wait for its
++        // descriptors (riscosServeWorkerPoll). Forwarded SWIs need no turn
++        // of their own: MWC serves them on the way out of any SWI this task
++        // makes. Until 0.0.0.151 a set forward word also counted as busy,
++        // and the main thread's own polling set it every 2 ms, so the task
++        // kept core 0 for 10-50 ms at a time with nothing to do (6 Dec).
 +        if (started) {
-+            do {
++            if (word)
++                *word = 0;
++            riscosServeWorkerPoll();
++            // busy: core 0's threads have work, or the main thread is
++            // working (not waiting for its descriptors) and has asked core
++            // 0 for SWIs; otherwise each of its SWIs would wait a whole
++            // round of the Wimp
++            while ((g_get_monotonic_time() < riscosActiveUntil() || (word && *word && !riscosWorkerPollWaiting())) && !riscosWimpPollDue(10000, 50000)) {
 +                if (word)
 +                    *word = 0;
 +                usleep(1000);
-+            } while ((g_get_monotonic_time() < riscosActiveUntil() || (word && *word)) && !riscosWimpPollDue(10000, 50000));
++                riscosServeWorkerPoll();
++            }
 +        }
-+        while (s_riscosExiting)
-+            usleep(10000); // (the task is ending: no more Wimp polls; the exit ends it)
++        while (s_riscosExiting) {
++            // (the task is ending: no more Wimp polls; the exit ends it. Its
++            // handlers may still wait for the main thread's descriptors.)
++            riscosServeWorkerPoll();
++            usleep(10000);
++        }
 +        _kernel_swi_regs regs;
 +        _kernel_swi(OS_ReadMonotonicTime, &regs, &regs);
 +        int now = regs.r[0];
@@ -15987,7 +16196,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +            _exit(0);
 +        }
 +        if (stats && g_get_monotonic_time() - statsSince >= 5000000) {
-+            fprintf(stderr, "Pump (stage 2): %u Wimp polls in 5 s, %u for the forward word\n", pumps, forwards);
++            unsigned served, forwarded;
++            riscosWorkerPollStats(served, forwarded);
++            fprintf(stderr, "Pump (stage 2): %u Wimp polls in 5 s, %u for the forward word; the main thread's waits: %u ended by the pump, %u polls of its own\n", pumps, forwards, served, forwarded);
 +            pumps = forwards = 0;
 +            statsSince = g_get_monotonic_time();
 +        }
@@ -15998,7 +16209,47 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  class WebProcessMainGtk final: public AuxiliaryProcessMainBase<WebProcess> {
  public:
      bool platformInitialize() override
-@@ -105,6 +389,57 @@
+@@ -68,10 +372,16 @@
+         SysprofAnnotator::createIfNeeded("WebKit (Web)"_s);
+ #endif
+ 
++#if OS(RISCOS)
++        riscosStage2Step("GCrypt");
++#endif
+ #if USE(GCRYPT)
+         PAL::GCrypt::initialize();
+ #endif
+ 
++#if OS(RISCOS)
++        riscosStage2Step("Skia");
++#endif
+ #if USE(SKIA)
+         SkGraphics::Init();
+ #if USE(SKIA_OPENTYPE_SVG)
+@@ -84,13 +394,22 @@
+             g_usleep(30 * G_USEC_PER_SEC);
+ #endif
+ 
++#if OS(RISCOS)
++        riscosStage2Step("gtk_init");
++#endif
+ #if !USE(GTK4) && USE(CAIRO)
+         gtk_init(nullptr, nullptr);
+ #endif
++#if OS(RISCOS)
++        riscosStage2Step("setlocale");
++#endif
+ 
+         if (!setlocale(LC_ALL, ""))
+             g_warning("Locale not supported by C library.\n\tUsing the fallback 'C' locale.");
+ 
++#if OS(RISCOS)
++        riscosStage2Step("bindtextdomain");
++#endif
+         bindtextdomain(GETTEXT_PACKAGE, LOCALEDIR);
+         bind_textdomain_codeset(GETTEXT_PACKAGE, "UTF-8");
+ 
+@@ -105,6 +424,57 @@
      }
  };
  
@@ -16056,7 +16307,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  int WebProcessMain(int argc, char** argv)
  {
  #if !USE(GTK4) && USE(CAIRO)
-@@ -118,6 +453,44 @@
+@@ -118,6 +488,44 @@
      unsetenv("GTK_THEME");
  #endif
  
@@ -23899,6 +24150,34 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/glib/RunLoopGLib.cpp webkitgtk-2.
          runLoopSource.runLoop->notifyEvent(RunLoop::Event::DidDispatch, name);
          return returnValue;
      },
+@@ -133,12 +243,27 @@
+     nullptr, // closure_marshall
+ };
+ 
++#if OS(RISCOS)
++// riscos, stage 2 (WebKit's main thread on an MWC worker core): set by
++// the web task (Shared/unix/AuxiliaryProcessMain.cpp) to its wait for
++// descriptors, which leaves the waiting to the task's pump on core 0. Each
++// RunLoop thread made from then on is on a worker too (UnixLib makes a
++// worker thread's threads on workers), and there GLib's own poll()
++// (UnixLib's select loop: Socket_Select, clock() and a yield, each a SWI
++// carried out on core 0) sent core 0 some 50,000 SWIs a second (6 Dec).
++GPollFunc riscosRunLoopPollFunction;
++#endif
++
+ RunLoop::RunLoop()
+ {
+     m_mainContext = g_main_context_get_thread_default();
+     if (!m_mainContext)
+         m_mainContext = isMainThread() ? g_main_context_default() : adoptGRef(g_main_context_new());
+     ASSERT(m_mainContext);
++#if OS(RISCOS)
++    if (riscosRunLoopPollFunction && m_mainContext.get() != g_main_context_default())
++        g_main_context_set_poll_func(m_mainContext.get(), riscosRunLoopPollFunction);
++#endif
+ 
+     m_source = adoptGRef(g_source_new(&RunLoop::s_runLoopSourceFunctions, sizeof(RunLoopSource)));
+     auto& runLoopSource = *reinterpret_cast<RunLoopSource*>(m_source.get());
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/page/DOMTimer.cpp webkitgtk-2.52.6/Source/WebCore/page/DOMTimer.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/page/DOMTimer.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/page/DOMTimer.cpp
