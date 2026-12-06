@@ -14172,7 +14172,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcessMain.h webk
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/RISCOSWimp.h webkitgtk-2.52.6/Source/WebKit/Shared/RISCOSWimp.h
 --- orig/webkitgtk-2.52.6/Source/WebKit/Shared/RISCOSWimp.h
 +++ webkitgtk-2.52.6/Source/WebKit/Shared/RISCOSWimp.h
-@@ -0,0 +1,334 @@
+@@ -0,0 +1,367 @@
 +/*
 + * RISCOSWimp.h - riscos-webkit: letting the other Wimp tasks run.
 + *
@@ -14188,6 +14188,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/RISCOSWimp.h webkitgtk-2.52
 +
 +#if OS(RISCOS)
 +
++#include <atomic>
 +#include <gdk/gdk.h>
 +#include <stdio.h>
 +#include <stdlib.h>
@@ -14408,6 +14409,38 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/RISCOSWimp.h webkitgtk-2.52
 +// of its descriptors was ready, more is likely on its way: it then polls
 +// with no wait (other tasks still get their turn at each poll) and goes
 +// back to sleeping 2 cs at a time once nothing has happened for a while.
++// Stage 2 (the main thread on a worker): the web task's pump on core 0
++// ends its turn as soon as the compositor (on core 0) has sent the
++// browser a frame, so the browser gets core 0 to show it at once, and
++// doesn't end it while the compositor is part-way through one (0.0.0.164).
++inline std::atomic<bool>& riscosFrameSent()
++{
++    static std::atomic<bool> sent; // one for the whole program
++    return sent;
++}
++
++// ...and the compositor's render timer has been started but hasn't fired
++// (0.0.0.166): the turn doesn't end at its hold then, and if it ends at
++// the cap the poll word is left set, so the Wimp comes back at once rather
++// than with a null event 10 ms later (0.0.0.165: every other frame waited
++// for one, 33 frames a second when idle).
++inline std::atomic<bool>& riscosRenderPending()
++{
++    static std::atomic<bool> pending; // one for the whole program
++    return pending;
++}
++
++inline std::atomic<int>& riscosCore0FrameInFlight()
++{
++    static std::atomic<int> frames; // one for the whole program
++    return frames;
++}
++
++struct RISCOSFrameInFlight {
++    RISCOSFrameInFlight() { riscosCore0FrameInFlight()++; }
++    ~RISCOSFrameInFlight() { riscosCore0FrameInFlight()--; }
++};
++
 +inline gint64& riscosActiveUntil()
 +{
 +    static gint64 until; // one for the whole program (an inline function's static)
@@ -16088,12 +16121,13 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  #include "WebProcess.h"
  #include <libintl.h>
  #include <locale.h>
-@@ -57,9 +63,375 @@
+@@ -57,9 +63,455 @@
  #include <wtf/SystemTracing.h>
  #endif
  
 +#if OS(RISCOS)
 +#include "RISCOSWimp.h"
++#include <sched.h>
 +#include <JavaScriptCore/JSCConfig.h>
 +#include <JavaScriptCore/VM.h>
 +#include <JavaScriptCore/VMInspector.h>
@@ -16280,7 +16314,19 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +static volatile bool s_riscosMainReturned;
 +// The pump's turns (for its statistics line): how many, their total
 +// length, and how many ended early (nothing to serve).
-+static unsigned s_turns, s_turnsLeftEarly;
++static unsigned s_turns, s_turnsLeftEarly, s_turnsFrameEnd, s_turnsCapped, s_turnsHeld;
++// MiniBrowser$PumpOld: 0.0.0.163's turns; MiniBrowser$PumpHold: the
++// longest turn in ms with no frame part-way through (4)
++static bool s_pumpOld;
++// MiniBrowser$PumpInFlight 1: hold the turn while the compositor is part-way
++// through a frame (0.0.0.164: each turn then took 28 ms, 33 frames a second,
++// and the desktop got no null events: the compositor waits for the browser,
++// which needs core 0). MiniBrowser$PumpFrameEnd 0: don't end the turn when a
++// frame has gone to the browser.
++static bool s_pumpInFlight, s_pumpFrameEnd = true;
++// MiniBrowser$PumpSleep 1: usleep(1000) between serves, as up to 0.0.0.165
++static bool s_pumpSleep;
++static gint64 s_pumpHold = 4000;
 +static gint64 s_turnTime;
 +static volatile int s_riscosMainResult;
 +
@@ -16339,6 +16385,13 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +        }
 +        riscosStage2Note("forward word %s%s", word ? "set" : "not set", stradaWord ? " (StradaIPC's poll word: also woken by the other tasks)" : "");
 +    }
++    s_pumpOld = getenv("MiniBrowser$PumpOld");
++    s_pumpSleep = getenv("MiniBrowser$PumpSleep") && atoi(getenv("MiniBrowser$PumpSleep"));
++    s_pumpInFlight = getenv("MiniBrowser$PumpInFlight") && atoi(getenv("MiniBrowser$PumpInFlight"));
++    if (const char* frameEnd = getenv("MiniBrowser$PumpFrameEnd"))
++        s_pumpFrameEnd = atoi(frameEnd);
++    if (const char* hold = getenv("MiniBrowser$PumpHold"))
++        s_pumpHold = std::max(1, atoi(hold)) * 1000;
 +    bool started = false;
 +    static int block[64];
 +    // null events and the poll word wanted, and messages (17, 18; Quit);
@@ -16386,21 +16439,73 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +            // a second.
 +            unsigned idleServes = 0;
 +            gint64 turnStarted = g_get_monotonic_time();
-+            while ((g_get_monotonic_time() < riscosActiveUntil() || (word && *word && !riscosWorkerPollWaiting())) && !riscosWimpPollDue(2000, 50000)) {
-+                if (word)
-+                    *word = 0;
-+                usleep(1000);
-+                bool woke = riscosServeWorkerPoll();
-+                // (0.0.0.163: not riscosAllWaitersParked() as well; a thread
-+                // blocked anywhere else, or gone, kept it false, so every
-+                // turn ran to its 50 ms cap: one Wimp round every 62 ms)
-+                if (!woke && !(word && *word)) {
-+                    if (++idleServes >= 2) {
-+                        s_turnsLeftEarly++;
++            if (s_pumpOld) {
++                while ((g_get_monotonic_time() < riscosActiveUntil() || (word && *word && !riscosWorkerPollWaiting())) && !riscosWimpPollDue(2000, 50000)) {
++                    if (word)
++                        *word = 0;
++                    usleep(1000);
++                    bool woke = riscosServeWorkerPoll();
++                    if (!woke && !(word && *word)) {
++                        if (++idleServes >= 2) {
++                            s_turnsLeftEarly++;
++                            break;
++                        }
++                    } else
++                        idleServes = 0;
++                }
++            } else {
++                // 0.0.0.164: the turn is the compositor's frame, not
++                // riscosActiveUntil's 100 ms of "activity" or the main
++                // thread's forwarded SWIs (each set the word, so 0.0.0.163's
++                // turns ran 9-18 ms against about 1.3 ms without stage 2,
++                // and the browser waited that long to show each frame).
++                // - back to the Wimp as soon as a frame has gone to the
++                //   browser, unless another is part-way through;
++                // - never while the compositor is part-way through a frame
++                //   (up to the 50 ms cap);
++                // - otherwise after MiniBrowser$PumpHold ms (4), or two
++                //   serves that wake nothing.
++                riscosFrameSent() = false;
++                // (no turn at all when nothing is happening: as before)
++                bool wanted = turnStarted < riscosActiveUntil() || (word && *word) || riscosRenderPending() || (s_pumpInFlight && riscosCore0FrameInFlight() > 0);
++                bool wakeLast = false;
++                while (wanted) {
++                    gint64 now = g_get_monotonic_time();
++                    bool inFlight = s_pumpInFlight && riscosCore0FrameInFlight() > 0;
++                    if (s_pumpFrameEnd && !inFlight && riscosFrameSent().exchange(false)) {
++                        s_turnsFrameEnd++;
 +                        break;
 +                    }
-+                } else
-+                    idleServes = 0;
++                    if (now - turnStarted >= 50000) {
++                        s_turnsCapped++;
++                        break;
++                    }
++                    if (!inFlight && now - turnStarted >= s_pumpHold && !(riscosRenderPending() && now - turnStarted < s_pumpHold * 3)) {
++                        s_turnsHeld++;
++                        break;
++                    }
++                    if (word)
++                        *word = 0;
++                    // (0.0.0.166: a yield, not usleep(1000): the sleep let core 0's other
++                    // threads run to the next tick, about 8 ms a turn whatever the hold)
++                    if (s_pumpSleep)
++                        usleep(1000);
++                    else
++                        sched_yield();
++                    bool woke = riscosServeWorkerPoll();
++                    wakeLast = woke || (word && *word) || riscosRenderPending();
++                    if (!wakeLast && !(s_pumpInFlight && riscosCore0FrameInFlight())) {
++                        if (++idleServes >= 2) {
++                            s_turnsLeftEarly++;
++                            break;
++                        }
++                    } else
++                        idleServes = 0;
++                }
++                // (a wake seen at the end of the turn, or a frame about to be
++                // made: back as soon as the other tasks have had a turn)
++                if (word && (wakeLast || riscosRenderPending()))
++                    *word = 1;
 +            }
 +            s_turnTime += g_get_monotonic_time() - turnStarted;
 +            s_turns++;
@@ -16422,7 +16527,12 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +        _kernel_swi_regs regs;
 +        _kernel_swi(OS_ReadMonotonicTime, &regs, &regs);
 +        int now = regs.r[0];
-+        regs.r[0] = mask;
++        // after 8 poll-word returns in a row, one poll without the word
++        // (0.0.0.165): the word set at every poll kept the desktop clock
++        // still (no task got null events) in 0.0.0.164
++        static unsigned wordReturnsInARow;
++        bool skipWord = word && wordReturnsInARow >= 8;
++        regs.r[0] = skipWord ? (mask & ~((1 << 22) | (1 << 23))) : mask;
 +        regs.r[1] = reinterpret_cast<int>(block);
 +        regs.r[2] = now + 1;
 +        regs.r[3] = reinterpret_cast<int>(word);
@@ -16441,8 +16551,11 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +            }
 +            started = true;
 +        }
-+        if (!error && regs.r[0] == 13)
++        if (!error && regs.r[0] == 13) {
 +            forwards++;
++            wordReturnsInARow++;
++        } else
++            wordReturnsInARow = 0;
 +        if (!error && (regs.r[0] == 17 || regs.r[0] == 18) && block[4] == 0) { // Message_Quit
 +            riscosStage2Note("Message_Quit: ending the task");
 +            riscosUnsetForwardWord();
@@ -16451,8 +16564,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +        if (stats && g_get_monotonic_time() - statsSince >= 5000000) {
 +            unsigned served, forwarded;
 +            riscosWorkerPollStats(served, forwarded);
-+            fprintf(stderr, "Pump (stage 2): %u Wimp polls in 5 s, %u for the forward word; the main thread's waits: %u ended by the pump, %u polls of its own; turns: %u, %.1f ms each, %u ended early\n", pumps, forwards, served, forwarded, s_turns, s_turns ? s_turnTime / 1000.0 / s_turns : 0.0, s_turnsLeftEarly);
-+            s_turns = s_turnsLeftEarly = 0;
++            fprintf(stderr, "Pump (stage 2): %u Wimp polls in 5 s, %u for the forward word; the main thread's waits: %u ended by the pump, %u polls of its own; turns: %u, %.1f ms each, %u ended early (idle), %u after a frame, %u at the hold, %u at the cap\n", pumps, forwards, served, forwarded, s_turns, s_turns ? s_turnTime / 1000.0 / s_turns : 0.0, s_turnsLeftEarly, s_turnsFrameEnd, s_turnsHeld, s_turnsCapped);
++            s_turns = s_turnsLeftEarly = s_turnsFrameEnd = s_turnsHeld = s_turnsCapped = 0;
 +            s_turnTime = 0;
 +            pumps = forwards = 0;
 +            statsSince = g_get_monotonic_time();
@@ -16464,7 +16577,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  class WebProcessMainGtk final: public AuxiliaryProcessMainBase<WebProcess> {
  public:
      bool platformInitialize() override
-@@ -68,10 +440,16 @@
+@@ -68,10 +520,16 @@
          SysprofAnnotator::createIfNeeded("WebKit (Web)"_s);
  #endif
  
@@ -16481,7 +16594,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  #if USE(SKIA)
          SkGraphics::Init();
  #if USE(SKIA_OPENTYPE_SVG)
-@@ -84,13 +462,22 @@
+@@ -84,13 +542,22 @@
              g_usleep(30 * G_USEC_PER_SEC);
  #endif
  
@@ -16504,7 +16617,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
          bindtextdomain(GETTEXT_PACKAGE, LOCALEDIR);
          bind_textdomain_codeset(GETTEXT_PACKAGE, "UTF-8");
  
-@@ -105,6 +492,66 @@
+@@ -105,6 +572,66 @@
      }
  };
  
@@ -16571,7 +16684,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  int WebProcessMain(int argc, char** argv)
  {
  #if !USE(GTK4) && USE(CAIRO)
-@@ -118,6 +565,44 @@
+@@ -118,6 +645,44 @@
      unsetenv("GTK_THEME");
  #endif
  
@@ -22846,12 +22959,13 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/skia/FontCacheS
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
 --- orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
 +++ webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
-@@ -77,6 +77,43 @@
+@@ -77,6 +77,44 @@
  #include <wtf/glib/RunLoopSourcePriority.h>
  #endif
  
 +#if OS(RISCOS)
 +#include <gdk/gdkriscos.h>
++#include "RISCOSWimp.h"
 +#endif
 +
 +#if OS(RISCOS) && USE(REEL)
@@ -22890,7 +23004,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
  #if USE(SKIA)
  WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
  #include <skia/gpu/ganesh/GrBackendSurface.h>
-@@ -123,6 +160,10 @@
+@@ -123,6 +161,10 @@
  {
      auto color = webPage.backgroundColor();
      m_backgroundColor = color ? color->toResolvedColorComponentsInColorSpace(WebCore::ColorSpace::SRGB) : white;
@@ -22901,7 +23015,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
  
  #if (PLATFORM(GTK) || ENABLE(WPE_PLATFORM)) && (USE(GBM) || OS(ANDROID))
      if (m_swapChain.type() == SwapChain::Type::EGLImage)
-@@ -134,7 +175,12 @@
+@@ -134,7 +176,12 @@
  #endif
  }
  
@@ -22915,7 +23029,17 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
  
  WTF_MAKE_TZONE_ALLOCATED_IMPL(AcceleratedSurface::RenderTarget);
  
-@@ -476,9 +522,56 @@
+@@ -197,6 +244,9 @@
+ void AcceleratedSurface::RenderTargetShareableBuffer::didRenderFrame(Vector<IntRect, 1>&& damageRects)
+ {
+     WebProcess::singleton().parentProcessConnection()->send(Messages::AcceleratedBackingStore::Frame(m_id, WTF::move(damageRects), WTF::move(m_renderingFenceFD)), m_surfaceID);
++#if OS(RISCOS)
++    riscosFrameSent() = true;
++#endif
+ }
+ 
+ GraphicsContext* AcceleratedSurface::RenderTargetShareableBuffer::graphicsContext()
+@@ -476,9 +526,56 @@
  }
  #endif // USE(GBM) || OS(ANDROID)
  
@@ -22972,7 +23096,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
      if (!buffer) {
          WTFLogAlways("Failed to allocate shared memory buffer of size %dx%d", size.width(), size.height());
          return nullptr;
-@@ -499,21 +592,112 @@
+@@ -499,21 +596,112 @@
  {
      glGenRenderbuffers(1, &m_colorBuffer);
      glBindRenderbuffer(GL_RENDERBUFFER, m_colorBuffer);
@@ -23085,7 +23209,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
      RenderTargetShareableBuffer::didRenderFrame(WTF::move(damageRects));
  }
  
-@@ -1076,6 +1260,12 @@
+@@ -1076,6 +1264,12 @@
      // For now, we use bounding box damage for render target damage, as its only 2 consumers so far
      // (CoordinatedBackingStore & ThreadedCompositor) only fetch bounds. Thus having damage with
      // better resolution is pointless as the bounds are the same in such case.
@@ -23098,7 +23222,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
      m_target->setDamage(Damage(m_swapChain.size(), Damage::Mode::BoundingBox));
      if (m_frameDamage) {
          damageRects = m_frameDamage->rects();
-@@ -1113,6 +1303,27 @@
+@@ -1113,6 +1307,27 @@
  }
  #endif
  
@@ -37367,7 +37491,17 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/BitmapTe
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
 --- orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
 +++ webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
-@@ -53,9 +53,24 @@
+@@ -33,6 +33,9 @@
+ #include "RenderProcessInfo.h"
+ #include "WebPage.h"
+ #include "WebProcess.h"
++#if OS(RISCOS)
++#include "RISCOSWimp.h"
++#endif
+ #include <WebCore/CoordinatedPlatformLayer.h>
+ #include <WebCore/Damage.h>
+ #include <WebCore/PlatformDisplay.h>
+@@ -53,9 +56,24 @@
  #include <GLES2/gl2.h>
  #endif
  
@@ -37392,7 +37526,27 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
  WTF_MAKE_TZONE_ALLOCATED_IMPL(ThreadedCompositor);
  
  Ref<ThreadedCompositor> ThreadedCompositor::create(LayerTreeHost& layerTreeHost)
-@@ -219,6 +234,14 @@
+@@ -148,6 +166,9 @@
+     ASSERT(m_state.lock.isHeld());
+     ASSERT(!m_state.isRenderTimerActive);
+     m_state.isRenderTimerActive = true;
++#if OS(RISCOS)
++    riscosRenderPending() = true;
++#endif
+     m_renderTimer.startOneShot(0_s);
+ }
+ 
+@@ -155,6 +176,9 @@
+ {
+     ASSERT(m_state.lock.isHeld());
+     m_state.isRenderTimerActive = false;
++#if OS(RISCOS)
++    riscosRenderPending() = false;
++#endif
+     m_renderTimer.stop();
+ }
+ 
+@@ -219,6 +243,14 @@
      if (m_sceneState->pendingTiles())
          return;
  
@@ -37407,7 +37561,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
      m_state.isWaitingForTiles = false;
      scheduleUpdateLocked();
  }
-@@ -354,6 +377,11 @@
+@@ -354,11 +386,19 @@
      if (m_suspendedCount > 0)
          return;
  
@@ -37419,7 +37573,26 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
      OptionSet<CompositionReason> reasons;
      bool shouldNotifiyDidComposite = false;
      {
-@@ -405,10 +433,18 @@
+         Locker locker { m_state.lock };
+ 
++#if OS(RISCOS)
++        riscosRenderPending() = false;
++#endif
+         // The timer has been stopped.
+         if (!m_state.isRenderTimerActive)
+             return;
+@@ -376,6 +416,10 @@
+         ASSERT(m_state.state == State::Scheduled);
+         m_state.state = State::InProgress;
+     }
++#if OS(RISCOS)
++    // (stage 2: the web task's pump keeps core 0 until the frame is sent)
++    RISCOSFrameInFlight riscosInFlight;
++#endif
+ 
+     if (!m_context || !m_context->makeContextCurrent())
+         return;
+@@ -405,10 +449,18 @@
      WTFBeginSignpost(this, FlushCompositingState);
      flushCompositingState(reasons);
      WTFEndSignpost(this, FlushCompositingState);
@@ -37438,7 +37611,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
  
      updateFPSCounter();
  
-@@ -418,9 +454,31 @@
+@@ -418,9 +470,31 @@
      WTFEmitSignpost(this, DidRenderFrame, "reasons: %s", reasonsToString(reasons).ascii().data());
  
      m_context->swapBuffers();
@@ -37470,7 +37643,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
      RunLoop::mainSingleton().dispatch([this, protectedThis = Ref { *this }] {
          if (m_layerTreeHost)
              m_layerTreeHost->didRenderFrame();
-@@ -434,8 +492,13 @@
+@@ -434,8 +508,13 @@
      m_state.reasons.add(CompositionReason::RenderingUpdate);
      ASSERT(!m_state.didCompositeRenderingUpdateFunction);
      m_state.didCompositeRenderingUpdateFunction = WTF::move(didCompositeFunction);
