@@ -14104,7 +14104,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/unix/UnixMessage.h we
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcessMain.h webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcessMain.h
 --- orig/webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcessMain.h
 +++ webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcessMain.h
-@@ -36,6 +36,31 @@
+@@ -36,6 +36,33 @@
  
  namespace WebKit {
  
@@ -14125,6 +14125,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcessMain.h webk
 +bool riscosServeWorkerPoll();
 +// Is the main thread waiting for its descriptors (not working)?
 +bool riscosWorkerPollWaiting();
++// Is every thread that uses those waits waiting (nothing wants core 0)?
++bool riscosAllWaitersParked();
 +void riscosWorkerPollStats(unsigned& served, unsigned& forwarded);
 +
 +// riscos: let this task's other threads (IPC, timers, the network) run
@@ -14136,7 +14138,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcessMain.h webk
  class AuxiliaryProcessMainCommon {
  public:
      AuxiliaryProcessMainCommon();
-@@ -65,15 +90,30 @@
+@@ -65,15 +92,30 @@
          m_parameters.processType = AuxiliaryProcessType::processType;
          setAuxiliaryProcessType(m_parameters.processType);
  
@@ -14637,7 +14639,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
          return false;
  
      if (!m_parameters.processIdentifier->toRawValue() || m_parameters.connectionIdentifier.handle.value() <= 0)
-@@ -92,6 +179,623 @@
+@@ -92,6 +179,644 @@
      return true;
  }
  
@@ -14690,6 +14692,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +using RISCOSThreadFactory = int (*)(pthread_t*, pthread_attr_t*, void* (*)(void*), void*);
 +extern RISCOSThreadFactory riscosCore0ThreadFactory; // (posix/ThreadingPOSIX.cpp)
 +extern volatile int* volatile riscosStage2WakeWord; // (RunLoopGLib.cpp)
++extern bool (*riscosStage2ServeNow)(); // (RunLoopGLib.cpp)
 +}
 +// GLib's worker context (gmain.c; exported, not in its public headers)
 +extern "C" GMainContext* g_get_worker_context(void);
@@ -14752,6 +14755,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +        riscosGtkPollFunction() = g_main_context_get_poll_func(nullptr);
 +        g_main_context_set_poll_func(nullptr, riscosPollOnWorker);
 +        WTF::riscosRunLoopPollFunction = riscosPollOnRunLoop; // (and every RunLoop thread's)
++        WTF::riscosStage2ServeNow = riscosServeWorkerPoll; // (a waker on core 0 serves at once)
 +        // threads made from a worker that don't compute: on core 0, by the
 +        // pump (*Set MiniBrowser$Stage2Threads worker: all on workers, as
 +        // in 0.0.0.157)
@@ -14918,6 +14922,11 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +    RISCOSWorkerPoll* next;
 +};
 +static RISCOSWorkerPoll* s_workerPolls;
++// How many threads use these waits, and how many are waiting now (for the
++// pump: when all are, nothing in the task wants core 0; 0.0.0.162).
++static unsigned s_pollThreads, s_pollParked;
++static pthread_key_t s_pollThreadKey;
++static pthread_once_t s_pollThreadKeyOnce = PTHREAD_ONCE_INIT;
 +static volatile bool s_mainThreadWaiting;
 +static unsigned s_workerPollsServed, s_workerPollsForwarded;
 +
@@ -15013,12 +15022,19 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +        if (wait->mainThread)
 +            s_mainThreadWaiting = false;
 +        wait->waiting = false;
++        if (s_pollParked)
++            s_pollParked--;
 +        s_workerPollsServed++;
 +        pthread_cond_signal(&wait->done);
 +        woke = true;
 +    }
 +    pthread_mutex_unlock(&s_workerPollLock);
 +    return woke;
++}
++
++bool riscosAllWaitersParked()
++{
++    return riscosMainOnWorker() && !riscosWorkerPollsItself() && s_pollParked >= s_pollThreads && !s_core0Creates;
 +}
 +
 +bool riscosWorkerPollWaiting()
@@ -15061,7 +15077,14 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +        }
 +    }
 +    RISCOSWorkerPoll wait { fds, numberOfFds, deadline, 0, 0, true, mainThread, PTHREAD_COND_INITIALIZER, nullptr };
++    pthread_once(&s_pollThreadKeyOnce, [] { pthread_key_create(&s_pollThreadKey, nullptr); });
++    bool counted = pthread_getspecific(s_pollThreadKey);
++    if (!counted)
++        pthread_setspecific(s_pollThreadKey, reinterpret_cast<void*>(1));
 +    pthread_mutex_lock(&s_workerPollLock);
++    if (!counted)
++        s_pollThreads++;
++    s_pollParked++;
 +    wait.next = s_workerPolls;
 +    s_workerPolls = &wait;
 +    if (mainThread)
@@ -16057,7 +16080,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  #include "WebProcess.h"
  #include <libintl.h>
  #include <locale.h>
-@@ -57,9 +63,349 @@
+@@ -57,9 +63,361 @@
  #include <wtf/SystemTracing.h>
  #endif
  
@@ -16343,11 +16366,23 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +            // working (not waiting for its descriptors) and has asked core
 +            // 0 for SWIs; otherwise each of its SWIs would wait a whole
 +            // round of the Wimp
++            // ...and back to the Wimp as soon as every thread is waiting
++            // with nothing ready for two serves running (0.0.0.162): the
++            // browser needs core 0 to show the frame just sent and give the
++            // next; holding on to the end of the turn (any activity keeps
++            // riscosActiveUntil 100 ms ahead) held animations to 35 frames
++            // a second.
++            unsigned idleServes = 0;
 +            while ((g_get_monotonic_time() < riscosActiveUntil() || (word && *word && !riscosWorkerPollWaiting())) && !riscosWimpPollDue(2000, 50000)) {
 +                if (word)
 +                    *word = 0;
 +                usleep(1000);
-+                riscosServeWorkerPoll();
++                bool woke = riscosServeWorkerPoll();
++                if (!woke && !(word && *word) && riscosAllWaitersParked()) {
++                    if (++idleServes >= 2)
++                        break;
++                } else
++                    idleServes = 0;
 +            }
 +        }
 +        if (s_riscosMainReturned && !s_riscosExiting) {
@@ -16407,7 +16442,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  class WebProcessMainGtk final: public AuxiliaryProcessMainBase<WebProcess> {
  public:
      bool platformInitialize() override
-@@ -68,10 +414,16 @@
+@@ -68,10 +426,16 @@
          SysprofAnnotator::createIfNeeded("WebKit (Web)"_s);
  #endif
  
@@ -16424,7 +16459,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  #if USE(SKIA)
          SkGraphics::Init();
  #if USE(SKIA_OPENTYPE_SVG)
-@@ -84,13 +436,22 @@
+@@ -84,13 +448,22 @@
              g_usleep(30 * G_USEC_PER_SEC);
  #endif
  
@@ -16447,7 +16482,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
          bindtextdomain(GETTEXT_PACKAGE, LOCALEDIR);
          bind_textdomain_codeset(GETTEXT_PACKAGE, "UTF-8");
  
-@@ -105,6 +466,66 @@
+@@ -105,6 +478,66 @@
      }
  };
  
@@ -16514,7 +16549,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  int WebProcessMain(int argc, char** argv)
  {
  #if !USE(GTK4) && USE(CAIRO)
-@@ -118,6 +539,44 @@
+@@ -118,6 +551,44 @@
      unsetenv("GTK_THEME");
  #endif
  
@@ -24357,7 +24392,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/glib/RunLoopGLib.cpp webkitgtk-2.
          runLoopSource.runLoop->notifyEvent(RunLoop::Event::DidDispatch, name);
          return returnValue;
      },
-@@ -133,12 +243,32 @@
+@@ -133,12 +243,46 @@
      nullptr, // closure_marshall
  };
  
@@ -24375,6 +24410,20 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/glib/RunLoopGLib.cpp webkitgtk-2.
 +// is given its turn at the Wimp's next look and wakes the waiting thread
 +// at once, not at its next turn (0.0.0.154).
 +volatile int* volatile riscosStage2WakeWord;
++// riscos, stage 2: serves the waiting threads at once (the pump's
++// riscosServeWorkerPoll); called by a waker on core 0 (0.0.0.162).
++bool (*riscosStage2ServeNow)();
++extern "C" int __ul_mwc_aux_self(void); // UnixLib: the caller is on a worker core
++
++// Another thread gave a RunLoop work (or a timer): wake its thread now if
++// we're on core 0 (in the task's turn), else ask the pump for its turn.
++static void riscosStage2Nudge()
++{
++    if (riscosStage2ServeNow && !__ul_mwc_aux_self())
++        riscosStage2ServeNow();
++    else if (volatile int* word = riscosStage2WakeWord)
++        *word = 1;
++}
 +#endif
 +
  RunLoop::RunLoop()
@@ -24390,19 +24439,40 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/glib/RunLoopGLib.cpp webkitgtk-2.
  
      m_source = adoptGRef(g_source_new(&RunLoop::s_runLoopSourceFunctions, sizeof(RunLoopSource)));
      auto& runLoopSource = *reinterpret_cast<RunLoopSource*>(m_source.get());
-@@ -226,6 +356,12 @@
+@@ -226,6 +370,19 @@
  void RunLoop::wakeUp()
  {
      g_source_set_ready_time(m_source.get(), 0);
 +#if OS(RISCOS)
 +    // (not when this RunLoop's own thread gives itself work: it isn't
 +    // waiting, and the pump would be turned round each Wimp round for it)
-+    if (volatile int* word = riscosStage2WakeWord; word && !isCurrent())
-+        *word = 1;
++    if (volatile int* word = riscosStage2WakeWord; word && !isCurrent()) {
++        // A waker on core 0 (the compositor giving WebKit's main thread its
++        // frame, an IPC queue a message) is in the task's turn already: it
++        // serves the waiting thread itself, at once, rather than leaving it
++        // for the pump's next turn (0.0.0.162: each animation frame waited
++        // for two Wimp rounds, 35 frames a second against 58 without stage 2).
++        UNUSED_PARAM(word);
++        riscosStage2Nudge();
++    }
 +#endif
  }
  
  RunLoop::CycleResult RunLoop::cycle(RunLoopMode)
+@@ -374,6 +531,13 @@
+     m_interval = interval;
+     m_isRepeating = repeat;
+     updateReadyTime();
++#if OS(RISCOS)
++    // stage 2: a timer started from another thread (the compositor's render
++    // timer, started by WebKit's main thread) is seen by its thread's wait
++    // only when that wait is served (0.0.0.162)
++    if (riscosStage2WakeWord && !m_runLoop->isCurrent())
++        riscosStage2Nudge();
++#endif
+ }
+ 
+ void RunLoop::TimerBase::stop()
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/page/DOMTimer.cpp webkitgtk-2.52.6/Source/WebCore/page/DOMTimer.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/page/DOMTimer.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/page/DOMTimer.cpp
