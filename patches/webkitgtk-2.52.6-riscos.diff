@@ -16057,7 +16057,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  #include "WebProcess.h"
  #include <libintl.h>
  #include <locale.h>
-@@ -57,9 +63,339 @@
+@@ -57,9 +63,338 @@
  #include <wtf/SystemTracing.h>
  #endif
  
@@ -16331,17 +16331,16 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +            if (word)
 +                *word = 0;
 +            riscosServeWorkerPoll();
-+            // At most 2-10 ms a turn (0.0.0.154; was 10-50 ms): in stage 2
-+            // nearly all of the task's threads are on workers, and the
-+            // poll word brings the pump straight back when one needs it,
-+            // so holding core 0 longer only kept the desktop waiting (the
-+            // browser's Wimp turns were 40 ms apart while a page animated,
-+            // and a close took about 50 s).
++            // As long a turn as without stage 2 (riscosPollFunction's 2-50
++            // ms, 0.0.0.160): since 0.0.0.158 the compositor and its GL
++            // calls are on core 0 again and run only in this turn; 0.0.0.154's
++            // 2-10 ms (when nearly all threads were on workers) held the
++            // moving boxes at 36.5 frames a second against 57.8.
 +            // busy: core 0's threads have work, or the main thread is
 +            // working (not waiting for its descriptors) and has asked core
 +            // 0 for SWIs; otherwise each of its SWIs would wait a whole
 +            // round of the Wimp
-+            while ((g_get_monotonic_time() < riscosActiveUntil() || (word && *word && !riscosWorkerPollWaiting())) && !riscosWimpPollDue(2000, 10000)) {
++            while ((g_get_monotonic_time() < riscosActiveUntil() || (word && *word && !riscosWorkerPollWaiting())) && !riscosWimpPollDue(2000, 50000)) {
 +                if (word)
 +                    *word = 0;
 +                usleep(1000);
@@ -16397,7 +16396,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  class WebProcessMainGtk final: public AuxiliaryProcessMainBase<WebProcess> {
  public:
      bool platformInitialize() override
-@@ -68,10 +404,16 @@
+@@ -68,10 +403,16 @@
          SysprofAnnotator::createIfNeeded("WebKit (Web)"_s);
  #endif
  
@@ -16414,7 +16413,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  #if USE(SKIA)
          SkGraphics::Init();
  #if USE(SKIA_OPENTYPE_SVG)
-@@ -84,13 +426,22 @@
+@@ -84,13 +425,22 @@
              g_usleep(30 * G_USEC_PER_SEC);
  #endif
  
@@ -16437,7 +16436,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
          bindtextdomain(GETTEXT_PACKAGE, LOCALEDIR);
          bind_textdomain_codeset(GETTEXT_PACKAGE, "UTF-8");
  
-@@ -105,6 +456,57 @@
+@@ -105,6 +455,57 @@
      }
  };
  
@@ -16495,7 +16494,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  int WebProcessMain(int argc, char** argv)
  {
  #if !USE(GTK4) && USE(CAIRO)
-@@ -118,6 +520,44 @@
+@@ -118,6 +519,44 @@
      unsetenv("GTK_THEME");
  #endif
  
