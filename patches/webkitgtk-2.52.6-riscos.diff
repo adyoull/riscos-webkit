@@ -16170,7 +16170,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  #include "WebProcess.h"
  #include <libintl.h>
  #include <locale.h>
-@@ -57,9 +64,476 @@
+@@ -57,9 +64,500 @@
  #include <wtf/SystemTracing.h>
  #endif
  
@@ -16378,6 +16378,13 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +// (0 by default: 4 ms gave scrolling 36.0 frames a second against 40.6)
 +static gint64 s_pumpMainHold = 0;
 +static bool s_pumpWord;
++// MiniBrowser$PumpSleepIdle 1 (0.0.0.170-172's experiment): sleep between
++// serves unless the page is animating, and don't count the forward word
++// then. Octane in stage 2 5,238 rather than ~4,080, but the GPU test's
++// scrolling stalled (compositor frames 55 ms, "after" 51). Off: 0.0.0.166's
++// turns (yield, the word counts): 59.9 / 40.6 frames a second.
++static bool s_pumpSleepIdle;
++static gint64 s_lastFrameSent; // (the pump saw the compositor send a frame)
 +static unsigned s_turnMainBusy;
 +static gint64 s_pumpHold = 4000;
 +static gint64 s_turnTime;
@@ -16441,6 +16448,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +    s_pumpOld = getenv("MiniBrowser$PumpOld");
 +    s_pumpSleep = getenv("MiniBrowser$PumpSleep") && atoi(getenv("MiniBrowser$PumpSleep"));
 +    s_pumpWord = getenv("MiniBrowser$PumpWord") && atoi(getenv("MiniBrowser$PumpWord"));
++    s_pumpSleepIdle = getenv("MiniBrowser$PumpSleepIdle") && atoi(getenv("MiniBrowser$PumpSleepIdle"));
 +    if (const char* mainHold = getenv("MiniBrowser$PumpMainHold"))
 +        s_pumpMainHold = std::max(0, atoi(mainHold)) * 1000;
 +    s_pumpInFlight = getenv("MiniBrowser$PumpInFlight") && atoi(getenv("MiniBrowser$PumpInFlight"));
@@ -16524,12 +16532,14 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +                riscosFrameSent() = false;
 +                // (no turn at all when nothing is happening: as before)
 +                bool wanted = turnStarted < riscosActiveUntil() || (word && *word) || riscosRenderPending() || (s_pumpMainHold && !riscosWorkerPollWaiting()) || (s_pumpInFlight && riscosCore0FrameInFlight() > 0);
-+                bool wakeLast = false;
++                bool wakeLast = word && *word; // (the first serve after a wake: yield)
++                bool animating = turnStarted - s_lastFrameSent < 100000;
 +                unsigned lastNudges = ::WTF::riscosStage2Nudges;
 +                while (wanted) {
 +                    gint64 now = g_get_monotonic_time();
 +                    bool inFlight = s_pumpInFlight && riscosCore0FrameInFlight() > 0;
 +                    if (s_pumpFrameEnd && !inFlight && riscosFrameSent().exchange(false)) {
++                        s_lastFrameSent = now;
 +                        s_turnsFrameEnd++;
 +                        break;
 +                    }
@@ -16545,7 +16555,21 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +                        *word = 0;
 +                    // (0.0.0.166: a yield, not usleep(1000): the sleep let core 0's other
 +                    // threads run to the next tick, about 8 ms a turn whatever the hold)
-+                    if (s_pumpSleep)
++                    // 0.0.0.170: a yield only while a frame is on its way
++                    // (a render pending, or a wake in the last serve);
++                    // otherwise a sleep. The yield loop through every turn
++                    // cost the worker's JavaScript (Octane in stage 2 4,080,
++                    // Richards 1,300; with the sleep, Richards 3,900).
++                    // (0.0.0.171: and only while the main thread is busy:
++                    // 0.0.0.170 slept whenever no frame was on its way, and
++                    // the GPU test page's own timing never got past its
++                    // first test)
++                    // (0.0.0.172: decided by whether the page is animating
++                    // (a frame sent in the last 100 ms), as 0.0.0.166 when
++                    // it is; 0.0.0.171's test, the main thread busy, made
++                    // the GPU test page's turns 23 ms and clicks went
++                    // unseen)
++                    if (s_pumpSleep || (s_pumpSleepIdle && !animating && !riscosRenderPending() && !wakeLast))
 +                        usleep(1000);
 +                    else
 +                        sched_yield();
@@ -16556,7 +16580,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +                    unsigned nudges = ::WTF::riscosStage2Nudges;
 +                    bool nudged = nudges != lastNudges;
 +                    lastNudges = nudges;
-+                    wakeLast = woke || nudged || (s_pumpWord && word && *word) || riscosRenderPending();
++                    wakeLast = woke || nudged || ((s_pumpWord || animating || !s_pumpSleepIdle) && word && *word) || riscosRenderPending();
 +                    // (0.0.0.167: and not while the main thread is working,
 +                    // for up to MiniBrowser$PumpMainHold ms (4): its update
 +                    // goes on to the compositor and its SWIs are served in
@@ -16647,7 +16671,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  class WebProcessMainGtk final: public AuxiliaryProcessMainBase<WebProcess> {
  public:
      bool platformInitialize() override
-@@ -68,10 +542,16 @@
+@@ -68,10 +566,16 @@
          SysprofAnnotator::createIfNeeded("WebKit (Web)"_s);
  #endif
  
@@ -16664,7 +16688,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  #if USE(SKIA)
          SkGraphics::Init();
  #if USE(SKIA_OPENTYPE_SVG)
-@@ -84,13 +564,22 @@
+@@ -84,13 +588,22 @@
              g_usleep(30 * G_USEC_PER_SEC);
  #endif
  
@@ -16687,7 +16711,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
          bindtextdomain(GETTEXT_PACKAGE, LOCALEDIR);
          bind_textdomain_codeset(GETTEXT_PACKAGE, "UTF-8");
  
-@@ -105,6 +594,66 @@
+@@ -105,6 +618,66 @@
      }
  };
  
@@ -16754,7 +16778,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  int WebProcessMain(int argc, char** argv)
  {
  #if !USE(GTK4) && USE(CAIRO)
-@@ -118,6 +667,44 @@
+@@ -118,6 +691,44 @@
      unsetenv("GTK_THEME");
  #endif
  
