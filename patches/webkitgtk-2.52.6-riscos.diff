@@ -149,7 +149,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/assembler/CPU.cpp webkitgt
  namespace JSC {
  
  #if PLATFORM(MAC) || PLATFORM(MACCATALYST)
-@@ -145,4 +153,118 @@
+@@ -145,4 +153,135 @@
  }
  #endif
  
@@ -203,6 +203,23 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/assembler/CPU.cpp webkitgt
 +    }
 +    sigaction(SIGILL, &previous, nullptr);
 +    return works;
++}
++
++// riscos: whether the CPU reads and writes an aligned 8 bytes in one go
++// (LDRD/STRD single-copy atomic: LPAE). Every core with SDIV (ARMv7VE:
++// Cortex-A7/A15/A17; ARMv8 AArch32: A53, A72) has LPAE; the A8 and A9 have
++// neither. Used to allow the concurrent JIT (Options.cpp) with MWC; not
++// changed by JSC_noIDIV.
++bool riscosCPUHasLPAE()
++{
++    static int has = -1;
++    if (has < 0) {
++        int idiv = riscosCPUFeature(54);
++        if (idiv != 1 && riscosCPUFeature(24) != 1)
++            idiv = idivProbe();
++        has = idiv == 1;
++    }
++    return has;
 +}
 +
 +bool isARMv7IDIVSupportedAtRunTime()
@@ -271,7 +288,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/assembler/CPU.cpp webkitgt
 diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/assembler/CPUInlines.h webkitgtk-2.52.6/Source/JavaScriptCore/assembler/CPUInlines.h
 --- orig/webkitgtk-2.52.6/Source/JavaScriptCore/assembler/CPUInlines.h
 +++ webkitgtk-2.52.6/Source/JavaScriptCore/assembler/CPUInlines.h
-@@ -30,9 +30,19 @@
+@@ -30,9 +30,22 @@
  
  namespace JSC {
  
@@ -279,6 +296,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/assembler/CPUInlines.h web
 +// riscos: the build is for plain ARMv7 (the Cortex-A9 in an ARMX6 has no
 +// integer divide), so ask the OS whether this CPU has SDIV/UDIV.
 +bool isARMv7IDIVSupportedAtRunTime();
++#if OS(RISCOS)
++bool riscosCPUHasLPAE();
++#endif
 +#endif
 +
  inline bool optimizeForARMv7IDIVSupported()
@@ -915,7 +935,15 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/MathCommon.cpp web
 diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/Options.cpp webkitgtk-2.52.6/Source/JavaScriptCore/runtime/Options.cpp
 --- orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/Options.cpp
 +++ webkitgtk-2.52.6/Source/JavaScriptCore/runtime/Options.cpp
-@@ -69,6 +69,12 @@
+@@ -27,6 +27,7 @@
+ #include "Options.h"
+ 
+ #include "CPU.h"
++#include "CPUInlines.h"
+ #include "JITOperationValidation.h"
+ #include "LLIntCommon.h"
+ #include "MacroAssembler.h"
+@@ -69,6 +70,12 @@
  
  WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
  
@@ -928,7 +956,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/Options.cpp webkit
  namespace JSC {
  
  bool useOSLogOptionHasChanged = false;
-@@ -596,9 +602,45 @@
+@@ -596,9 +603,47 @@
      Options::worklistFTLLoadWeight() = 20;
  #endif
  
@@ -943,7 +971,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/Options.cpp webkit
 +    // alongside anyway. With MWC's worker cores the compiler threads run
 +    // there (WTF's NumberOfCores.cpp), alongside the JavaScript as
 +    // elsewhere.
-+    Options::useConcurrentJIT() = WTF::riscosMWCWorkers() > 0;
++    // 0.0.0.177: off by default until measured; JSC_useConcurrentJIT true
++    // turns it on, honoured only with MWC's workers and an LPAE CPU (below)
++    Options::useConcurrentJIT() = false;
 +
 +    // riscos: no GC rate limiting (new in 2.46). After a few collections a
 +    // second it let the young generation grow to 8 x 32 MB before the next
@@ -975,16 +1005,22 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/Options.cpp webkit
      Options::maximumFunctionForClosureCallInlineCandidateBytecodeCostForDFG() = 68;
      Options::maximumInliningCallerBytecodeCost() = 9912;
      Options::maximumInliningDepth() = 8;
-@@ -910,6 +952,14 @@
+@@ -910,6 +955,20 @@
      if (Options::useLOLJIT())
          Options::forceOSRExitToLLInt() = true;
  
 +#if OS(RISCOS) && USE(JSVALUE32_64)
 +    // riscos: JSValues are read and written without atomics here
 +    // (JSCJSValue.h), which is only safe with no compiler thread or
-+    // concurrent GC touching them: keep both off whatever JSC_ options say.
-+    Options::useConcurrentJIT() = false;
++    // concurrent GC touching them. 0.0.0.177: the concurrent JIT is allowed
++    // (JSC_useConcurrentJIT true) with MWC's worker cores and a CPU whose
++    // LDRD/STRD can't tear (LPAE); values are then read and written whole.
++    // Without MWC: off, as before. Concurrent GC: off (32-bit stores of a
++    // value in two halves in many places; upstream never runs it on 32-bit).
++    if (!(WTF::riscosMWCWorkers() > 0 && riscosCPUHasLPAE()))
++        Options::useConcurrentJIT() = false;
 +    Options::useConcurrentGC() = false;
++    g_riscosConcurrentJSValues = Options::useConcurrentJIT();
 +#endif
 +
      if (!Options::useConcurrentGC())
@@ -14104,7 +14140,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/unix/UnixMessage.h we
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcessMain.h webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcessMain.h
 --- orig/webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcessMain.h
 +++ webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcessMain.h
-@@ -36,6 +36,34 @@
+@@ -36,6 +36,37 @@
  
  namespace WebKit {
  
@@ -14125,6 +14161,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcessMain.h webk
 +bool riscosServeWorkerPoll();
 +// Is the main thread waiting for its descriptors (not working)?
 +bool riscosWorkerPollWaiting();
++void riscosPumpKick();
++unsigned riscosPumpEvents();
++unsigned riscosPumpWait(unsigned seen, long long until);
 +unsigned riscosWorkerPollsTimedOut();
 +// Is every thread that uses those waits waiting (nothing wants core 0)?
 +bool riscosAllWaitersParked();
@@ -14139,7 +14178,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcessMain.h webk
  class AuxiliaryProcessMainCommon {
  public:
      AuxiliaryProcessMainCommon();
-@@ -65,15 +93,30 @@
+@@ -65,15 +96,30 @@
          m_parameters.processType = AuxiliaryProcessType::processType;
          setAuxiliaryProcessType(m_parameters.processType);
  
@@ -14173,7 +14212,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/AuxiliaryProcessMain.h webk
 diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/RISCOSWimp.h webkitgtk-2.52.6/Source/WebKit/Shared/RISCOSWimp.h
 --- orig/webkitgtk-2.52.6/Source/WebKit/Shared/RISCOSWimp.h
 +++ webkitgtk-2.52.6/Source/WebKit/Shared/RISCOSWimp.h
-@@ -0,0 +1,367 @@
+@@ -0,0 +1,369 @@
 +/*
 + * RISCOSWimp.h - riscos-webkit: letting the other Wimp tasks run.
 + *
@@ -14414,6 +14453,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/RISCOSWimp.h webkitgtk-2.52
 +// ends its turn as soon as the compositor (on core 0) has sent the
 +// browser a frame, so the browser gets core 0 to show it at once, and
 +// doesn't end it while the compositor is part-way through one (0.0.0.164).
++void riscosPumpKick(); // (AuxiliaryProcessMain.cpp; stage 2's pump)
++
 +inline std::atomic<bool>& riscosFrameSent()
 +{
 +    static std::atomic<bool> sent; // one for the whole program
@@ -14673,7 +14714,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
          return false;
  
      if (!m_parameters.processIdentifier->toRawValue() || m_parameters.connectionIdentifier.handle.value() <= 0)
-@@ -92,6 +179,699 @@
+@@ -92,6 +179,783 @@
      return true;
  }
  
@@ -14727,6 +14768,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +extern RISCOSThreadFactory riscosCore0ThreadFactory; // (posix/ThreadingPOSIX.cpp)
 +extern volatile int* volatile riscosStage2WakeWord; // (RunLoopGLib.cpp)
 +extern bool (*riscosStage2ServeNow)(); // (RunLoopGLib.cpp)
++extern void (*riscosStage2Kick)(); // (RunLoopGLib.cpp)
 +}
 +// GLib's worker context (gmain.c; exported, not in its public headers)
 +extern "C" GMainContext* g_get_worker_context(void);
@@ -14736,6 +14778,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +static gint riscosPollOnWorker(GPollFD*, guint numberOfFds, gint timeout);
 +static gint riscosPollOnRunLoop(GPollFD*, guint numberOfFds, gint timeout);
 +static int riscosCore0Create(pthread_t*, pthread_attr_t*, void* (*)(void*), void*);
++static void riscosPumpInit();
 +
 +void riscosStage2Step(const char* step)
 +{
@@ -14790,6 +14833,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +        g_main_context_set_poll_func(nullptr, riscosPollOnWorker);
 +        WTF::riscosRunLoopPollFunction = riscosPollOnRunLoop; // (and every RunLoop thread's)
 +        WTF::riscosStage2ServeNow = riscosServeWorkerPoll; // (a waker on core 0 serves at once)
++        riscosPumpInit();
 +        // threads made from a worker that don't compute: on core 0, by the
 +        // pump (*Set MiniBrowser$Stage2Threads worker: all on workers, as
 +        // in 0.0.0.157)
@@ -14964,6 +15008,63 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +static volatile bool s_mainThreadWaiting;
 +static unsigned s_workerPollsServed, s_workerPollsForwarded;
 +
++// The pump's wait (0.0.0.175, after two design reviews, 7 Dec): in its turn
++// the pump waits on this condition variable (CLOCK_MONOTONIC: to the
++// microsecond on core 0) rather than yielding (0.0.0.166: every yield and
++// serve took UnixLib's cross-core lock, which cost the worker's JavaScript
++// about 20%) or sleeping (usleep on core 0 rounds up to the next
++// centisecond: 8.5 ms a serve). While it waits, core 0's other threads run,
++// or core 0 sleeps. Anything that wants it counts an event and signals:
++// a new waiter, a core-0 thread asked for, a RunLoop given work or a timer
++// (riscosStage2Nudge), a render timer started, a frame sent.
++// A kick counts the event without a lock and takes the lock to signal
++// only while the pump is waiting (each mutex call takes UnixLib's
++// cross-core lock; kicks come from every RunLoop wake on the worker):
++// either the kicker sees s_pumpWaiting or the pump sees the new count
++// (both sequentially consistent; review of 0.0.0.175).
++static pthread_cond_t s_pumpCond;
++static bool s_pumpCondReady;
++static unsigned s_pumpEvents;
++static bool s_pumpWaiting;
++
++// (with s_workerPollLock held)
++static inline void riscosPumpEventLocked()
++{
++    __atomic_add_fetch(&s_pumpEvents, 1, __ATOMIC_SEQ_CST);
++    if (s_pumpCondReady && __atomic_load_n(&s_pumpWaiting, __ATOMIC_SEQ_CST))
++        pthread_cond_signal(&s_pumpCond);
++}
++
++void riscosPumpKick()
++{
++    if (!__atomic_load_n(&s_pumpCondReady, __ATOMIC_ACQUIRE))
++        return;
++    __atomic_add_fetch(&s_pumpEvents, 1, __ATOMIC_SEQ_CST);
++    if (__atomic_load_n(&s_pumpWaiting, __ATOMIC_SEQ_CST)) {
++        pthread_mutex_lock(&s_workerPollLock);
++        pthread_cond_signal(&s_pumpCond);
++        pthread_mutex_unlock(&s_workerPollLock);
++    }
++}
++
++static void riscosPumpInit()
++{
++    pthread_condattr_t attributes;
++    pthread_condattr_init(&attributes);
++    pthread_condattr_setclock(&attributes, CLOCK_MONOTONIC);
++    pthread_mutex_lock(&s_workerPollLock);
++    pthread_cond_init(&s_pumpCond, &attributes);
++    __atomic_store_n(&s_pumpCondReady, true, __ATOMIC_RELEASE);
++    pthread_mutex_unlock(&s_workerPollLock);
++    pthread_condattr_destroy(&attributes);
++    WTF::riscosStage2Kick = riscosPumpKick;
++}
++
++unsigned riscosPumpEvents()
++{
++    return __atomic_load_n(&s_pumpEvents, __ATOMIC_ACQUIRE);
++}
++
 +static bool riscosWorkerPollsItself()
 +{
 +    static int itself = -1;
@@ -15001,6 +15102,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +    while (*link)
 +        link = &(*link)->next;
 +    *link = &request; // (in order)
++    riscosPumpEventLocked();
 +    if (volatile int* word = WTF::riscosStage2WakeWord)
 +        *word = 1; // the pump's turn at the Wimp's next look
 +    while (!request.done)
@@ -15076,6 +15178,28 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +    return riscosMainOnWorker() && !riscosWorkerPollsItself() && s_mainThreadWaiting;
 +}
 +
++// The pump waits for an event after `seen`, until `until` or the nearest
++// waiter's deadline, whichever comes first; returns the events count.
++unsigned riscosPumpWait(unsigned seen, long long until)
++{
++    pthread_mutex_lock(&s_workerPollLock);
++    for (RISCOSWorkerPoll* wait = s_workerPolls; wait; wait = wait->next) {
++        if (wait->deadline < until)
++            until = wait->deadline;
++    }
++    if (s_pumpCondReady && !s_core0Creates && g_get_monotonic_time() < until) {
++        __atomic_store_n(&s_pumpWaiting, true, __ATOMIC_SEQ_CST);
++        if (__atomic_load_n(&s_pumpEvents, __ATOMIC_SEQ_CST) == seen) {
++            struct timespec at { static_cast<time_t>(until / 1000000), static_cast<long>(until % 1000000) * 1000 };
++            pthread_cond_timedwait(&s_pumpCond, &s_workerPollLock, &at);
++        }
++        __atomic_store_n(&s_pumpWaiting, false, __ATOMIC_SEQ_CST);
++    }
++    unsigned events = __atomic_load_n(&s_pumpEvents, __ATOMIC_SEQ_CST);
++    pthread_mutex_unlock(&s_workerPollLock);
++    return events;
++}
++
 +void riscosWorkerPollStats(unsigned& served, unsigned& forwarded)
 +{
 +    served = s_workerPollsServed;
@@ -15144,6 +15268,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +    s_workerPolls = &wait;
 +    if (mainThread)
 +        s_mainThreadWaiting = true;
++    riscosPumpEventLocked(); // (its deadline is the pump's to watch)
 +    // A waiter on a worker with a deadline times out by itself (0.0.0.167):
 +    // otherwise its deadline is only seen when the pump serves, and with
 +    // the pump out of its turn a timer waited for the Wimp's next null
@@ -15164,7 +15289,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +            pthread_cond_wait(&wait.done, &s_workerPollLock);
 +            continue;
 +        }
-+        if (pthread_cond_timedwait(&wait.done, &s_workerPollLock, &until) == ETIMEDOUT && wait.waiting) {
++        if (pthread_cond_timedwait(&wait.done, &s_workerPollLock, &until) && wait.waiting) { // (ETIMEDOUT, or any error: an error looped for ever holding the lock)
 +            for (RISCOSWorkerPoll** link = &s_workerPolls; *link; link = &(*link)->next) {
 +                if (*link == &wait) {
 +                    *link = wait.next;
@@ -16170,7 +16295,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  #include "WebProcess.h"
  #include <libintl.h>
  #include <locale.h>
-@@ -57,9 +64,500 @@
+@@ -57,9 +64,584 @@
  #include <wtf/SystemTracing.h>
  #endif
  
@@ -16378,6 +16503,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +// (0 by default: 4 ms gave scrolling 36.0 frames a second against 40.6)
 +static gint64 s_pumpMainHold = 0;
 +static bool s_pumpWord;
++// MiniBrowser$PumpEvent 0: 0.0.0.166-174's turns (yield loop); on: 0.0.0.175's
++static bool s_pumpEvent = true;
++static unsigned s_pumpSeenAtEnd; // (the events count when the last turn ended)
 +// MiniBrowser$PumpSleepIdle 1 (0.0.0.170-172's experiment): sleep between
 +// serves unless the page is animating, and don't count the forward word
 +// then. Octane in stage 2 5,238 rather than ~4,080, but the GPU test's
@@ -16448,6 +16576,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +    s_pumpOld = getenv("MiniBrowser$PumpOld");
 +    s_pumpSleep = getenv("MiniBrowser$PumpSleep") && atoi(getenv("MiniBrowser$PumpSleep"));
 +    s_pumpWord = getenv("MiniBrowser$PumpWord") && atoi(getenv("MiniBrowser$PumpWord"));
++    if (const char* event = getenv("MiniBrowser$PumpEvent"))
++        s_pumpEvent = atoi(event);
 +    s_pumpSleepIdle = getenv("MiniBrowser$PumpSleepIdle") && atoi(getenv("MiniBrowser$PumpSleepIdle"));
 +    if (const char* mainHold = getenv("MiniBrowser$PumpMainHold"))
 +        s_pumpMainHold = std::max(0, atoi(mainHold)) * 1000;
@@ -16483,8 +16613,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +        // and the main thread's own polling set it every 2 ms, so the task
 +        // kept core 0 for 10-50 ms at a time with nothing to do (6 Dec).
 +        if (started) {
-+            if (word)
-+                *word = 0;
++            bool wordWasSet = word && __atomic_exchange_n(word, 0, __ATOMIC_SEQ_CST);
 +            riscosServeWorkerPoll();
 +            // As long a turn as without stage 2 (riscosPollFunction's 2-50
 +            // ms, 0.0.0.160): since 0.0.0.158 the compositor and its GL
@@ -16503,7 +16632,74 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +            // a second.
 +            unsigned idleServes = 0;
 +            gint64 turnStarted = g_get_monotonic_time();
-+            if (s_pumpOld) {
++            if (s_pumpEvent && !s_pumpOld) {
++                // 0.0.0.175 (two design reviews, 7 Dec): the pump waits on
++                // a condition variable for an event (riscosPumpWait: a new
++                // waiter, a RunLoop given work, a core-0 thread asked for,
++                // a render timer started, a frame sent), not in a yield
++                // loop (UnixLib's cross-core lock at every yield and
++                // serve: the worker's JavaScript 20% slower) or usleep
++                // (a centisecond on core 0). While it waits, core 0's
++                // threads run or core 0 sleeps. The turn ends:
++                // - when a frame has gone to the browser (it needs core 0
++                //   to show it);
++                // - when 1 ms (2 with a render pending) passes with no
++                //   event and the serve wakes nothing;
++                // - at 8 ms (16 with a render pending).
++                // The forward word no longer counts: MWC sets it for each
++                // forwarded SWI, and serves them as the Wimp poll returns.
++                riscosFrameSent() = false;
++                // (core 0's threads first: one made ready by a worker
++                // through a lock or condition variable rather than a
++                // RunLoop wake counts no event, and runs only when this
++                // thread lets it; 0.0.0.175 went straight back to the Wimp
++                // and the GPU test page made 0.5 frames a second)
++                gint64 yieldStarted = g_get_monotonic_time();
++                sched_yield();
++                // (another core-0 thread ran in the yield: it may have more
++                // to do; review, 7 Dec)
++                bool othersRan = g_get_monotonic_time() - yieldStarted > 30;
++                unsigned seen = riscosPumpEvents();
++                bool firstWoke = riscosServeWorkerPoll();
++                // (nothing since the last turn, nothing woken, no render
++                // pending: straight back, as before, rather than holding
++                // core 0 for 1 ms of every Wimp return)
++                // 0.0.0.176: and not while the compositor is part-way
++                // through a frame: in 0.0.0.175 it waited for the GPU
++                // (UnixLib's UpCall 6 set it aside while the pump was
++                // runnable) and nothing let it back until a timer kicked
++                // the pump, 500 ms a frame. The pump now waits (blocked,
++                // not spinning) while a frame is in flight, up to the cap.
++                bool idle = !firstWoke && !othersRan && seen == s_pumpSeenAtEnd && !riscosRenderPending() && !riscosCore0FrameInFlight(); // (the word alone doesn't count: MWC sets it for every forwarded SWI; the browser's messages show as a ready descriptor, a worker's nudge as an event)
++                (void)wordWasSet;
++                while (!idle) {
++                    gint64 now = g_get_monotonic_time();
++                    if (riscosFrameSent().exchange(false)) {
++                        s_turnsFrameEnd++;
++                        break;
++                    }
++                    bool render = riscosRenderPending() || riscosCore0FrameInFlight();
++                    if (now - turnStarted >= (render ? 16000 : 8000)) {
++                        s_turnsCapped++;
++                        break;
++                    }
++                    unsigned events = riscosPumpWait(seen, now + (render ? 2000 : 1000));
++                    bool event = events != seen;
++                    seen = events;
++                    bool woke = riscosServeWorkerPoll();
++                    if (!event && !woke && !riscosRenderPending() && !riscosCore0FrameInFlight()) {
++                        s_turnsLeftEarly++;
++                        break;
++                    }
++                }
++                s_pumpSeenAtEnd = riscosPumpEvents();
++                if (idle)
++                    s_turnsLeftEarly++;
++                // (a frame about to be made: back as soon as the other
++                // tasks have had a turn)
++                if (word && (riscosRenderPending() || riscosCore0FrameInFlight()))
++                    *word = 1;
++            } else if (s_pumpOld) {
 +                while ((g_get_monotonic_time() < riscosActiveUntil() || (word && *word && !riscosWorkerPollWaiting())) && !riscosWimpPollDue(2000, 50000)) {
 +                    if (word)
 +                        *word = 0;
@@ -16612,11 +16808,24 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +            riscosUnsetForwardWord();
 +            exit(s_riscosMainResult);
 +        }
-+        while (s_riscosExiting) {
++        if (s_riscosExiting) {
 +            // (the task is ending: no more Wimp polls; the exit ends it. Its
-+            // handlers may still wait for the main thread's descriptors.)
-+            riscosServeWorkerPoll();
-+            usleep(10000);
++            // handlers may still wait for the main thread's descriptors. At
++            // most 30 s, then _exit: with no Wimp polls the desktop is
++            // frozen meanwhile; design review, 7 Dec. 0.0.0.175's 2 s cut
++            // short an exit() from the main thread (on its worker) after
++            // the browser closed, and its heap and mmap areas were left.)
++            gint64 exitStarted = g_get_monotonic_time();
++            while (s_riscosExiting) {
++                riscosServeWorkerPoll();
++                usleep(10000);
++                if (g_get_monotonic_time() - exitStarted > 30000000) {
++                    riscosStage2Note("the exit took over 30 s: _exit");
++                    fflush(stderr);
++                    riscosUnsetForwardWord();
++                    _exit(s_riscosMainResult);
++                }
++            }
 +        }
 +        _kernel_swi_regs regs;
 +        _kernel_swi(OS_ReadMonotonicTime, &regs, &regs);
@@ -16671,7 +16880,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  class WebProcessMainGtk final: public AuxiliaryProcessMainBase<WebProcess> {
  public:
      bool platformInitialize() override
-@@ -68,10 +566,16 @@
+@@ -68,10 +650,16 @@
          SysprofAnnotator::createIfNeeded("WebKit (Web)"_s);
  #endif
  
@@ -16688,7 +16897,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  #if USE(SKIA)
          SkGraphics::Init();
  #if USE(SKIA_OPENTYPE_SVG)
-@@ -84,13 +588,22 @@
+@@ -84,13 +672,22 @@
              g_usleep(30 * G_USEC_PER_SEC);
  #endif
  
@@ -16711,7 +16920,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
          bindtextdomain(GETTEXT_PACKAGE, LOCALEDIR);
          bind_textdomain_codeset(GETTEXT_PACKAGE, "UTF-8");
  
-@@ -105,6 +618,66 @@
+@@ -105,6 +702,66 @@
      }
  };
  
@@ -16778,7 +16987,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  int WebProcessMain(int argc, char** argv)
  {
  #if !USE(GTK4) && USE(CAIRO)
-@@ -118,6 +691,44 @@
+@@ -118,6 +775,44 @@
      unsetenv("GTK_THEME");
  #endif
  
@@ -22633,24 +22842,79 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/JSCJSValue.h webki
      static JSValue decodeConcurrent(const EncodedJSValue*);
  #else
      static JSValue decodeConcurrent(const volatile EncodedJSValue*);
-@@ -1342,7 +1349,7 @@
+@@ -1342,21 +1349,50 @@
      JSValue m_value;
  };
  
 -#if USE(JSVALUE64) || !ENABLE(CONCURRENT_JS)
 +#if USE(JSVALUE64) || !ENABLE(CONCURRENT_JS) || OS(RISCOS) // riscos: see decodeConcurrent's declaration
++
++#if OS(RISCOS) && USE(JSVALUE32_64) && ENABLE(CONCURRENT_JS)
++// riscos (0.0.0.177): with MWC's worker cores and a CPU whose LDRD/STRD of
++// an aligned 8 bytes can't tear (LPAE), the concurrent JIT may be on
++// (JSC_useConcurrentJIT true; Options.cpp). Then a value is read and
++// written whole, with one LDRD/STRD and no barriers (upstream's atomic
++// forms cost dmb, ldrexd, dmb on each read). A value the LLInt or JIT
++// wrote in halves (tag InvalidTag first) is read again. Without, plain
++// loads and stores as before: one predictable branch.
++extern JS_EXPORT_PRIVATE bool g_riscosConcurrentJSValues;
++#endif
  
  ALWAYS_INLINE JSValue JSValue::decodeConcurrent(const EncodedJSValue* encodedJSValue)
  {
++#if OS(RISCOS) && USE(JSVALUE32_64) && ENABLE(CONCURRENT_JS)
++    if (g_riscosConcurrentJSValues) [[unlikely]] {
++        for (;;) {
++            uint32_t payload, tag;
++            asm volatile("ldrd %0, %1, [%2]" : "=&r"(payload), "=&r"(tag) : "r"(encodedJSValue) : "memory");
++            if (static_cast<int32_t>(tag) != JSValue::InvalidTag)
++                return JSValue::decode(static_cast<EncodedJSValue>((static_cast<uint64_t>(tag) << 32) | payload));
++        }
++    }
++#endif
+     return JSValue::decode(*encodedJSValue);
+ }
+ 
+ ALWAYS_INLINE void updateEncodedJSValueConcurrent(EncodedJSValue& dest, EncodedJSValue value)
+ {
++#if OS(RISCOS) && USE(JSVALUE32_64) && ENABLE(CONCURRENT_JS)
++    if (g_riscosConcurrentJSValues) [[unlikely]] {
++        uint32_t payload = static_cast<uint32_t>(static_cast<uint64_t>(value));
++        uint32_t tag = static_cast<uint32_t>(static_cast<uint64_t>(value) >> 32);
++        asm volatile("strd %1, %2, [%0]" : : "r"(&dest), "r"(payload), "r"(tag) : "memory");
++        return;
++    }
++#endif
+     dest = value;
+ }
+ 
+ ALWAYS_INLINE void clearEncodedJSValueConcurrent(EncodedJSValue& dest)
+ {
+-    dest = JSValue::encode(JSValue());
++    updateEncodedJSValueConcurrent(dest, JSValue::encode(JSValue()));
+ }
+ 
+ #elif USE(JSVALUE32_64)
 diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/WriteBarrier.h webkitgtk-2.52.6/Source/JavaScriptCore/runtime/WriteBarrier.h
 --- orig/webkitgtk-2.52.6/Source/JavaScriptCore/runtime/WriteBarrier.h
 +++ webkitgtk-2.52.6/Source/JavaScriptCore/runtime/WriteBarrier.h
-@@ -168,7 +168,7 @@
+@@ -163,12 +163,18 @@
+     void set(VM&, const JSCell* owner, JSValue);
+     void setWithoutWriteBarrier(JSValue value)
+     {
++#if OS(RISCOS)
++        updateEncodedJSValueConcurrent(m_value, JSValue::encode(value)); // (plain unless the concurrent JIT is on)
++        return;
++#endif
+         m_value = JSValue::encode(value);
+     }
  
      JSValue get() const
      {
 -#if USE(JSVALUE64) || !ENABLE(CONCURRENT_JS)
-+#if USE(JSVALUE64) || !ENABLE(CONCURRENT_JS) || OS(RISCOS) // riscos: plain loads (JSCJSValue.h)
++#if OS(RISCOS)
++        return JSValue::decodeConcurrent(&m_value); // (plain unless the concurrent JIT is on: JSCJSValue.h)
++#elif USE(JSVALUE64) || !ENABLE(CONCURRENT_JS)
          return JSValue::decode(m_value);
  #else
          return JSValue::decodeConcurrent(&m_value);
@@ -23123,17 +23387,18 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
  
  WTF_MAKE_TZONE_ALLOCATED_IMPL(AcceleratedSurface::RenderTarget);
  
-@@ -197,6 +244,9 @@
+@@ -197,6 +244,10 @@
  void AcceleratedSurface::RenderTargetShareableBuffer::didRenderFrame(Vector<IntRect, 1>&& damageRects)
  {
      WebProcess::singleton().parentProcessConnection()->send(Messages::AcceleratedBackingStore::Frame(m_id, WTF::move(damageRects), WTF::move(m_renderingFenceFD)), m_surfaceID);
 +#if OS(RISCOS)
 +    riscosFrameSent() = true;
++    riscosPumpKick();
 +#endif
  }
  
  GraphicsContext* AcceleratedSurface::RenderTargetShareableBuffer::graphicsContext()
-@@ -476,9 +526,56 @@
+@@ -476,9 +527,56 @@
  }
  #endif // USE(GBM) || OS(ANDROID)
  
@@ -23190,7 +23455,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
      if (!buffer) {
          WTFLogAlways("Failed to allocate shared memory buffer of size %dx%d", size.width(), size.height());
          return nullptr;
-@@ -499,21 +596,112 @@
+@@ -499,21 +597,112 @@
  {
      glGenRenderbuffers(1, &m_colorBuffer);
      glBindRenderbuffer(GL_RENDERBUFFER, m_colorBuffer);
@@ -23303,7 +23568,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
      RenderTargetShareableBuffer::didRenderFrame(WTF::move(damageRects));
  }
  
-@@ -1076,6 +1264,12 @@
+@@ -1076,6 +1265,12 @@
      // For now, we use bounding box damage for render target damage, as its only 2 consumers so far
      // (CoordinatedBackingStore & ThreadedCompositor) only fetch bounds. Thus having damage with
      // better resolution is pointless as the bounds are the same in such case.
@@ -23316,7 +23581,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
      m_target->setDamage(Damage(m_swapChain.size(), Damage::Mode::BoundingBox));
      if (m_frameDamage) {
          damageRects = m_frameDamage->rects();
-@@ -1113,6 +1307,27 @@
+@@ -1113,6 +1308,27 @@
  }
  #endif
  
@@ -24645,7 +24910,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/glib/RunLoopGLib.cpp webkitgtk-2.
          runLoopSource.runLoop->notifyEvent(RunLoop::Event::DidDispatch, name);
          return returnValue;
      },
-@@ -133,12 +243,54 @@
+@@ -133,12 +243,59 @@
      nullptr, // closure_marshall
  };
  
@@ -24666,6 +24931,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/glib/RunLoopGLib.cpp webkitgtk-2.
 +// riscos, stage 2: serves the waiting threads at once (the pump's
 +// riscosServeWorkerPoll); called by a waker on core 0 (0.0.0.162).
 +bool (*riscosStage2ServeNow)();
++// riscos, stage 2 (0.0.0.175): tells the pump (waiting on a condition
++// variable in its turn) that there's something for it; set by WebKit
++void (*riscosStage2Kick)();
 +// riscos, stage 2: how many times a worker asked the pump for its turn
 +// (riscosStage2Nudge). The pump keeps its turn going for these, not for the
 +// forward word as such: MWC sets that for every forwarded SWI too, which
@@ -24684,6 +24952,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/glib/RunLoopGLib.cpp webkitgtk-2.
 +        riscosStage2Nudges++; // (a lost count now and then doesn't matter)
 +        *word = 1;
 +    }
++    if (riscosStage2Kick)
++        riscosStage2Kick();
 +}
 +#endif
 +
@@ -24700,7 +24970,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/glib/RunLoopGLib.cpp webkitgtk-2.
  
      m_source = adoptGRef(g_source_new(&RunLoop::s_runLoopSourceFunctions, sizeof(RunLoopSource)));
      auto& runLoopSource = *reinterpret_cast<RunLoopSource*>(m_source.get());
-@@ -226,6 +378,19 @@
+@@ -226,6 +383,19 @@
  void RunLoop::wakeUp()
  {
      g_source_set_ready_time(m_source.get(), 0);
@@ -24720,7 +24990,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/glib/RunLoopGLib.cpp webkitgtk-2.
  }
  
  RunLoop::CycleResult RunLoop::cycle(RunLoopMode)
-@@ -374,6 +539,13 @@
+@@ -374,6 +544,13 @@
      m_interval = interval;
      m_isRepeating = repeat;
      updateReadyTime();
@@ -37633,7 +37903,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/WebPage/CoordinatedGrap
      ASSERT(!m_state.isRenderTimerActive);
      m_state.isRenderTimerActive = true;
 +#if OS(RISCOS)
-+    riscosRenderPending() = true;
++    riscosRenderPending() = true; // (startOneShot's nudge kicks the pump)
 +#endif
      m_renderTimer.startOneShot(0_s);
  }
