@@ -1071,7 +1071,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/FastMalloc.cpp webkitgtk-2.52.6/S
  #include <string.h>
  #include <wtf/CheckedArithmetic.h>
  
-@@ -186,6 +192,130 @@
+@@ -186,6 +192,143 @@
  
  #else
  
@@ -1092,7 +1092,20 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/FastMalloc.cpp webkitgtk-2.52.6/S
 +static constexpr unsigned riscosChunks = 1u << (32 - riscosChunkShift); // the whole 32-bit address space
 +static constexpr unsigned riscosSlotsPerChunk = riscosChunkSize / riscosBlockSize; // 16: one bit each in a uint16_t
 +static constexpr uint16_t riscosFull = 0xffff;
-+static constexpr unsigned riscosSpareChunks = 2;
++// riscos (0.0.0.183): empty chunks kept for reuse, 32 (8 MB) by default,
++// *Set MiniBrowser$HeapSpareChunks <n> to change it. With 2, a heap that
++// swept and grew again mapped and unmapped chunks all the time; in stage 2
++// (WebKit's main thread on an MWC worker) each map and unmap is a SWI
++// forwarded to core 0, 100-250 us each (Octane, 7 Dec).
++static unsigned riscosSpareChunksValue()
++{
++    static unsigned value = [] {
++        const char* setting = getenv("MiniBrowser$HeapSpareChunks");
++        int n = setting ? atoi(setting) : 32;
++        return static_cast<unsigned>(n < 0 ? 0 : n > 4096 ? 4096 : n);
++    }();
++    return value;
++}
 +
 +static pthread_mutex_t riscosBlockLock = PTHREAD_MUTEX_INITIALIZER;
 +static uint16_t riscosChunkUsed[riscosChunks]; // a bit per block in use
@@ -1164,7 +1177,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/FastMalloc.cpp webkitgtk-2.52.6/S
 +    unsigned slot = (address & (riscosChunkSize - 1)) / riscosBlockSize;
 +    uint16_t used = riscosChunkUsed[index] & ~(1u << slot);
 +    riscosChunkUsed[index] = used;
-+    if (!used && riscosEmptyChunks >= riscosSpareChunks) {
++    if (!used && riscosEmptyChunks >= riscosSpareChunksValue()) {
 +        if (riscosChunkOurs[index] == 2) {
 +            // off the list, so that it is never on it twice
 +            for (unsigned i = riscosWithRoomCount; i--; ) {
@@ -1202,7 +1215,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/FastMalloc.cpp webkitgtk-2.52.6/S
  void* fastAlignedMalloc(size_t alignment, size_t size) 
  {
      ASSERT_IS_WITHIN_LIMIT(size);
-@@ -203,6 +333,10 @@
+@@ -203,6 +346,10 @@
  
  void fastAlignedFree(void* p) 
  {
@@ -1213,7 +1226,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/FastMalloc.cpp webkitgtk-2.52.6/S
      free(p);
  }
  
-@@ -215,13 +349,29 @@
+@@ -215,13 +362,29 @@
      return malloc(n);
  }
  
