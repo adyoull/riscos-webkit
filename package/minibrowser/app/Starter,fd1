@@ -3,18 +3,18 @@
 30 REM (the Acorn URI handler and the ANT "open URL" message) to the browser.
 40 REM Copyright (c) 2026 Andrew Youll. BSD-2-Clause.
 50 ON ERROR PROCfail
-60 DIM b% 1024, c% 2048, t% 256, w% 512, rm%(15)
-70 task%=0:child%=0:win%=0:icon%=-1
+60 DIM b% 1024, c% 2048, t% 256, w% 512, rm%(15), ch% 40, pn% 32
+70 task%=0:child%=0:win%=0:icon%=-1:pl%=0:ph%=0:ld%=0
 80 SYS "OS_GetEnv" TO env%
 90 PROCcommand(env%)
 100 IF FNrunning THEN SYS "OS_CLI",c%:END
 110 PROCinit
 120 PROCsplash
-130 n%=0
+130 n%=0:PROCpreload
 140 REPEAT
 150 SYS "Wimp_Poll",0,b% TO r%
 160 PROCevent(r%)
-170 IF r%=0 THEN n%+=1
+170 IF r%=0 THEN PROCnull
 180 UNTIL n%>=3
 190 SYS "Hourglass_On"
 200 SYS "Wimp_StartTask",c% TO child%
@@ -121,7 +121,7 @@
 1210 PROCtext(i%,320,-116,"Strada"):i%+=32
 1220 PROCtext(i%,320,-164,"Web browser for RISC OS"):i%+=32
 1230 PROCtext(i%,320,-212,"Version "+FNvar("Strada$Version")):i%+=32
-1240 PROCtext(i%,320,-284,"Loading...")
+1240 PROCtext(i%,320,-284,"Loading..."):ld%=i%!20
 1250 SYS "Wimp_CreateWindow",,w% TO win%
 1260 b%!0=win%
 1270 b%!4=x%:b%!8=y%:b%!12=x%+ww%:b%!16=y%+wh%:b%!20=0:b%!24=0:b%!28=-1
@@ -130,11 +130,11 @@
 1300 :
 1310 DEF PROCtext(i%,x%,y%,a$)
 1320 LOCAL s%
-1330 DIM s% LEN(a$)+1
+1330 DIM s% 32
 1340 $s%=a$
 1350 i%!0=x%:i%!4=y%:i%!8=744:i%!12=y%+44
 1360 i%!16=&07000111
-1370 i%!20=s%:i%!24=-1:i%!28=LEN(a$)+1
+1370 i%!20=s%:i%!24=-1:i%!28=32
 1380 ENDPROC
 1390 :
 1400 DEF PROCevent(r%)
@@ -252,3 +252,85 @@
 2520 SYS "XOS_DynamicArea",1,rm%(i%)
 2530 NEXT
 2540 ENDPROC
+2550 :
+2560 DEF PROCpreload
+2570 REM 0.0.0.188: the browser's code (the Code file, 140 MB) is read into its
+2580 REM shared area here, 2 MB at each null event, so the desktop keeps working
+2590 REM while the loading window shows. Until then the loader read it in one go
+2600 REM before the browser's first Wimp_Poll, and Wimp_StartTask returns only
+2610 REM then: the desktop stopped for about 6 s on the Pi. The loader
+2620 REM (split/loader.c) finds the area ready to adjust (+8 = 2) and only
+2630 REM adjusts it for the area's address. Anything wrong leaves it to the loader.
+2640 LOCAL v%,n%,nm%,a$,total%,low%,ab%,k%
+2650 LOCAL ERROR
+2660 ON ERROR LOCAL PROCpreload_stop(1):ENDPROC
+2670 pl%=0:ph%=0
+2680 SYS "XOS_Find",&4F,FNvar("MiniBrowser$Dir")+".Code" TO ph%;v%
+2690 IF (v% AND 1) THEN ph%=0
+2700 IF ph%=0 THEN ENDPROC
+2710 SYS "XOS_GBPB",3,ph%,ch%,36,0 TO ;v%
+2720 IF (v% AND 1) OR ch%!0<>&43525453 OR ch%!4<>1 THEN PROCpreload_stop(0):ENDPROC
+2730 a$="Strada code "+RIGHT$("0000000"+STR$~(ch%!8),8)
+2740 REM One already there for this build: the loader knows what to do with it,
+2745 REM unless it's one a start that went wrong left half read (removed here)
+2750 n%=-1
+2760 REPEAT
+2770 SYS "XOS_DynamicArea",3,n% TO ,n%;v%
+2780 IF v% AND 1 THEN n%=-1
+2790 k%=0:IF n%<>-1 THEN SYS "XOS_DynamicArea",2,n% TO ,,,ab%,,,,,nm%;v%:IF (v% AND 1)=0 THEN k%=FNarea(n%,ab%,nm%,a$)
+2795 IF k%=2 THEN PROCpreload_stop(0):ENDPROC
+2796 IF k%=1 THEN n%=-1
+2800 UNTIL n%=-1
+2810 REM As the loader makes it: a page of its own, then the code 64K-aligned
+2820 REM plus the low half of where it was linked
+2830 total%=(4096+&10000+ch%!16+&FFF) AND NOT &FFF
+2840 $pn%=a$
+2850 SYS "XOS_DynamicArea",0,-1,total%,-1,&80,total%,0,0,pn% TO ,pa%,,pb%;v%
+2860 IF v% AND 1 THEN PROCpreload_stop(0):ENDPROC
+2870 pl%=1
+2880 pb%!0=&43525453:pb%!4=ch%!8:pb%!8=0:pb%!16=0:pb%!20=pa%:pb%!24=ch%!16:SYS "OS_ReadMonotonicTime" TO tm%:pb%!28=tm%
+2890 low%=(pb%+4096) AND &FFFF
+2900 pc%=pb%+4096+((&10000-low%) AND &FFFF)+(ch%!12 AND &FFFF)
+2910 pb%!12=pc%
+2920 pd%=0
+2930 ENDPROC
+2940 :
+2950 DEF PROCpreload_step
+2960 LOCAL n%,v%
+2970 LOCAL ERROR
+2980 ON ERROR LOCAL PROCpreload_stop(1):ENDPROC
+2990 n%=ch%!16-pd%:IF n%>&200000 THEN n%=&200000
+3000 SYS "XOS_GBPB",3,ph%,pc%+pd%,n%,36+pd% TO ;v%
+3010 IF v% AND 1 THEN PROCpreload_stop(1):ENDPROC
+3020 pd%+=n%:SYS "OS_ReadMonotonicTime" TO tm%:pb%!28=tm%
+3030 IF ld%<>0 THEN $ld%="Loading... "+STR$(pd% DIV (ch%!16 DIV 100+1))+"%":SYS "XWimp_SetIconState",,FNicon(4)
+3040 IF pd%>=ch%!16 THEN pb%!8=2:PROCpreload_stop(0):IF ld%<>0 THEN $ld%="Starting...":SYS "XWimp_SetIconState",,FNicon(4)
+3050 ENDPROC
+3060 :
+3070 DEF FNicon(i%)
+3080 t%!0=win%:t%!4=i%:t%!8=0:t%!12=0
+3090 =t%
+3100 :
+3110 DEF PROCpreload_stop(x%)
+3120 IF ph%<>0 THEN SYS "XOS_Find",0,ph%:ph%=0
+3130 IF x% AND pl%<>0 THEN SYS "XOS_DynamicArea",1,pa%
+3140 pl%=0
+3150 ENDPROC
+3160 :
+3170 DEF PROCnull
+3180 REM A null event while the loading window shows: read more of the code,
+3190 REM or (once it's read) count towards starting the browser. (One line's
+3200 REM IF ... THEN IF ... ELSE would give the ELSE to the first IF.)
+3210 IF pl%<>0 THEN PROCpreload_step ELSE n%+=1
+3220 ENDPROC
+3230 :
+3240 DEF FNarea(n%,a%,nm%,a$)
+3250 REM 0: not this build's code area; 2: it is (the loader knows what to do
+3255 REM with it); 1: it was one left half read by a start that went wrong (no
+3260 REM task using it, no one reading it for 5 s): removed, read it again
+3265 LOCAL now%
+3270 IF FNstr(nm%)<>a$ THEN =0
+3275 SYS "OS_ReadMonotonicTime" TO now%
+3280 IF a%!0<>&43525453 OR a%!8<>0 OR a%!16<>0 OR now%-a%!28<=500 THEN =2
+3285 SYS "XOS_DynamicArea",1,n%
+3290 =1

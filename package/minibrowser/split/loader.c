@@ -370,21 +370,36 @@ loader_main (void)
       *z++ = 0;
   }
 
-  /* The code: there already, or loaded now */
+  /* The code: there already, read by Starter, or loaded now.
+     area->ready: 1 ready; 2 read by Starter (0.0.0.188: a few MB at each
+     of its null events, so the desktop kept working) and still to be
+     adjusted; 3 being adjusted; 0 being read (by this loader). */
   area = find_area (build);
-  if (area && !area->ready)
+  if (area && area->ready != 1 && area->ready != 2)
     {
-      /* A task died while loading it. With no one using it, start again. */
+      /* A task died while loading or adjusting it. With no one using it,
+         start again. */
       if (area->users)
 	fail ("Strada's code is still being loaded by another of its tasks", 0);
+      /* Starter is reading it (it sets +28 at each step; 0.0.0.188): a
+         second start while the first is still loading */
+      if (area->ready == 0 && os_monotonic () - area->last_start < 500)
+	fail ("Strada is already starting", 0);
       remove_area (area->number);
       area = 0;
     }
-  if (!area)
+  if (area && area->ready == 2
+      && (area->size == 0 || area->code < (u32) area + HEADER_PAGE))
+    {
+      remove_area (area->number);
+      area = 0;
+    }
+  if (!area || area->ready == 2)
     {
       u32 r[9], total, code_lists, high;
       const u8 *list;
       u8 *at;
+      int read_here = !area;
 
       code = os_open ("<MiniBrowser$Dir>.Code");
       if (!code)
@@ -394,38 +409,49 @@ loader_main (void)
 	fail (0, e);
       if (ch[0] != CODE_MAGIC || ch[1] != 1 || ch[2] != build || ch[3] != linked)
 	fail ("Strada's Code and Data files aren't from the same build", 0);
+      if (!read_here && (area->size != ch[4]
+			 || (area->code & 0xffff) != (linked & 0xffff)))
+	{
+	  open_code = 0;
+	  os_close (code);
+	  remove_area (area->number);
+	  fail ("Strada's code area doesn't match its Code file", 0);
+	}
       code_lists = os_extent (code) - sizeof ch - ch[4];
       /* the lists go above the data's (which are still needed) */
       list = spare + ((lists + 3) & ~3u);
       if ((u32) list + code_lists + 65536 > himem)
 	fail ("Strada's WimpSlot is too small to load its code", 0);
-      total = (HEADER_PAGE + 0x10000 + ch[4] + 0xfff) & ~0xfffu;
-      r[0] = 0;			/* create */
-      r[1] = (u32) -1;
-      r[2] = total;
-      r[3] = (u32) -1;
-      r[4] = 0x80;		/* can't be dragged in the Task Manager */
-      r[5] = total;
-      r[6] = 0;
-      r[7] = 0;
-      r[8] = (u32) area_name;
-      if ((e = os_dynamic_area (r)) != 0)
+      if (read_here)
 	{
-	  open_code = 0;
-	  os_close (code);
-	  fail (0, e);
+	  total = (HEADER_PAGE + 0x10000 + ch[4] + 0xfff) & ~0xfffu;
+	  r[0] = 0;			/* create */
+	  r[1] = (u32) -1;
+	  r[2] = total;
+	  r[3] = (u32) -1;
+	  r[4] = 0x80;		/* can't be dragged in the Task Manager */
+	  r[5] = total;
+	  r[6] = 0;
+	  r[7] = 0;
+	  r[8] = (u32) area_name;
+	  if ((e = os_dynamic_area (r)) != 0)
+	    {
+	      open_code = 0;
+	      os_close (code);
+	      fail (0, e);
+	    }
+	  area = (struct area *) r[3];
+	  area->magic = CODE_MAGIC;
+	  area->build = build;
+	  area->ready = 0;
+	  area->users = 0;
+	  area->number = r[1];
+	  area->size = ch[4];
+	  /* a multiple of 64K from where it was linked */
+	  area->code = ((r[3] + HEADER_PAGE + 0xffff) & ~0xffffu) + (linked & 0xffff);
 	}
-      area = (struct area *) r[3];
-      area->magic = CODE_MAGIC;
-      area->build = build;
-      area->ready = 0;
-      area->users = 0;
-      area->number = r[1];
-      area->size = ch[4];
-      /* a multiple of 64K from where it was linked */
-      area->code = ((r[3] + HEADER_PAGE + 0xffff) & ~0xffffu) + (linked & 0xffff);
       at = (u8 *) area->code;
-      if ((e = os_read (code, at, ch[4], sizeof ch)) != 0
+      if ((read_here && (e = os_read (code, at, ch[4], sizeof ch)) != 0)
 	  || (e = os_read (code, (void *) list, code_lists, sizeof ch + ch[4])) != 0)
 	{
 	  open_code = 0;
@@ -435,6 +461,8 @@ loader_main (void)
 	}
       open_code = 0;
       os_close (code);
+      ltrace ("loader: code read (area, by Starter)", (u32) area, !read_here);
+      area->ready = 3;
       delta = area->code - linked;
       high = delta >> 16;
       list = adjust_words (list, ch[5], at, delta);
