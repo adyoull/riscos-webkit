@@ -72,13 +72,14 @@ if [ "${NEON:-0}" = 1 ]; then
   B=$B-neon
   CPU="-mfpu=neon -mtune=cortex-a72 -mcpu=generic-armv7-a"
 fi
-# WASM=1: WebAssembly (JavaScriptCore's in-place interpreter and BBQ JIT on
-# 32-bit ARM), in a build folder of its own (-wasm)
-WASM_OPTS="-DENABLE_WEBASSEMBLY=OFF"
-if [ "${WASM:-0}" = 1 ]; then
-  B=$B-wasm
-  WASM_OPTS="-DENABLE_WEBASSEMBLY=ON"
-fi
+# WebAssembly (JavaScriptCore's in-place interpreter and BBQ JIT on 32-bit
+# ARM): on from 0.0.0.188, in the usual build folder. WASM=0 builds without
+# it; WASM=1 is the 0.0.0.177 test build's own folder (-wasm).
+WASM_OPTS="-DENABLE_WEBASSEMBLY=ON"
+case "${WASM:-}" in
+  0) WASM_OPTS="-DENABLE_WEBASSEMBLY=OFF" ;;
+  1) B=$B-wasm ;;
+esac
 SRC=$S/webkitgtk-$WEBKIT_VERSION
 # WebKitGTK 2.52 (WEBKIT=2.52 GCC16=1): Skia draws pages (Cairo is gone
 # from WebKit); it is in WebKit's own source tree. Media stays Reelcore's
@@ -110,9 +111,9 @@ fi
 # Static linking: CMake's Find modules link each library without the
 # libraries it needs itself (GLib without PCRE2, libffi, libintl...), so
 # every library's full --static list goes at the end of every link line.
-PCS="gtk+-3.0 libsoup-3.0 libxml-2.0 sqlite3 libwebp libwebpdemux harfbuzz-icu icu-uc icu-i18n egl glesv2 epoxy libgcrypt libtasn1 libpsl libnghttp2 fontconfig freetype2 libpng libjpeg zlib"
+PCS="gtk+-3.0 libsoup-3.0 libwoff2dec libbrotlidec libxml-2.0 sqlite3 libwebp libwebpdemux harfbuzz-icu icu-uc icu-i18n egl glesv2 epoxy libgcrypt libtasn1 libpsl libnghttp2 fontconfig freetype2 libpng libjpeg zlib"
 # gio-acornssl (build/build-gio-acornssl.sh) first: it needs GIO.
-STATIC_LIBS="$RTC_LIBS $MEDIA_LIBS -lgio-acornssl -lmbedtls -lmbedx509 -lmbedcrypto $($PKG_CONFIG --libs $PCS | sed "s/ -pthread//g") -lMesaGPU -lgpg-error -lstdc++ -lm"
+STATIC_LIBS="$RTC_LIBS $MEDIA_LIBS -lgio-acornssl -lmbedtls -lmbedx509 -lmbedcrypto $($PKG_CONFIG --libs $PCS | sed "s/ -pthread//g") -lwoff2common -lbrotlicommon -lMesaGPU -lgpg-error -lstdc++ -lm"
 MAP="-fmacro-prefix-map=$SRC=webkit-$WEBKIT_VERSION -fmacro-prefix-map=$B=build -ffile-prefix-map=$SRC=webkit-$WEBKIT_VERSION -ffile-prefix-map=$B=build"
 INC="-isystem $UL_INC ${INC_REEL:-}"
 # Each function and object in a section of its own, and the link keeps only
@@ -146,7 +147,7 @@ cmake -G Ninja -S "$SRC" -B "$B" \
   -DENABLE_X11_TARGET=OFF -DENABLE_WAYLAND_TARGET=OFF -DENABLE_QUARTZ_TARGET=OFF \
   -DENABLE_INTROSPECTION=OFF -DENABLE_DOCUMENTATION=OFF -DENABLE_JOURNALD_LOG=OFF \
   -DUSE_GBM=OFF -DUSE_LIBDRM=OFF -DUSE_LCMS=OFF -DUSE_LIBBACKTRACE=OFF \
-  -DUSE_LIBHYPHEN=OFF -DUSE_LIBSECRET=OFF -DUSE_WOFF2=OFF -DUSE_AVIF=OFF \
+  -DUSE_LIBHYPHEN=OFF -DUSE_LIBSECRET=OFF -DUSE_WOFF2=ON -DUSE_AVIF=OFF \
   -DUSE_JPEGXL=OFF \
   -DENABLE_BUBBLEWRAP_SANDBOX=OFF -DENABLE_GAMEPAD=OFF -DENABLE_SPELLCHECK=OFF \
   -DENABLE_WEBDRIVER=OFF -DENABLE_PDFJS=OFF -DENABLE_MINIBROWSER=ON \
@@ -155,7 +156,7 @@ cmake -G Ninja -S "$SRC" -B "$B" \
   -DENABLE_WEBGL=OFF -DENABLE_XSLT=OFF -DENABLE_GEOLOCATION=OFF \
   -DENABLE_ACCESSIBILITY=OFF \
   $ENGINE $V252 \
-  $WASM_OPTS -DENABLE_SAMPLING_PROFILER=OFF -DUSE_SYSTEM_MALLOC=ON \
+  $WASM_OPTS -DENABLE_SAMPLING_PROFILER=ON -DUSE_SYSTEM_MALLOC=ON \
   -DENABLE_API_TESTS=OFF -DDEVELOPER_MODE=OFF \
   -DCMAKE_C_FLAGS="$THUMB $CPU $GC $INC $MAP $PGOF" -DCMAKE_CXX_FLAGS="$THUMB $CPU $GC $INC $MAP $PGOF" \
   -DCMAKE_EXE_LINKER_FLAGS="$PGOL -L$UL_LIB -L$P/lib $P/lib/icudata-stub.o -Wl,--gc-sections -Wl,-u,eglGetProcAddress -Wl,-u,riscos_mesa_gpu -Wl,-u,WebKitResourcesGResourceBundle_get_resource" \

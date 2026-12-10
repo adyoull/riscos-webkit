@@ -319,7 +319,29 @@ b_zlib_ng () {
     || { echo "zlib-ng: no NEON routines in the library" >&2; exit 1; }
 }
 
-ALL="libxml2 sqlite3 libwebp libgpg_error libgcrypt libtasn1 harfbuzz nghttp2 libpsl libsoup mesa libepoxy pixman libjpeg_turbo libpng zlib_ng"
+b_brotli () {
+  # Brotli 1.1.0 (static): WOFF2 fonts are Brotli-compressed (woff2 below),
+  # and libsoup takes "br" content encoding with it too.
+  d=$WORK/deps/brotli
+  rm -rf "$d"; cp -a "$DL/git/brotli" "$d"; rm -rf "$d/.git"
+  cmake_build "$d" -DBUILD_SHARED_LIBS=OFF -DBROTLI_DISABLE_TESTS=ON -DBROTLI_BUNDLED_MODE=OFF
+  [ -f "$P/lib/libbrotlidec.a" ] || { echo "brotli: no libbrotlidec.a" >&2; exit 1; }
+}
+
+b_woff2 () {
+  # WOFF2 1.0.2 (static, decoder for WebKit's USE_WOFF2): most web fonts
+  # are served as WOFF2 (Google Fonts, icon fonts).
+  d=$WORK/deps/woff2
+  rm -rf "$d"; cp -a "$DL/git/woff2" "$d"; rm -rf "$d/.git"
+  # 1.0.2's output.h uses uint8_t without <cstdint> (GCC 13 and later)
+  sed -i 's|#include <string>|#include <cstdint>\n#include <string>|' "$d/include/woff2/output.h"
+  cmake_build "$d" -DBUILD_SHARED_LIBS=OFF -DNOISY_LOGGING=OFF -DCANONICAL_PREFIXES=ON \
+    -DBROTLIDEC_INCLUDE_DIRS="$P/include" -DBROTLIDEC_LIBRARIES="$P/lib/libbrotlidec.a;$P/lib/libbrotlicommon.a" \
+    -DBROTLIENC_INCLUDE_DIRS="$P/include" -DBROTLIENC_LIBRARIES="$P/lib/libbrotlienc.a;$P/lib/libbrotlicommon.a"
+  [ -f "$P/lib/libwoff2dec.a" ] || { echo "woff2: no libwoff2dec.a" >&2; exit 1; }
+}
+
+ALL="libxml2 sqlite3 libwebp libgpg_error libgcrypt libtasn1 harfbuzz nghttp2 libpsl libsoup mesa libepoxy pixman libjpeg_turbo libpng zlib_ng brotli woff2"
 for n in ${*:-$ALL}; do
   echo "== $n"
   "b_$n"

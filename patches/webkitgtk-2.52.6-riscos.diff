@@ -14623,7 +14623,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
  #include <wtf/text/StringToIntegerConversion.h>
  #include <wtf/unix/UnixFileDescriptor.h>
  
-@@ -46,6 +48,83 @@
+@@ -46,6 +48,114 @@
  __attribute__((weak)) extern "C" int __llvm_profile_dump(void);
  #endif
  
@@ -14664,9 +14664,36 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +// poll costs, 10 to 100 ms).
 +static unsigned s_riscosYields;
 +
++// 0.0.0.189: set by Strada's _kernel_swi wrapper (MiniBrowser main.c) once
++// riscos-gtk's Wimp_Initialise has worked: from then on this task can poll.
++extern "C" {
++volatile int riscos_wimp_task_ready;
++}
++
++// Start-up times, in <Wimp$ScrapDir>.MiniBrowser.Trace (cs, as main.c's)
++static void riscosStartTrace(const char* kind, const char* what)
++{
++    _kernel_swi_regs r;
++    _kernel_swi(0x42 /* OS_ReadMonotonicTime */, &r, &r);
++    if (FILE* f = fopen("/<Wimp$ScrapDir>/MiniBrowser/Trace", "a")) {
++        fprintf(f, "%u %s: %s\n", static_cast<unsigned>(r.r[0]), kind, what);
++        fclose(f);
++    }
++}
++static const char* s_riscosTaskKind = "";
++
 +static void* riscosWimpYieldThread(void*)
 +{
 +    static int block[64];
++    // Made before gtk_init (0.0.0.189): the desktop gets turns while
++    // riscos-gtk starts (about 1.1 s in each of these tasks on a Pi 4:
++    // fontconfig) and while WebKit sets the task up before its main loop
++    // first polls. Until then the browser's Wimp_StartTask hadn't returned
++    // and the desktop stood still about 2 s for each of them. Nothing to
++    // poll until riscos-gtk's Wimp_Initialise has worked.
++    while (!riscos_wimp_task_ready)
++        usleep(10000);
++    bool first = true;
 +    constexpr int Wimp_Poll = 0x400C7;
 +    // null events wanted; redraw, pointer leaving and entering, mouse,
 +    // key, lose and gain caret, messages (17, 18, 19) all masked
@@ -14687,6 +14714,10 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +        WebKit::riscosReclaimVFP();
 +        WebKit::riscosNoteWimpPoll(now);
 +        s_riscosYields++;
++        if (first) {
++            first = false;
++            riscosStartTrace(s_riscosTaskKind, "the yield thread's first Wimp_Poll");
++        }
 +        if (!error && r.r[0] && strays++ < 5)
 +            fprintf(stderr, "Wimp yield: event %d wasn't expected in a task with no windows (dropped)\n", r.r[0]);
 +    }
@@ -14707,7 +14738,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
  namespace WebKit {
  
  AuxiliaryProcessMainCommon::AuxiliaryProcessMainCommon()
-@@ -73,9 +152,17 @@
+@@ -73,9 +183,17 @@
      } else
          return false;
  
@@ -14727,7 +14758,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
          return false;
  
      if (!m_parameters.processIdentifier->toRawValue() || m_parameters.connectionIdentifier.handle.value() <= 0)
-@@ -92,6 +179,783 @@
+@@ -92,6 +210,793 @@
      return true;
  }
  
@@ -14837,7 +14868,16 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +    if (!strcmp(kind, "Net"))
 +        g_setenv("RISCOS_GTK_RISCOS_FONTS", "0", TRUE);
 +    g_set_application_name(taskName);
++    s_riscosTaskKind = kind;
++    // the yield thread first (0.0.0.189), so the desktop has turns during
++    // gtk_init too; not in stage 2 (the pump polls there). *Set
++    // WEBKIT_LATE_YIELD 1: made after gtk_init, as before.
++    static const bool lateYield = getenv("WEBKIT_LATE_YIELD");
++    if (!riscosMainOnWorker() && !lateYield)
++        riscosStartWimpYieldThread();
++    riscosStartTrace(kind, "gtk_init");
 +    gtk_init(nullptr, nullptr);
++    riscosStartTrace(kind, "gtk_init done");
 +    if (riscosMainOnWorker()) {
 +        // stage 2: the main thread waits on its descriptors alone; the pump
 +        // (WebProcessMainGtk.cpp) polls the Wimp and gives the desktop its
@@ -14864,7 +14904,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Shared/unix/AuxiliaryProcessMain.c
 +        return;
 +    }
 +    riscosLetThreadsRunWhileWaiting();
-+    riscosStartWimpYieldThread();
++    if (lateYield)
++        riscosStartWimpYieldThread();
 +}
 +
 +// A Wimp task's threads only run while the task itself is running: while
@@ -21801,7 +21842,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
          "win.reload", "F5", "<Ctrl>R", NULL,
          "win.reload-no-cache", "<Ctrl>F5", "<Ctrl><Shift>R", NULL,
          "win.toggle-inspector", "<Ctrl><Shift>I", "F12", NULL,
-@@ -750,13 +939,75 @@
+@@ -750,13 +939,97 @@
          "win.quit", "<Ctrl>Q", NULL,
          "find.next", "F3", "<Ctrl>G", NULL,
          "find.previous", "<Shift>F3", "<Ctrl><Shift>G", NULL,
@@ -21837,24 +21878,46 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
 +   www.bbc.co.uk. Linux's own cacheflush (the ARM private system call
 +   &F0002, through IXSupport_LinuxSyscall) does the same job there in 3 us,
 +   and JIT code needs nothing patched (NativeSupport leaves mmap areas
-+   alone). On native RISC OS IXSupport isn't there: the first try fails
-+   and from then on every call goes to OS_SynchroniseCodeAreas as before.
-+   Other SWIs pass straight through. */
++   alone). On native RISC OS IXSupport isn't there, so every call goes to
++   OS_SynchroniseCodeAreas as before. Which one it is is decided once, before
++   main(), on core 0 (OS_SWINumberFromString): a first try from the JIT
++   would usually be on an MWC worker in stage 2, and a SWI that isn't there
++   is forwarded to core 0 and waits for the task's turn (405 ms once on a
++   Pi 4 with MWC 0.44). Other SWIs pass straight through. */
 +extern _kernel_oserror* __real__kernel_swi(int, _kernel_swi_regs*, _kernel_swi_regs*);
++static int riscosUseLinuxCacheFlush;
++__attribute__((constructor)) static void riscosCheckLinuxCacheFlush(void)
++{
++    _kernel_swi_regs r;
++    memset(&r, 0, sizeof r);
++    r.r[1] = (int) "IXSupport_LinuxSyscall";
++    /* OS_SWINumberFromString (&39), X form: an error if no module has it */
++    riscosUseLinuxCacheFlush = !__real__kernel_swi(0x20039, &r, &r);
++}
 +_kernel_oserror* __wrap__kernel_swi(int number, _kernel_swi_regs* in, _kernel_swi_regs* out);
++/* Set once riscos-gtk's Wimp_Initialise has worked (0.0.0.189): the web
++   content and network tasks' yield thread (AuxiliaryProcessMain.cpp) is
++   made before gtk_init and starts polling then. */
++extern volatile int riscos_wimp_task_ready __attribute__((weak));
++
 +_kernel_oserror* __wrap__kernel_swi(int number, _kernel_swi_regs* in, _kernel_swi_regs* out)
 +{
-+    static int useLinux = -1; /* not known yet */
-+    if ((number & ~0x20000) == 0x6E && in && in->r[0] == 1 && useLinux) {
++    if ((number & ~0x20000) == 0x400C0 /* Wimp_Initialise */) {
++        _kernel_oserror* e = __real__kernel_swi(number, in, out);
++        if (!e && &riscos_wimp_task_ready)
++            riscos_wimp_task_ready = 1;
++        return e;
++    }
++    if ((number & ~0x20000) == 0x6E && in && in->r[0] == 1 && riscosUseLinuxCacheFlush) {
 +        _kernel_swi_regs linux;
 +        memset(&linux, 0, sizeof linux);
 +        linux.r[0] = in->r[1];
 +        linux.r[1] = in->r[2] + 4; /* the SWI's end is inclusive (a word); Linux's isn't */
 +        linux.r[7] = 0xF0002;
 +        int done = !__real__kernel_swi(0x59EC0 /* IXSupport_LinuxSyscall */, &linux, &linux) && !linux.r[0];
-+        if (useLinux < 0)
-+            useLinux = done;
-+        if (done) {
++        if (!done)
++            riscosUseLinuxCacheFlush = 0; /* there but refused: as native from now on */
++        else {
 +            if (out && out != in)
 +                *out = *in;
 +            return NULL;
@@ -21877,7 +21940,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
  static void colorSchemeChanged(GtkSettings *settings)
  {
      gboolean useDarkMode = g_settings_get_enum(interfaceSettings, "color-scheme") == 1;
-@@ -882,6 +1133,21 @@
+@@ -882,6 +1155,21 @@
          g_type_class_unref(enumClass);
      }
  
@@ -21899,7 +21962,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
      if (cookiesFile && !webkit_web_context_is_ephemeral(webContext)) {
          WebKitCookieManager *cookieManager = webkit_web_context_get_cookie_manager(webContext);
          WebKitCookiePersistentStorage storageType = g_str_has_suffix(cookiesFile, ".txt") ? WEBKIT_COOKIE_PERSISTENT_STORAGE_TEXT : WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE;
-@@ -895,6 +1161,12 @@
+@@ -895,6 +1183,12 @@
      webkit_web_context_register_uri_scheme(webContext, BROWSER_ABOUT_SCHEME, (WebKitURISchemeRequestCallback)aboutURISchemeRequestCallback, NULL, NULL);
  
      WebKitUserContentManager *userContentManager = webkit_user_content_manager_new();
@@ -21912,7 +21975,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
      WebKitWebsiteDataManager *dataManager;
  #if GTK_CHECK_VERSION(3, 98, 0)
      dataManager = webkit_network_session_get_website_data_manager(networkSession);
-@@ -945,6 +1217,24 @@
+@@ -945,6 +1239,24 @@
          browser_window_set_background_color(mainWindow, backgroundColor);
  
      GtkWidget *firstTab = NULL;
@@ -21937,7 +22000,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
      if (uriArguments) {
          int i;
  
-@@ -964,6 +1254,13 @@
+@@ -964,6 +1276,13 @@
          firstTab = GTK_WIDGET(webView);
  
          if (!editorMode) {
@@ -21951,7 +22014,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
              if (sessionFile)
                  browser_window_load_session(mainWindow, sessionFile);
              else if (!automationMode) {
-@@ -984,10 +1281,324 @@
+@@ -984,10 +1303,324 @@
  
      gtk_widget_grab_focus(firstTab);
      gtk_widget_show(GTK_WIDGET(mainWindow));
@@ -22276,7 +22339,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
  #if ENABLE_DEVELOPER_MODE
      g_setenv("WEBKIT_INJECTED_BUNDLE_PATH", WEBKIT_INJECTED_BUNDLE_PATH, FALSE);
  #endif
-@@ -996,6 +1607,12 @@
+@@ -996,6 +1629,12 @@
      gtk_init();
  #else
      gtk_init(&argc, &argv);
@@ -22289,7 +22352,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
  #endif
  
      GOptionContext *context = g_option_context_new(NULL);
-@@ -1003,14 +1620,69 @@
+@@ -1003,14 +1642,69 @@
  #if !GTK_CHECK_VERSION(3, 98, 0)
      g_option_context_add_group(context, gtk_get_option_group(TRUE));
  #endif
@@ -22360,7 +22423,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
  
      if (!addSettingsGroupToContext(context, webkitSettings))
          g_clear_object(&webkitSettings);
-@@ -1058,7 +1730,14 @@
+@@ -1058,7 +1752,14 @@
          return 0;
      }
  
