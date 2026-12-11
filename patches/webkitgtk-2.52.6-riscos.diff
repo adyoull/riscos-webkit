@@ -16350,7 +16350,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  #include "WebProcess.h"
  #include <libintl.h>
  #include <locale.h>
-@@ -57,9 +65,620 @@
+@@ -57,9 +65,621 @@
  #include <wtf/SystemTracing.h>
  #endif
  
@@ -16381,10 +16381,11 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +extern "C" {
 +int __unixlib_malloc_cache_depth = 0;
 +}
-+// UnixLib reads the depth when the first thread cache is made, which can be
-+// before main (0.0.0.199 set it in main and stayed at depth 1: 263,772
-+// takings). So it's set here, before main, whenever stage 2 is asked for
-+// (MiniBrowser$MainCore worker, MWC not off), in each of Strada's tasks.
++// Set before main whenever stage 2 is asked for (MiniBrowser$MainCore
++// worker, MWC not off), in each of Strada's tasks. UnixLib rc68 read the
++// depth only when the first thread cache was made, before main, so
++// 0.0.0.199 and 0.0.0.200 stayed at depth 1; rc69 (P114) follows it
++// whenever it's set.
 +__attribute__((constructor)) static void riscosStage2CacheDepth()
 +{
 +    const char* setting = getenv("MiniBrowser$MainCore");
@@ -16971,7 +16972,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  class WebProcessMainGtk final: public AuxiliaryProcessMainBase<WebProcess> {
  public:
      bool platformInitialize() override
-@@ -68,10 +687,16 @@
+@@ -68,10 +688,16 @@
          SysprofAnnotator::createIfNeeded("WebKit (Web)"_s);
  #endif
  
@@ -16988,7 +16989,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  #if USE(SKIA)
          SkGraphics::Init();
  #if USE(SKIA_OPENTYPE_SVG)
-@@ -84,13 +709,22 @@
+@@ -84,13 +710,22 @@
              g_usleep(30 * G_USEC_PER_SEC);
  #endif
  
@@ -17011,7 +17012,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
          bindtextdomain(GETTEXT_PACKAGE, LOCALEDIR);
          bind_textdomain_codeset(GETTEXT_PACKAGE, "UTF-8");
  
-@@ -105,6 +739,66 @@
+@@ -105,6 +740,66 @@
      }
  };
  
@@ -17078,7 +17079,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  int WebProcessMain(int argc, char** argv)
  {
  #if !USE(GTK4) && USE(CAIRO)
-@@ -118,6 +812,78 @@
+@@ -118,6 +813,78 @@
      unsetenv("GTK_THEME");
  #endif
  
