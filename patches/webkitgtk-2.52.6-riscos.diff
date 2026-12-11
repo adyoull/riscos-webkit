@@ -17079,7 +17079,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  int WebProcessMain(int argc, char** argv)
  {
  #if !USE(GTK4) && USE(CAIRO)
-@@ -118,6 +813,78 @@
+@@ -118,6 +813,80 @@
      unsetenv("GTK_THEME");
  #endif
  
@@ -17112,10 +17112,12 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +        // A *Set value wins.
 +        setenv("JSC_smallHeapSize", "16777216", 0);
 +        setenv("JSC_largeHeapSize", "134217728", 0);
-+        // riscos: UnixLib's malloc caches are twice as deep in stage 2
-+        // (riscosStage2CacheDepth, above). Stage-2 Octane on 0.0.0.198
-+        // (rc67): depth 1 4969, 2 5123, 4 4867; UnixLib's lock taken
-+        // 264,578 / 157,403 / 142,670 times.
++        // riscos: UnixLib's malloc caches twice as deep in stage 2. Stage-2
++        // Octane on 0.0.0.198 (rc67): depth 1 4969, 2 5123, 4 4867;
++        // UnixLib's lock taken 264,578 / 157,403 / 142,670 times. Set here
++        // (UnixLib rc69 follows it whenever it's set): the constructor
++        // above didn't take effect in 0.0.0.201 (LockStats "depth 1").
++        __unixlib_malloc_cache_depth = 2;
 +    }
 +    // riscos: JSC's CPU probes (OS_PlatformFeatures 34, and the SDIV probe)
 +    // here on core 0, before the main thread goes to a worker. Each keeps its
