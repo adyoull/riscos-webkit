@@ -16350,7 +16350,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  #include "WebProcess.h"
  #include <libintl.h>
  #include <locale.h>
-@@ -57,9 +65,604 @@
+@@ -57,9 +65,609 @@
  #include <wtf/SystemTracing.h>
  #endif
  
@@ -16375,6 +16375,11 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +bool riscosCPUHasLPAE();
 +bool isARMv7IDIVSupportedAtRunTime();
 +bool isARMv8VRINTSupportedAtRunTime();
++}
++// UnixLib (P113): each thread's malloc cache depth; 0 = UnixLib's default.
++// Set to 2 for stage 2 below. UnixLib$MallocCacheDepth still wins.
++extern "C" {
++int __unixlib_malloc_cache_depth = 0;
 +}
 +#endif
 +
@@ -16955,7 +16960,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  class WebProcessMainGtk final: public AuxiliaryProcessMainBase<WebProcess> {
  public:
      bool platformInitialize() override
-@@ -68,10 +671,16 @@
+@@ -68,10 +676,16 @@
          SysprofAnnotator::createIfNeeded("WebKit (Web)"_s);
  #endif
  
@@ -16972,7 +16977,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  #if USE(SKIA)
          SkGraphics::Init();
  #if USE(SKIA_OPENTYPE_SVG)
-@@ -84,13 +693,22 @@
+@@ -84,13 +698,22 @@
              g_usleep(30 * G_USEC_PER_SEC);
  #endif
  
@@ -16995,7 +17000,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
          bindtextdomain(GETTEXT_PACKAGE, LOCALEDIR);
          bind_textdomain_codeset(GETTEXT_PACKAGE, "UTF-8");
  
-@@ -105,6 +723,66 @@
+@@ -105,6 +728,66 @@
      }
  };
  
@@ -17062,7 +17067,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  int WebProcessMain(int argc, char** argv)
  {
  #if !USE(GTK4) && USE(CAIRO)
-@@ -118,6 +796,74 @@
+@@ -118,6 +801,78 @@
      unsetenv("GTK_THEME");
  #endif
  
@@ -17095,6 +17100,10 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +        // A *Set value wins.
 +        setenv("JSC_smallHeapSize", "16777216", 0);
 +        setenv("JSC_largeHeapSize", "134217728", 0);
++        // riscos: UnixLib's malloc caches twice as deep on the workers.
++        // Stage-2 Octane on 0.0.0.198 (rc67): depth 1 4969, 2 5123, 4 4867;
++        // UnixLib's lock taken 264,578 / 157,403 / 142,670 times.
++        __unixlib_malloc_cache_depth = 2;
 +    }
 +    // riscos: JSC's CPU probes (OS_PlatformFeatures 34, and the SDIV probe)
 +    // here on core 0, before the main thread goes to a worker. Each keeps its
