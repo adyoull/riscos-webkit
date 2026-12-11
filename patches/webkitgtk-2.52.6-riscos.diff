@@ -16350,7 +16350,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  #include "WebProcess.h"
  #include <libintl.h>
  #include <locale.h>
-@@ -57,9 +65,596 @@
+@@ -57,9 +65,604 @@
  #include <wtf/SystemTracing.h>
  #endif
  
@@ -16368,6 +16368,14 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +#include <string.h>
 +#include <strings.h>
 +#include <stdarg.h>
++#endif
++
++#if OS(RISCOS)
++namespace JSC {
++bool riscosCPUHasLPAE();
++bool isARMv7IDIVSupportedAtRunTime();
++bool isARMv8VRINTSupportedAtRunTime();
++}
 +#endif
 +
  namespace WebKit {
@@ -16947,7 +16955,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  class WebProcessMainGtk final: public AuxiliaryProcessMainBase<WebProcess> {
  public:
      bool platformInitialize() override
-@@ -68,10 +663,16 @@
+@@ -68,10 +671,16 @@
          SysprofAnnotator::createIfNeeded("WebKit (Web)"_s);
  #endif
  
@@ -16964,7 +16972,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  #if USE(SKIA)
          SkGraphics::Init();
  #if USE(SKIA_OPENTYPE_SVG)
-@@ -84,13 +685,22 @@
+@@ -84,13 +693,22 @@
              g_usleep(30 * G_USEC_PER_SEC);
  #endif
  
@@ -16987,7 +16995,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
          bindtextdomain(GETTEXT_PACKAGE, LOCALEDIR);
          bind_textdomain_codeset(GETTEXT_PACKAGE, "UTF-8");
  
-@@ -105,6 +715,66 @@
+@@ -105,6 +723,66 @@
      }
  };
  
@@ -17054,7 +17062,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  int WebProcessMain(int argc, char** argv)
  {
  #if !USE(GTK4) && USE(CAIRO)
-@@ -118,6 +788,64 @@
+@@ -118,6 +796,74 @@
      unsetenv("GTK_THEME");
  #endif
  
@@ -17087,6 +17095,16 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +        // A *Set value wins.
 +        setenv("JSC_smallHeapSize", "16777216", 0);
 +        setenv("JSC_largeHeapSize", "134217728", 0);
++    }
++    // riscos: JSC's CPU probes (OS_PlatformFeatures 34, and the SDIV probe)
++    // here on core 0, before the main thread goes to a worker. Each keeps its
++    // answer, so JSC's start-up there asks nothing. On a worker each call
++    // waited for core 0 (about 0.2 s each, 0.0.0.196 on MWC 0.46b: the
++    // longest wait, called from riscosCPUHasLPAE).
++    if (riscosMainOnWorker()) {
++        JSC::riscosCPUHasLPAE();
++        JSC::isARMv7IDIVSupportedAtRunTime();
++        JSC::isARMv8VRINTSupportedAtRunTime();
 +    }
 +    riscosStartTask("Web", "WebKit web content", argc, argv);
 +    if (riscosMainOnWorker()) {
