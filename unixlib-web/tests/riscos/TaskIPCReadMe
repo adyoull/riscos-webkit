@@ -1,0 +1,35 @@
+TaskIPC (riscos-unixlib-web)
+============================
+
+The web browser runs WebKit's web and network processes as separate Wimp
+tasks, as Iris does.  They talk over a loopback socket and share big data
+through ARMEABISupport's shared memory.  This test is two tasks doing
+exactly that, so we know it works on RISC OS (and how fast it is) before
+WebKit is changed to use it.
+
+Run TaskIPC (double-click).  It starts its own second task (TaskIPCChild:
+don't run that one yourself), runs for under a minute, and ends with a
+box giving the number of PASS and FAIL lines.  Please send the log file
+<Wimp$ScrapDir>.TaskIPC (each run is added to the end), or a photo of
+the box if there's no log.
+
+What it checks:
+
+ 0  the two new UnixLib calls refuse wrong arguments; the child task
+    starts
+ 1  a socket made by one task is used by the other (its handle passed
+    on the command line)
+ 2  shared memory passed by handle: both tasks see it at the same
+    address, each sees what the other wrote
+ 3  how long a message takes to go there and back while both tasks
+    poll the Wimp every 2 cs, as GTK programs do (INFO line, in ms)
+ 4  the same, each task waking the other through a poll word
+ 5  the same, with the first task's main thread waiting for each reply
+    and calling Wimp_Poll while it waits
+ 6  1 MB through the socket (INFO line, MB/s)
+ 7  the second task quits: the first sees it go, and its shared memory
+    is still there
+
+The INFO times decide how the browser's tasks wake each other.  The
+desktop should keep working throughout; if it freezes for more than a
+few seconds, that's worth reporting too.

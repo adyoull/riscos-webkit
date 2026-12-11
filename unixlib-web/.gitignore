@@ -1,0 +1,20 @@
+CLAUDE.md
+*START-HERE*.md
+# Notes passed between the port projects: kept beside the repo, not in it
+handoffs/
+*handoff*.md
+/build/work/
+/build/work-shared/
+/build/work-trace/
+/build/work-shared-trace/
+/out/
+/build/src/
+/tools/elf2aif/elf2aif
+/tools/elf2aif/elf2aif-elf
+/tools/elf2aif/elf2aif,ff8
+tests/host/mkdtemp/out/
+tests/host/socketpair/out/
+tests/host/strings/out/
+tests/host/strto/out/
+tests/host/search/out/
+/tests/host/malloc/out/

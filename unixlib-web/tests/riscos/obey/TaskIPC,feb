@@ -1,0 +1,5 @@
+| Two Wimp tasks over a handed-over socket and shared memory (the web
+| browser's process model). The parent starts TaskIPCChild itself.
+Set TaskIPC$Dir <Obey$Dir>
+WimpSlot -min 6000K
+Run <TaskIPC$Dir>.taskipcrun

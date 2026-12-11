@@ -1,0 +1,26 @@
+TaskIPC (riscos-unixlib-web ?)
+PASS: 0 adopting a handle that isn't a socket fails (EBADF)
+PASS: 0 releasing a descriptor that isn't a socket fails (ENOTSOCK)
+parent: task 0x105e, shared memory 0x7f5e5b300000 (handle 0x6), child's socket handle 5
+PASS: 0 our end for the child released as handle 5
+PASS: 0 child task started (running)
+child: task 0x105f, socket handle 5 adopted as fd 5
+PASS: 1 the child adopted the socket and said hello (child task 0x105f)
+child: shared memory mapped at 0x7f3dda4ff000, parent's data right
+PASS: 2 shared memory by handle: child mapped it at 0x5b300000 (ours 0x7f5e5b300000), our data right there
+PASS: 2 the child's data seen here
+PASS: 3 both tasks polling every 2 cs
+INFO: 3 IPC threads, idle polling: 100 round trips in 0 cs: 0.0 ms each
+PASS: 3 IPC threads, idle polling: 100 of 100 round trips
+PASS: 4 poll words on
+INFO: 4 IPC threads, poll words: 100 round trips in 0 cs: 0.0 ms each
+PASS: 4 IPC threads, poll words: 100 of 100 round trips
+INFO: 5 main thread waiting with Wimp_Poll: 50 round trips in 0 cs: 0.0 ms each
+PASS: 5 main thread waiting for replies with Wimp_Poll
+INFO: 6 1 MB in 0 cs: 0.00 MB/s
+PASS: 6 1 MB through the socket arrived intact
+child: quitting
+PASS: 7 the child quit: socket closed seen
+PASS: 7 our shared memory still there after the child quit
+TaskIPC: 15 PASS, 0 FAIL. Times and details are in <Wimp$ScrapDir>.TaskIPC.
+

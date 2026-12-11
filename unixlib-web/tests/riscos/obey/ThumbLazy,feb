@@ -1,0 +1,5 @@
+| Thumb-2 touching a never-used stack page, nothing committed.  Stopped
+| the program on the Pi 4 (2026-10-21): run it only to see the gap
+Set UST$Dir <Obey$Dir>
+WimpSlot -min 8000K
+Run <UST$Dir>.thumbrun stacklazy

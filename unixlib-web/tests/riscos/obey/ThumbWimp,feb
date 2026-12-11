@@ -1,0 +1,4 @@
+| Thumb-2 threads while the program calls Wimp_Poll
+Set UST$Dir <Obey$Dir>
+WimpSlot -min 8000K
+Run <UST$Dir>.thumbrun wimp -n 100000000

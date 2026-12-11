@@ -1,0 +1,5 @@
+| W37: malloc past the end of an 8 MB heap, 200 MB in 64 KB blocks, twice.
+| Must print PASS.
+Set UST$Dir <Obey$Dir>
+WimpSlot -min 1024K
+Run <UST$Dir>.heapfulltest

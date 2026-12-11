@@ -1,0 +1,5 @@
+| Alt+Break's Stop on a busy program (W47): press Alt+Break while
+| the desktop is stuck (up to 30 s) and choose Stop. stopout must say PASS.
+Set UST$Dir <Obey$Dir>
+WimpSlot -min 8000K
+Run <UST$Dir>.stoptest

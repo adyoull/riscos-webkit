@@ -1,0 +1,6 @@
+| A load from unmapped memory, from ARM, then (a second run) from
+| Thumb-2: is it reported as a signal?  Each run exits from its handler
+Set UST$Dir <Obey$Dir>
+WimpSlot -min 8000K
+Run <UST$Dir>.thumbrun fault arm
+Run <UST$Dir>.thumbrun fault thumb

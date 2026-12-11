@@ -1,0 +1,5 @@
+| Stacks mapped up front (riscos-unixlib-web W1), then touched deep down
+| from Thumb-2 and ARM: new threads and the main thread
+Set UST$Dir <Obey$Dir>
+WimpSlot -min 8000K
+Run <UST$Dir>.thumbrun stack

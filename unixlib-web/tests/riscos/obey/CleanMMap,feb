@@ -1,0 +1,6 @@
+| mmclean: lists "UnixLib mmap" areas left by programs that ended without
+| UnixLib's exit; "mmclean remove" gives their memory back and removes them.
+| Only when no riscos-unixlib-web program without a heap name is running.
+Set UST$Dir <Obey$Dir>
+WimpSlot -min 1024K
+Run <UST$Dir>.mmclean

@@ -1,0 +1,5 @@
+| Thumb-2 on RISC OS (riscos-unixlib-web): calls between Thumb-2 and
+| ARM, Thumb-2 threads switched by the ticker, code made at run time
+Set UST$Dir <Obey$Dir>
+WimpSlot -min 8000K
+Run <UST$Dir>.thumbrun all -n 100000000

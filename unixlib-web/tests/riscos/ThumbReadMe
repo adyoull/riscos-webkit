@@ -1,0 +1,33 @@
+ThumbTest (riscos-unixlib-web)
+==============================
+
+Can a RISC OS program run Thumb-2 code safely?  WebKit's JavaScript JIT
+on 32-bit ARM makes Thumb-2 code only, and RISC OS doesn't use Thumb
+itself.  These tests find out what works on this machine.  Run them in
+this order, one at a time (double-click), and send the screen or the log
+file <Wimp$ScrapDir>.ThumbTest (every run is added to it).
+
+ThumbTest   Thumb-2 code calling C and back; 3 Thumb-2 and 2 ARM threads
+            switched by UnixLib's ticker (results must all be "right");
+            Thumb-2 and ARM code made at run time in mmap memory, made
+            runnable with OS_SynchroniseCodeAreas, changed and run again.
+            Static, malloc and a plain dynamic area are tried too, for
+            information (Iris's JIT is reportedly off because Thumb-2
+            wouldn't run from its dynamic-area heap: these lines show
+            which kinds of memory can run ARM and Thumb-2 code here).
+            About 30 seconds on a Pi 4.
+ThumbWimp   the same threads while the program calls Wimp_Poll, so other
+            tasks run in between.  The desktop keeps working meanwhile.
+ThumbStack  every stack mapped up front (riscos-unixlib-web W1), then
+            touched deep down from Thumb-2 and ARM, in new threads and on
+            the main thread.  All lines should say PASS.
+ThumbFault  a load from unmapped memory, first from ARM, then (a second
+            run) from Thumb-2.  Each should print a PASS line saying which
+            signal it got.  If the Thumb-2 run stops without one, send
+            the screen.
+ThumbLazy   Thumb-2 touching a never-used stack page with nothing mapped
+            up front.  On a Pi 4 this stopped the program (2026-10-21):
+            it is the problem ThumbStack's fix avoids.  Run it last, and
+            only if you want to see it.
+
+Each line says PASS, FAIL, WARN or INFO.  The first line gives the build.

@@ -1,0 +1,197 @@
+/* Internal thread node creation.
+   Written by Martin Piper and Alex Waugh.
+   Copyright (c) 2002-2019 UnixLib Developers.  */
+
+#include <stdlib.h>
+#include <errno.h>
+#include <malloc.h>
+#include <pthread.h>
+#include <string.h>
+#include <stdio.h>
+
+#include <internal/os.h>
+#include <internal/unix.h>
+#include <internal/swiparams.h>
+#include <unixlib/local.h>
+
+/* 2026 (riscos-unixlib-web W1): a program defines this as non-zero to
+   have every new thread's stack mapped in full when it's made (see
+   stackcommit.c).  A weak reference: most programs don't define it.  */
+extern int __unixlib_commit_stacks __attribute__ ((weak));
+
+/* #define DEBUG_PTHREAD */
+#ifdef DEBUG_PTHREAD
+#  define DEBUG
+#  include <sys/debug.h>
+#endif
+
+/* Initialise an new thread node to hold all the details of the thread.
+   If node is NULL, then allocate memory for the node as well.
+
+   It is important that memory allocated for the new node is done via
+   the SUL malloc routine as race conditions can occur between the
+   userland malloc functions and context.c::__pthread_cleanup_idle.
+
+   The particular instance that inspired this change was a context switch
+   that was occurring during a malloc operation, so malloc's mutex was
+   claimed.  The idle cleanup function was deleting a pthread structure
+   and blocked on the call to 'free'.  */
+pthread_t
+__pthread_new_node (pthread_t node)
+{
+  if (node == NULL)
+    {
+      struct ul_global *gbl = &__ul_global;
+      node = malloc_unlocked (gbl->malloc_state,
+			      sizeof (struct __pthread_thread));
+      if (node == NULL)
+        {
+#ifdef DEBUG_PTHREAD
+          debug_printf ("-- __pthread_new_node: Unable to allocate thread node\n");
+#endif
+          return NULL;
+        }
+
+      node->saved_context =
+	malloc_unlocked (gbl->malloc_state,
+			 sizeof (struct __pthread_saved_context));
+      if (node->saved_context == NULL)
+        {
+#ifdef DEBUG_PTHREAD
+          debug_printf ("-- __pthread_new_node: Unable to allocate thread saved_context\n");
+#endif
+          free_unlocked (gbl->malloc_state, node);
+          return NULL;
+        }
+    }
+
+  /* Ensure the magic number is invalid until the thread is ready to run.  */
+  node->magic = 0;
+  node->alloca = NULL;
+  node->thread_errno = 0;
+  node->errbuf.errnum = 0;
+  node->errbuf.errmess[0] = '\0';
+  node->errbuf_valid = '\0';
+  node->next = NULL;
+  node->stack = NULL;
+  node->keys = NULL;
+  node->key_cache = NULL;
+  node->mmap_stack = NULL;
+  node->mmap_len = 0;
+  /* 2026 (P17, review): not a thread on another core (malloc leaves
+     whatever was there).  */
+  node->mwc_aux = 0;
+  node->mwc_handle = 0;
+  node->mwc_state = NULL;
+  node->mwc_next = NULL;
+  node->mwc_exited = 0;
+  node->mwc_zombie = 0;
+  node->mwc_deadline = 0;
+  node->upcall_word = NULL;
+  node->upcall_until = 0;
+  node->mwc_ctx = NULL;
+  node->mwc_tcache = NULL;
+  /* 2026 (P92).  */
+  node->mwc_fault_depth = 0;	/* (and mwc_fault_blk: unused at 0) */
+  node->mwc_fault_kind = 0;
+  node->mwc_fault_fsr = node->mwc_fault_far = node->mwc_fault_pc = 0;
+  node->mwc_fault_rec = 0;
+  node->cleanupfns = NULL;
+  node->state = STATE_RUNNING;
+  /* 2026: these were left uninitialised, so pthread_getschedparam
+     returned whatever malloc left there.  */
+  node->__policy = SCHED_OTHER;
+  node->__param.sched_priority = 0;
+  node->cancelstate = PTHREAD_CANCEL_ENABLE;
+  node->canceltype = PTHREAD_CANCEL_DEFERRED;
+  node->cancelpending = 0;
+  node->detachstate = PTHREAD_CREATE_JOINABLE;
+  node->suspended = 0;
+  node->own_stack = 0;		/* (P100) */
+  node->own_stack_guard = 0;
+  node->fork_gone = 0;
+  node->urgent = 0;		/* W45 */
+  node->joined = NULL;
+  node->ret = NULL;
+  node->mutex = NULL;
+  node->cond = NULL;
+  node->nextwait = NULL;
+  pthread_cond_init (&(node->sigwait_cond), NULL);
+  sigemptyset (&(node->pending));
+  sigemptyset (&(node->blocked));
+
+  /* By default, all threads created by pthread_create inherit the program name.
+     The main thread creation occurs before the name of the program is determined,
+     so that is the exception.  */
+  if (program_invocation_short_name != NULL)
+    {
+      strncpy (node->name, program_invocation_short_name, PTHREAD_MAX_NAMELEN_NP);
+      node->name[PTHREAD_MAX_NAMELEN_NP - 1] = '\0';
+    }
+  else
+    {
+      static const char main_thread_name[] = "Main Thread";
+      strncpy (node->name, main_thread_name, sizeof (main_thread_name));
+    }
+
+  return node;
+}
+
+/* Allocate and initialise a new stack chunk */
+stack_t
+__pthread_new_stack (pthread_t thread)
+{
+#if __UNIXLIB_CHUNKED_STACK
+  stack_t stack = __stackalloc (PTHREAD_STACK_MIN);
+  if (stack == NULL)
+    {
+#ifdef DEBUG_PTHREAD
+      debug_printf ("-- __pthread_new_stack: Unable to allocate thread stack\n");
+#endif
+      return NULL;
+    }
+
+  stack->magic = STACK_CHUNK_MAGIC;
+  stack->next = NULL ;
+  stack->prev = NULL ;
+  stack->size = PTHREAD_STACK_MIN;
+  stack->dealloc = NULL;
+  stack->returnaddr = NULL;
+#else
+  _kernel_oserror *err;
+  stack_t stack;
+  unsigned stack_base;
+  char stack_name[32];
+
+  stack_name[0] = '\0';
+
+  if (&__program_name)
+    {
+      strncpy (stack_name, __program_name, 15);
+      stack_name[15] = '\0';
+    }
+
+  sprintf(stack_name + strlen (stack_name), ":pthr:%X", thread);
+  /* 2026 (riscos-unixlib-web W30): in UnixLib's own area if it can be,
+     with a guard page below (pthread/ownstack.c).  */
+  (void) err;
+  stack = __unixlib_stack_alloc (thread->stack_size, stack_name);
+  if (stack == NULL)
+    {
+#ifdef DEBUG_PTHREAD
+      debug_printf ("-- __pthread_new_stack: Unable to allocate thread stack\n");
+#endif
+      return NULL;
+    }
+  /* 2026 (riscos-unixlib-web W1): map the whole stack now if asked (an
+     own stack is mapped already).  */
+  if (&__unixlib_commit_stacks && __unixlib_commit_stacks
+      && !__unixlib_stack_is_own (stack))
+    {
+      unsigned top;
+      if (__unixlib_stack_bounds (stack, &stack_base, &top) == 0)
+	__unixlib_commit_range ((void *) stack_base, (void *) top);
+    }
+#endif
+  return stack;
+}

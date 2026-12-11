@@ -1,0 +1,3 @@
+| Used by TaskIPC: the child task (%0 socket handle, %1 shared memory handle).
+WimpSlot -min 6000K
+Run <TaskIPC$Dir>.taskipcrun -child %0 %1
