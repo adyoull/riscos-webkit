@@ -1,9 +1,11 @@
 # riscos-webkit
 
-WebKit for RISC OS: a web browser port. WebKitGTK 2.44.0 on riscos-gtk
-(GTK 3), built with riscos-crossdev (GCCSDK GCC 10.2,
-`arm-riscos-gnueabihf`, static) and riscos-unixlib-web (an experimental
-UnixLib for this port only). The browser is **Strada** (`!Strada`):
+WebKit for RISC OS: a web browser port. WebKitGTK **2.52.6** on riscos-gtk
+(GTK 3), built with riscos-crossdev's GCC 16.2 toolchain (binutils 2.45.1,
+`arm-riscos-gnueabihf`, `GCC16=1 WEBKIT=2.52`) and riscos-unixlib-web, an
+experimental UnixLib for this port, which is kept in this repository under
+`unixlib-web/` (see "UnixLib-web in this repository" below). The browser
+is **Strada** (`!Strada`, build 0.0.0.203 at the time of writing):
 GTK's MiniBrowser as its front end for now. Inside, the name is still
 MiniBrowser (`MiniBrowser$Dir`, the program file, `<Choices$Write>.MiniBrowser`,
 `<Wimp$ScrapDir>.MiniBrowser`); the task, the window, the icon bar icon
@@ -11,6 +13,142 @@ MiniBrowser (`MiniBrowser$Dir`, the program file, `<Choices$Write>.MiniBrowser`,
 
 **Private, work in progress.** AI (Anthropic's Claude) has been used as a
 coding assistant on this port.
+
+
+Much of what follows was written for the 2.44.0 port (to 0.0.0.34) and is
+kept as the record of why each change was made; the move to 2.52.6 is
+described in `patches/webkitgtk-2.52.6-PORT-NOTES.md`, and the patch is now
+`patches/webkitgtk-2.52.6-riscos.diff` (refreshed with `diff -u` against
+`build/work/webkit252/stock`). The 2.44.0 patch is kept for reference.
+
+## Several cores: Multicore's MWC and "stage 2" (0.0.0.152 to 0.0.0.203)
+
+On a Pi 4 with Multicore's MWC module, UnixLib (from riscos-unixlib rc30 or
+so) runs a program's pthreads on the other three cores ("workers"); a
+thread that calls a SWI a worker can't do is moved to core 0 for it
+("forwarded"). Strada uses this two ways:
+
+- **Normal start:** WebKit's own threads (the JIT compilers, the garbage
+  collector's markers, the parsers, the network task's threads) run on the
+  workers; each task's main thread stays on core 0 with the Wimp.
+- **Stage 2** (`*Set MiniBrowser$MainCore worker` before starting, from
+  0.0.0.152): the web content task's main thread, where the JavaScript
+  runs, moves to a worker. A "pump" thread stays on core 0 for the Wimp and
+  for the work that must be there. Pieces that make it work:
+  - the pump ends the task on core 0 (0.0.0.161); frame round trips
+    (162); idle turns left, turns end with the frame, yield rather than
+    sleep (163-173); it waits on events (174);
+  - SWI-heavy threads (GLib's worker, the socket threads) are kept on core
+    0 (156, 158);
+  - JSC's garbage collector marker count set from the worker count
+    (`JSC_numberOfGCMarkers`, 177-182);
+  - **a bigger JS heap in stage 2** (196: `JSC_smallHeapSize` 16 MB,
+    `JSC_largeHeapSize` 128 MB, both only if not already set);
+  - **JSC's CPU probes run on core 0 before the move** (197:
+    `riscosCPUHasLPAE`, `isARMv7IDIVSupportedAtRunTime`,
+    `isARMv8VRINTSupportedAtRunTime`);
+  - **UnixLib's malloc cache depth 2** (`__unixlib_malloc_cache_depth = 2`
+    in the stage-2 block of `WebProcessMainGtk.cpp`; it takes effect from
+    UnixLib rc69/web55, 202). `UnixLib$MallocCacheDepth` overrides it.
+
+### What was found, 9 to 11 December 2026
+
+Measured on the owner's Pi 4 (RISC OS 5.31, MWC 0.44 to 0.46c), Octane 2.0
+started from the browser, with MWC's `*MWCInfo` (forwarded SWIs, the
+longest wait for each and its caller) and UnixLib's `UnixLib$LockStats` /
+`UnixLib$MallocStats` files. Callers were named with `nm -n` of
+`split/MiniBrowser-0x40000000` (the code area is at 0x7BEF0000, so take
+0x3BEF0000 off an address).
+
+- **Dynamic areas left after quitting** (400-600 MB a session, shown as
+  "Abandoned memory maps"): UnixLib's exit ran on a thread whose stack was
+  in the mmap area and skipped freeing it. Fixed in rc64 (P106, web50,
+  0.0.0.193). Every run since ends with all MiniBrowser areas gone.
+- **`free (NULL)` took UnixLib's big lock** (WebKit's `fastFree (nullptr)`:
+  about 277,000 takings an Octane run). rc66 returns at once (web52,
+  0.0.0.195).
+- **RegExp lost half its score in stage 2** (523 against about 835 in a
+  normal start). The cause: the garbage collector stopping the main thread,
+  now on a worker, from core 0 far more often with the default heap sizes.
+  The bigger heap (196) took RegExp alone to about 848. Turning the JIT off
+  gave 71, so the JIT stays on.
+- **OS_PlatformFeatures took up to 410 ms** in stage 2: JSC asked reason
+  34 (LPAE) from the worker, which waited for core 0's next turn. Fixed
+  both sides: the probes now run on core 0 first (197), and MWC 0.46c
+  answers reasons 0 and 34 in any turn.
+- **mmap map-ahead** (rc67, `UnixLib$MMapAhead`): forwarded OS_DynamicArea
+  calls fell from 3,000-3,500 to about 1,900-2,400 a run. rc67's version
+  gave pages from its cache without execute access and the JIT took a
+  prefetch abort; fixed in rc68 (web54, 0.0.0.199).
+- **Malloc cache depth:** depth 2 cuts the big lock's takings by about a
+  third (to 176,129 a run, from 846,044 with rc60) with no measurable change
+  in the score; depth 4 was slower. Before rc69 the depth was read when the
+  first thread cache was made, before `main`, so setting it from Strada
+  (199-201) did nothing ("depth 1" in LockStats).
+- **WebAssembly** works in both a normal start and stage 2 (a test page
+  that compiles and runs a module: same result, 12 ms and 9 ms).
+
+Octane 2.0 on the Pi 4 (higher is better):
+
+| Build | UnixLib | How started | Score |
+|---|---|---|---|
+| 0.0.0.193 | web50 (rc64) | MWC not used | 4431, 4508 |
+| 0.0.0.193 | web50 (rc64) | normal, MWC on | 4947 |
+| 0.0.0.191 | web48 (rc62) | stage 2 | 4732 |
+| 0.0.0.193 | web50 (rc64) | stage 2 | 4846 |
+| 0.0.0.194 | web51 (rc65) | stage 2 | 4913 |
+| 0.0.0.195 | web52 (rc66) | stage 2 | 4955 |
+| 0.0.0.196 | web52 (rc66) | stage 2, bigger heap | 5019 (RegExp 1022) |
+| 0.0.0.197 | web52 (rc66) | stage 2, probes on core 0 | 4997 |
+| 0.0.0.198 | web53 (rc67) | stage 2, depth 1 / 2 / 4 | 4969 / 5123 / 4867 |
+| 0.0.0.199-200 | web54 (rc68) | stage 2 | 5088, 5081 |
+| 0.0.0.201 | web55 (rc69) | stage 2 | 5228, 4716, 4949 |
+| 0.0.0.202 | web55 (rc69) | stage 2, depth 2 applied | 4636, 5126 |
+
+The spread between runs of one build is mostly Splay and SplayLatency (the
+garbage collector): compare several runs, not one.
+
+### Testing notes
+
+- `*Set` is global: unset `UnixLib$LockStats`, `UnixLib$MallocStats`,
+  `UnixLib$MMapCache`, `UnixLib$MallocCacheDepth`, `MiniBrowser$MainCore`
+  and the like after a test, or every UnixLib program started later gets
+  them.
+- After about 25 starts in one session, Starter once failed with "Unable to
+  allocate logical address space"; a restart cleared it. Not yet explained.
+
+### Still open
+
+- The helper tasks still hold the desktop for about 4.4 s at start (GTK
+  starting in the web content and network tasks; 189 lets them poll
+  sooner, but most of the time is before Wimp_Initialise).
+- **The screen blanks for about a second** after the loading window goes,
+  then comes back with the desktop and Strada's window. Screenshots every
+  0.12 s caught no blank frame and the browser wrote nothing, so it looks
+  like the display resyncing (a mode or overlay change) rather than
+  something drawn. Not yet traced.
+- Stage 2 is not the default: normal start with MWC is about as fast and
+  has fewer moving parts.
+
+## UnixLib-web in this repository
+
+`unixlib-web/` is riscos-unixlib-web (branch `mwc`), added with `git
+subtree` so the browser and the UnixLib it was tested with are kept
+together for now. It is web55: riscos-unixlib 5.0.3.13-rc69 with this
+port's own changes (W-numbered, in `unixlib-web/WEB.md` and
+`unixlib-web/CHANGELOG.md`). Build it with GCC 10 (`make lib`), not GCC
+16. `build/env.sh`'s `UNIXLIB_WEB` can point at it.
+
+To take a new riscos-unixlib release: merge it in the standalone
+riscos-unixlib-web clone (`make lib`, `make patches`, `make check`), then
+bring that here:
+
+```
+git subtree pull --prefix=unixlib-web <path or URL of riscos-unixlib-web> mwc
+```
+
+Commits made here under `unixlib-web/` can go back the other way with
+`git subtree push --prefix=unixlib-web <remote> <branch>`.
 
 ## What works (RISC OS 5.31 on Linux test bed, November 2026)
 
@@ -824,6 +962,17 @@ links" in the Task Manager), not the browser:
   tab of its own (`browser_window_open_in_new_tab`), which is shown.
 - **If anything in Starter fails** it runs `Start` directly, so the
   browser still starts.
+- **Reading the code (from 0.0.0.188):** Starter makes the shared
+  "Strada code" area and reads `Code` (about 140 MB) into it 2 MB at each
+  null event ("Loading... n%", then "Starting..."); the loader only adjusts
+  it. The desktop held for 1.4 s at start instead of 8.6 s. A second start
+  while Starter is reading says "Strada is already starting".
+- **The helpers (from 0.0.0.189):** the web content and network tasks
+  start their yield thread before `gtk_init`; it polls once Wimp_Initialise
+  has worked (`WEBKIT_LATE_YIELD` gives the old order).
+- **The browser's output (from 0.0.0.203):** `Start` sends the browser's
+  stdout and stderr to `<Wimp$ScrapDir>.MiniBrowser.Browser`, as the
+  helpers' already go to `WebKitWeb<n>` / `WebKitNet<n>` there.
 
 `!Boot` names Strada in `Alias$Open_URI_http`/`https` and
 `Alias$URLOpen_http`/`https` only when no other browser has (NetSurf and
@@ -891,7 +1040,9 @@ toolchain), `UNIXLIB_WEB` (riscos-unixlib-web, `make lib` done),
 changing it), `MESA_DEVKIT`. After changing WebKit's sources in
 `build/work/webkit`, `build/build-webkit.sh build` rebuilds (in
 `build/work/webkit-jit-build`; `webkit-build` with `JIT=0`); regenerate the patch with
-`cd build/work/webkit && diff -ruN orig/webkitgtk-2.44.0 webkitgtk-2.44.0`.
+`cd build/work/webkit && diff -ruN orig/webkitgtk-2.44.0 webkitgtk-2.44.0`
+(2.44.0; for 2.52.6, `GCC16=1 WEBKIT=2.52 WORK=build/work16` and the
+patch's sections refreshed against `build/work/webkit252/stock`).
 
 **Video and audio.** `MEDIA=1 build/build-webkit.sh` (and
 `MEDIA=1 build/package-minibrowser.sh`) builds with `<video>`/`<audio>`
