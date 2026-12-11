@@ -30791,7 +30791,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/wasm/WasmBBQJIT32_64.cpp w
                      break;
                  case TypeKind::Void:
                      RELEASE_ASSERT_NOT_REACHED();
-@@ -3067,136 +3111,1086 @@
+@@ -3067,136 +3111,1089 @@
  }
  
  // SIMD
@@ -31127,7 +31127,10 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/wasm/WasmBBQJIT32_64.cpp w
 +        case SIMDLane::i8x16: RISCOS_LANES(16) { r.u8[i] = (isUnsigned ? riscosCompare(c, a.u8[i], b.u8[i]) : riscosCompare(c, a.i8[i], b.i8[i])) ? 0xff : 0; } break;
 +        case SIMDLane::i16x8: RISCOS_LANES(8) { r.u16[i] = (isUnsigned ? riscosCompare(c, a.u16[i], b.u16[i]) : riscosCompare(c, a.i16[i], b.i16[i])) ? 0xffff : 0; } break;
 +        case SIMDLane::i32x4: RISCOS_LANES(4) { r.u32[i] = (isUnsigned ? riscosCompare(c, a.u32[i], b.u32[i]) : riscosCompare(c, a.i32[i], b.i32[i])) ? 0xffffffffu : 0; } break;
-+        case SIMDLane::i64x2: RISCOS_LANES(2) { r.u64[i] = (isUnsigned ? riscosCompare(c, a.u64[i], b.u64[i]) : riscosCompare(c, a.i64[i], b.i64[i])) ? ~0ull : 0; } break;
++        // i64x2 comparisons are all signed: the spec has no unsigned ones.
++        // (JSC's table calls 0xda/0xdb "I64x2LeU/GeU" with SIMDSignMode::Unsigned,
++        // but they are i64x2.le_s/ge_s and its relCond is the signed one.)
++        case SIMDLane::i64x2: RISCOS_LANES(2) { r.u64[i] = riscosCompare(c, a.i64[i], b.i64[i]) ? ~0ull : 0; } break;
 +        case SIMDLane::f32x4: RISCOS_LANES(4) { r.u32[i] = riscosCompare(c, a.f32[i], b.f32[i]) ? 0xffffffffu : 0; } break;
 +        case SIMDLane::f64x2: RISCOS_LANES(2) { r.u64[i] = riscosCompare(c, a.f64[i], b.f64[i]) ? ~0ull : 0; } break;
 +        default: RELEASE_ASSERT_NOT_REACHED();
@@ -31922,7 +31925,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/wasm/WasmBBQJIT32_64.cpp w
  }
  
  void BBQJIT::emitStoreConst(Value constant, Location loc)
-@@ -3288,7 +4282,7 @@
+@@ -3288,7 +4285,7 @@
  void BBQJIT::emitStore(TypeKind type, Location src, Location dst)
  {
      ASSERT(dst.isMemory());
@@ -31931,7 +31934,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/wasm/WasmBBQJIT32_64.cpp w
  
      switch (type) {
      case TypeKind::I32:
-@@ -3323,7 +4317,10 @@
+@@ -3323,7 +4320,10 @@
          m_jit.storePair32(src.asGPRlo(), src.asGPRhi(), dst.asAddress());
          break;
      case TypeKind::V128:
@@ -31943,7 +31946,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/wasm/WasmBBQJIT32_64.cpp w
          break;
      default:
          RELEASE_ASSERT_NOT_REACHED_WITH_MESSAGE("Unimplemented type kind store.");
-@@ -3373,7 +4370,7 @@
+@@ -3373,7 +4373,7 @@
          m_jit.transfer32(src.asAddress().withOffset(4), dst.asAddress().withOffset(4));
          break;
      case TypeKind::V128:
@@ -31952,7 +31955,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/wasm/WasmBBQJIT32_64.cpp w
          break;
      default:
          RELEASE_ASSERT_NOT_REACHED_WITH_MESSAGE("Unimplemented type kind move.");
-@@ -3421,7 +4418,7 @@
+@@ -3421,7 +4421,7 @@
          m_jit.moveDouble(src.asFPR(), dst.asFPR());
          break;
      case TypeKind::V128:
@@ -31961,7 +31964,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/wasm/WasmBBQJIT32_64.cpp w
          break;
      default:
          RELEASE_ASSERT_NOT_REACHED_WITH_MESSAGE("Unimplemented type kind move.");
-@@ -3430,7 +4427,7 @@
+@@ -3430,7 +4430,7 @@
  
  void BBQJIT::emitLoad(TypeKind type, Location src, Location dst)
  {
@@ -31970,7 +31973,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/wasm/WasmBBQJIT32_64.cpp w
      ASSERT(src.isMemory());
  
      switch (type) {
-@@ -3463,7 +4460,10 @@
+@@ -3463,7 +4463,10 @@
          m_jit.loadPair32(src.asAddress(), dst.asGPRlo(), dst.asGPRhi());
          break;
      case TypeKind::V128:
