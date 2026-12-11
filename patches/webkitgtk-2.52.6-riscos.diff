@@ -17054,7 +17054,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
  int WebProcessMain(int argc, char** argv)
  {
  #if !USE(GTK4) && USE(CAIRO)
-@@ -118,6 +788,56 @@
+@@ -118,6 +788,64 @@
      unsetenv("GTK_THEME");
  #endif
  
@@ -17079,6 +17079,14 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +        char markers[12];
 +        snprintf(markers, sizeof(markers), "%d", WTF::riscosMWCWorkers());
 +        setenv("JSC_numberOfGCMarkers", markers, 0);
++        // riscos: a bigger heap before each collection in stage 2. Every
++        // collection stops the main thread on its worker from core 0, so
++        // fewer, larger ones pay. Octane's RegExp alone on 0.0.0.195, MWC
++        // 0.46 (3 runs, twice): 523 on average with JSC's 1 MB / 32 MB,
++        // 848 with 16 MB / 128 MB; a normal start is about 835 either way.
++        // A *Set value wins.
++        setenv("JSC_smallHeapSize", "16777216", 0);
++        setenv("JSC_largeHeapSize", "134217728", 0);
 +    }
 +    riscosStartTask("Web", "WebKit web content", argc, argv);
 +    if (riscosMainOnWorker()) {
