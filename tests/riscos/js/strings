@@ -1,0 +1,46 @@
+// JSCTest strings: the string paths that now use NEON on 32-bit ARM
+// (equality, search, Latin-1/UTF-16, UTF-8 conversion). Output must match Node's.
+var isNode = typeof process !== "undefined" && process.versions && process.versions.node;
+var lines = [];
+function out(s) { lines.push(s); }
+var seed = 99;
+function rnd(n) { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) % n; }
+function h(s) { var x = 2166136261; for (var i = 0; i < s.length; i++) { x ^= s.charCodeAt(i); x = Math.imul(x, 16777619) >>> 0; } return x.toString(16); }
+function make(len, kind) {
+  var a = [];
+  for (var i = 0; i < len; i++) {
+    var c = kind === 0 ? 32 + rnd(95) : kind === 1 ? 32 + rnd(224) : kind === 2 ? 32 + rnd(400) : 0x4e00 + rnd(50);
+    a.push(String.fromCharCode(c));
+  }
+  return a.join("");
+}
+// copies that are separate string objects (not the same atom)
+function copy(s) { return (" " + s).slice(1); }
+for (var kind = 0; kind < 4; kind++) {
+  var eq = 0, neq = 0, cmp = [], idx = [];
+  for (var len = 0; len <= 300; len++) {
+    var s = make(len, kind), t = copy(s);
+    if (s === t) eq++;
+    if (len) {
+      var p = rnd(len), u = s.slice(0, p) + String.fromCharCode(s.charCodeAt(p) ^ 1) + s.slice(p + 1);
+      if (s !== u) neq++;
+      cmp.push(s < u ? 1 : 0);
+      idx.push(s.indexOf(s[p]), s.lastIndexOf(s[p]), s.indexOf(s.slice(p, p + 3)), s.includes("Ā"));
+    }
+    // a Latin-1 string against a UTF-16 string with the same characters
+    if (kind < 2) { var w = (s + "Ā").slice(0, -1); if (w === s) eq++; }
+  }
+  out("kind" + kind + " eq " + eq + " neq " + neq + " cmp " + h(cmp.join("")) + " idx " + h(idx.join(",")));
+}
+for (var len = 0; len < 200; len += 7) {
+  var s = make(len, 1) + make(len % 5, 0);
+  out("utf8 " + len + " " + h(encodeURIComponent(s)) + " " + h(escape(s)));
+}
+var obj = { a: make(70, 0), b: make(40, 1), c: [make(33, 2), make(17, 3)], d: "é\"\\\n" + make(90, 0) };
+var j = JSON.stringify(obj);
+out("json " + h(j) + " " + (JSON.stringify(JSON.parse(j)) === j));
+out("lex " + eval("var q" + make(40, 0).replace(/[^A-Za-z]/g, "") + " = 5; 5"));
+out("latin1 " + h(String.fromCharCode.apply(null, Array.from({ length: 100 }, (_, i) => 150 + (i % 100))).toUpperCase()));
+out("END " + lines.length);
+if (isNode) require("fs").writeFileSync(process.argv[2] || "strings.ref", lines.join("\n") + "\n");
+else { writeFile("/<Wimp$ScrapDir>/StringsTest", lines.join("\n") + "\n"); print("strings: " + lines.length + " lines to <Wimp$ScrapDir>.StringsTest"); }

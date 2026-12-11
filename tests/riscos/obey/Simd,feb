@@ -1,0 +1,6 @@
+| JSCTest simd: WebAssembly SIMD, every operation (results to <Wimp$ScrapDir>.SIMDTest;
+| compare with Node: node simd out.txt). Needs the JIT build of jsc.
+Set JSCTest$Dir <Obey$Dir>
+WimpSlot -min 64000K
+Dir <JSCTest$Dir>.Tests
+Run <JSCTest$Dir>.jsc simd

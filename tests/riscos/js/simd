@@ -1,0 +1,431 @@
+var OPS = [
+  ["I8x16Swizzle", 14, "vv", "hex"],
+  ["I8x16ExtractLaneS", 21, "extract_i8x16", "hex"],
+  ["I8x16ExtractLaneU", 22, "extract_i8x16", "hex"],
+  ["I8x16ReplaceLane", 23, "replace_i8x16", "hex"],
+  ["I16x8ExtractLaneS", 24, "extract_i16x8", "hex"],
+  ["I16x8ExtractLaneU", 25, "extract_i16x8", "hex"],
+  ["I16x8ReplaceLane", 26, "replace_i16x8", "hex"],
+  ["I32x4ExtractLane", 27, "extract_i32x4", "hex"],
+  ["I32x4ReplaceLane", 28, "replace_i32x4", "hex"],
+  ["I64x2ExtractLane", 29, "extract_i64x2", "hex"],
+  ["I64x2ReplaceLane", 30, "replace_i64x2", "hex"],
+  ["F32x4ExtractLane", 31, "extract_f32x4", "sf32"],
+  ["F32x4ReplaceLane", 32, "replace_f32x4", "f32"],
+  ["F64x2ExtractLane", 33, "extract_f64x2", "sf64"],
+  ["F64x2ReplaceLane", 34, "replace_f64x2", "f64"],
+  ["V128Not", 77, "v", "hex"],
+  ["V128And", 78, "vv", "hex"],
+  ["V128Andnot", 79, "vv", "hex"],
+  ["V128Or", 80, "vv", "hex"],
+  ["V128Xor", 81, "vv", "hex"],
+  ["V128Bitselect", 82, "vvv", "hex"],
+  ["V128AnyTrue", 83, "iv", "hex"],
+  ["F32x4DemoteF64x2Zero", 94, "v", "f32"],
+  ["F64x2PromoteLowF32x4", 95, "v", "f64"],
+  ["I8x16Abs", 96, "v", "hex"],
+  ["I8x16Neg", 97, "v", "hex"],
+  ["I8x16Popcnt", 98, "v", "hex"],
+  ["I8x16AllTrue", 99, "iv", "hex"],
+  ["I8x16Bitmask", 100, "iv", "hex"],
+  ["I8x16NarrowI16x8S", 101, "vv", "hex"],
+  ["I8x16NarrowI16x8U", 102, "vv", "hex"],
+  ["F32x4Ceil", 103, "v", "f32"],
+  ["F32x4Floor", 104, "v", "f32"],
+  ["F32x4Trunc", 105, "v", "f32"],
+  ["F32x4Nearest", 106, "v", "f32"],
+  ["I8x16Add", 110, "vv", "hex"],
+  ["I8x16AddSatS", 111, "vv", "hex"],
+  ["I8x16AddSatU", 112, "vv", "hex"],
+  ["I8x16Sub", 113, "vv", "hex"],
+  ["I8x16SubSatS", 114, "vv", "hex"],
+  ["I8x16SubSatU", 115, "vv", "hex"],
+  ["F64x2Ceil", 116, "v", "f64"],
+  ["F64x2Floor", 117, "v", "f64"],
+  ["I8x16MinS", 118, "vv", "hex"],
+  ["I8x16MinU", 119, "vv", "hex"],
+  ["I8x16MaxS", 120, "vv", "hex"],
+  ["I8x16MaxU", 121, "vv", "hex"],
+  ["F64x2Trunc", 122, "v", "f64"],
+  ["I8x16AvgrU", 123, "vv", "hex"],
+  ["I16x8ExtaddPairwiseI8x16S", 124, "v", "hex"],
+  ["I16x8ExtaddPairwiseI8x16U", 125, "v", "hex"],
+  ["I32x4ExtaddPairwiseI16x8S", 126, "v", "hex"],
+  ["I32x4ExtaddPairwiseI16x8U", 127, "v", "hex"],
+  ["I16x8Abs", 128, "v", "hex"],
+  ["I16x8Neg", 129, "v", "hex"],
+  ["I16x8Q15mulrSatS", 130, "vv", "hex"],
+  ["I16x8AllTrue", 131, "iv", "hex"],
+  ["I16x8Bitmask", 132, "iv", "hex"],
+  ["I16x8NarrowI32x4S", 133, "vv", "hex"],
+  ["I16x8NarrowI32x4U", 134, "vv", "hex"],
+  ["I16x8ExtendLowI8x16S", 135, "v", "hex"],
+  ["I16x8ExtendHighI8x16S", 136, "v", "hex"],
+  ["I16x8ExtendLowI8x16U", 137, "v", "hex"],
+  ["I16x8ExtendHighI8x16U", 138, "v", "hex"],
+  ["I16x8Add", 142, "vv", "hex"],
+  ["I16x8AddSatS", 143, "vv", "hex"],
+  ["I16x8AddSatU", 144, "vv", "hex"],
+  ["I16x8Sub", 145, "vv", "hex"],
+  ["I16x8SubSatS", 146, "vv", "hex"],
+  ["I16x8SubSatU", 147, "vv", "hex"],
+  ["F64x2Nearest", 148, "v", "f64"],
+  ["I16x8Mul", 149, "vv", "hex"],
+  ["I16x8MinS", 150, "vv", "hex"],
+  ["I16x8MinU", 151, "vv", "hex"],
+  ["I16x8MaxS", 152, "vv", "hex"],
+  ["I16x8MaxU", 153, "vv", "hex"],
+  ["I16x8AvgrU", 155, "vv", "hex"],
+  ["I32x4Abs", 160, "v", "hex"],
+  ["I32x4Neg", 161, "v", "hex"],
+  ["I32x4AllTrue", 163, "iv", "hex"],
+  ["I32x4Bitmask", 164, "iv", "hex"],
+  ["I32x4ExtendLowI16x8S", 167, "v", "hex"],
+  ["I32x4ExtendHighI16x8S", 168, "v", "hex"],
+  ["I32x4ExtendLowI16x8U", 169, "v", "hex"],
+  ["I32x4ExtendHighI16x8U", 170, "v", "hex"],
+  ["I32x4Add", 174, "vv", "hex"],
+  ["I32x4Sub", 177, "vv", "hex"],
+  ["I32x4Mul", 181, "vv", "hex"],
+  ["I32x4MinS", 182, "vv", "hex"],
+  ["I32x4MinU", 183, "vv", "hex"],
+  ["I32x4MaxS", 184, "vv", "hex"],
+  ["I32x4MaxU", 185, "vv", "hex"],
+  ["I32x4DotI16x8S", 186, "vv", "hex"],
+  ["I64x2Abs", 192, "v", "hex"],
+  ["I64x2Neg", 193, "v", "hex"],
+  ["I64x2AllTrue", 195, "iv", "hex"],
+  ["I64x2Bitmask", 196, "iv", "hex"],
+  ["I64x2ExtendLowI32x4S", 199, "v", "hex"],
+  ["I64x2ExtendHighI32x4S", 200, "v", "hex"],
+  ["I64x2ExtendLowI32x4U", 201, "v", "hex"],
+  ["I64x2ExtendHighI32x4U", 202, "v", "hex"],
+  ["I64x2Add", 206, "vv", "hex"],
+  ["I64x2Sub", 209, "vv", "hex"],
+  ["I64x2Mul", 213, "vv", "hex"],
+  ["F32x4Abs", 224, "v", "f32"],
+  ["F32x4Neg", 225, "v", "f32"],
+  ["F32x4Sqrt", 227, "v", "f32"],
+  ["F32x4Add", 228, "vv", "f32"],
+  ["F32x4Sub", 229, "vv", "f32"],
+  ["F32x4Mul", 230, "vv", "f32"],
+  ["F32x4Div", 231, "vv", "f32"],
+  ["F32x4Min", 232, "vv", "f32"],
+  ["F32x4Max", 233, "vv", "f32"],
+  ["F32x4Pmin", 234, "vv", "f32"],
+  ["F32x4Pmax", 235, "vv", "f32"],
+  ["F64x2Abs", 236, "v", "f64"],
+  ["F64x2Neg", 237, "v", "f64"],
+  ["F64x2Sqrt", 239, "v", "f64"],
+  ["F64x2Add", 240, "vv", "f64"],
+  ["F64x2Sub", 241, "vv", "f64"],
+  ["F64x2Mul", 242, "vv", "f64"],
+  ["F64x2Div", 243, "vv", "f64"],
+  ["F64x2Min", 244, "vv", "f64"],
+  ["F64x2Max", 245, "vv", "f64"],
+  ["F64x2Pmin", 246, "vv", "f64"],
+  ["F64x2Pmax", 247, "vv", "f64"],
+  ["I32x4TruncSatF32x4S", 248, "v", "hex"],
+  ["I32x4TruncSatF32x4U", 249, "v", "hex"],
+  ["F32x4ConvertI32x4S", 250, "v", "f32"],
+  ["F32x4ConvertI32x4U", 251, "v", "f32"],
+  ["I32x4TruncSatF64x2SZero", 252, "v", "hex"],
+  ["I32x4TruncSatF64x2UZero", 253, "v", "hex"],
+  ["F64x2ConvertLowI32x4S", 254, "v", "f64"],
+  ["F64x2ConvertLowI32x4U", 255, "v", "f64"],
+  ["I8x16Splat", 15, "splat_i8x16", "hex"],
+  ["I16x8Splat", 16, "splat_i16x8", "hex"],
+  ["I32x4Splat", 17, "splat_i32x4", "hex"],
+  ["I64x2Splat", 18, "splat_i64x2", "hex"],
+  ["F32x4Splat", 19, "splat_f32x4", "f32"],
+  ["F64x2Splat", 20, "splat_f64x2", "f64"],
+  ["I8x16Shl", 107, "shift", "hex"],
+  ["I8x16ShrS", 108, "shift", "hex"],
+  ["I8x16ShrU", 109, "shift", "hex"],
+  ["I16x8Shl", 139, "shift", "hex"],
+  ["I16x8ShrS", 140, "shift", "hex"],
+  ["I16x8ShrU", 141, "shift", "hex"],
+  ["I16x8ExtmulLowI8x16S", 156, "vv", "hex"],
+  ["I16x8ExtmulHighI8x16S", 157, "vv", "hex"],
+  ["I16x8ExtmulLowI8x16U", 158, "vv", "hex"],
+  ["I16x8ExtmulHighI8x16U", 159, "vv", "hex"],
+  ["I32x4Shl", 171, "shift", "hex"],
+  ["I32x4ShrS", 172, "shift", "hex"],
+  ["I32x4ShrU", 173, "shift", "hex"],
+  ["I32x4ExtmulLowI16x8S", 188, "vv", "hex"],
+  ["I32x4ExtmulHighI16x8S", 189, "vv", "hex"],
+  ["I32x4ExtmulLowI16x8U", 190, "vv", "hex"],
+  ["I32x4ExtmulHighI16x8U", 191, "vv", "hex"],
+  ["I64x2Shl", 203, "shift", "hex"],
+  ["I64x2ShrS", 204, "shift", "hex"],
+  ["I64x2ShrU", 205, "shift", "hex"],
+  ["I64x2ExtmulLowI32x4S", 220, "vv", "hex"],
+  ["I64x2ExtmulHighI32x4S", 221, "vv", "hex"],
+  ["I64x2ExtmulLowI32x4U", 222, "vv", "hex"],
+  ["I64x2ExtmulHighI32x4U", 223, "vv", "hex"],
+  ["I8x16Eq", 35, "vv", "hex"],
+  ["I8x16Ne", 36, "vv", "hex"],
+  ["I8x16LtS", 37, "vv", "hex"],
+  ["I8x16LtU", 38, "vv", "hex"],
+  ["I8x16GtS", 39, "vv", "hex"],
+  ["I8x16GtU", 40, "vv", "hex"],
+  ["I8x16LeS", 41, "vv", "hex"],
+  ["I8x16LeU", 42, "vv", "hex"],
+  ["I8x16GeS", 43, "vv", "hex"],
+  ["I8x16GeU", 44, "vv", "hex"],
+  ["I16x8Eq", 45, "vv", "hex"],
+  ["I16x8Ne", 46, "vv", "hex"],
+  ["I16x8LtS", 47, "vv", "hex"],
+  ["I16x8LtU", 48, "vv", "hex"],
+  ["I16x8GtS", 49, "vv", "hex"],
+  ["I16x8GtU", 50, "vv", "hex"],
+  ["I16x8LeS", 51, "vv", "hex"],
+  ["I16x8LeU", 52, "vv", "hex"],
+  ["I16x8GeS", 53, "vv", "hex"],
+  ["I16x8GeU", 54, "vv", "hex"],
+  ["I32x4Eq", 55, "vv", "hex"],
+  ["I32x4Ne", 56, "vv", "hex"],
+  ["I32x4LtS", 57, "vv", "hex"],
+  ["I32x4LtU", 58, "vv", "hex"],
+  ["I32x4GtS", 59, "vv", "hex"],
+  ["I32x4GtU", 60, "vv", "hex"],
+  ["I32x4LeS", 61, "vv", "hex"],
+  ["I32x4LeU", 62, "vv", "hex"],
+  ["I32x4GeS", 63, "vv", "hex"],
+  ["I32x4GeU", 64, "vv", "hex"],
+  ["F32x4Eq", 65, "vv", "hex"],
+  ["F32x4Ne", 66, "vv", "hex"],
+  ["F32x4Lt", 67, "vv", "hex"],
+  ["F32x4Gt", 68, "vv", "hex"],
+  ["F32x4Le", 69, "vv", "hex"],
+  ["F32x4Ge", 70, "vv", "hex"],
+  ["F64x2Eq", 71, "vv", "hex"],
+  ["F64x2Ne", 72, "vv", "hex"],
+  ["F64x2Lt", 73, "vv", "hex"],
+  ["F64x2Gt", 74, "vv", "hex"],
+  ["F64x2Le", 75, "vv", "hex"],
+  ["F64x2Ge", 76, "vv", "hex"],
+  ["I64x2Eq", 214, "vv", "hex"],
+  ["I64x2Ne", 215, "vv", "hex"],
+  ["I64x2LtS", 216, "vv", "hex"],
+  ["I64x2GtS", 217, "vv", "hex"],
+  ["I64x2LeU", 218, "vv", "hex"],
+  ["I64x2GeU", 219, "vv", "hex"],
+];
+// JSCTest simd: WebAssembly SIMD, every operation, on fixed and random
+// inputs. Prints one line per case: name and the result (hex, or float lanes
+// with any NaN shown as "nan", since NaN bits may differ between engines).
+// The same file runs under Node (the reference) and jsc; the outputs must
+// be identical. OPS comes from ops.js (put in front of this file).
+
+var isNode = typeof process !== "undefined" && process.versions && process.versions.node;
+var lines = [];
+function out(s) { lines.push(s); }
+function flush(tag) { if (!isNode) writeFile("/<Wimp$ScrapDir>/SIMDTest", lines.join("\n") + "\n" + (tag ? "(reached " + tag + ")\n" : "")); }
+
+// ---- a tiny wasm encoder ----
+function uleb(n) { var r = []; do { var b = n & 0x7f; n >>>= 7; if (n) b |= 0x80; r.push(b); } while (n); return r; }
+function sleb(n) { var r = []; while (true) { var b = n & 0x7f; n >>= 7; if ((n === 0 && !(b & 0x40)) || (n === -1 && (b & 0x40))) { r.push(b); return r; } r.push(b | 0x80); } }
+function section(id, bytes) { return [id].concat(uleb(bytes.length), bytes); }
+function vec(items) { var r = uleb(items.length); items.forEach(function (i) { r = r.concat(i); }); return r; }
+function str(s) { var r = uleb(s.length); for (var i = 0; i < s.length; i++) r.push(s.charCodeAt(i)); return r; }
+var I32 = 0x7f, I64 = 0x7e, F32 = 0x7d, F64 = 0x7c, V128 = 0x7b;
+function simd(op) { return [0xfd].concat(uleb(op)); }
+function mem(align, offset) { return uleb(align).concat(uleb(offset)); }
+function i32c(n) { return [0x41].concat(sleb(n)); }
+function vload(addr) { return i32c(addr).concat(simd(0x00), mem(0, 0)); }
+function vstore(addr, body) { return i32c(addr).concat(body, simd(0x0b), mem(0, 0)); }
+
+// funcs: [{name, params:[types], results:[types], locals:[[count,type]], body:[bytes]}]
+function module(funcs, extra) {
+  extra = extra || {};
+  var types = [], typeIndex = [];
+  funcs.forEach(function (f) {
+    var t = [0x60].concat(uleb(f.params.length), f.params, uleb(f.results.length), f.results);
+    var key = t.join(","), k = types.map(function (x) { return x.join(","); }).indexOf(key);
+    if (k < 0) { types.push(t); k = types.length - 1; }
+    typeIndex.push(k);
+  });
+  var bytes = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+  bytes = bytes.concat(section(1, vec(types)));
+  bytes = bytes.concat(section(3, vec(typeIndex.map(function (k) { return uleb(k); }))));
+  bytes = bytes.concat(section(5, vec([[0x00, 0x01]]))); // memory 1 page
+  if (extra.globals)
+    bytes = bytes.concat(section(6, vec(extra.globals)));
+  var exports = [str("mem").concat([0x02, 0x00])];
+  funcs.forEach(function (f, i) { if (f.name) exports.push(str(f.name).concat([0x00], uleb(i))); });
+  bytes = bytes.concat(section(7, vec(exports)));
+  bytes = bytes.concat(section(10, vec(funcs.map(function (f) {
+    var locals = vec((f.locals || []).map(function (l) { return uleb(l[0]).concat([l[1]]); }));
+    var body = locals.concat(f.body, [0x0b]);
+    return uleb(body.length).concat(body);
+  }))));
+  return new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array(bytes)), {}).exports;
+}
+
+// ---- inputs ----
+var seed = 12345;
+function rnd() { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return seed >>> 16 & 0xff; }
+var f32Specials = [0, -0, 1, -1, 1.5, -2.5, 0.5, 2.5, 3.5, -0.5, NaN, Infinity, -Infinity, 1e-40, -1e-40, 3.4e38, 2147483648, -2147483904, 4294967296, 65536.75, 1e-45];
+var f64Specials = [0, -0, 1, -1, 1.5, -2.5, 0.5, 2.5, NaN, Infinity, -Infinity, 5e-324, -5e-324, 1e308, 2147483647.5, -2147483648.9, 4294967295.5, 4294967296, 1e-310];
+
+function fillRandom(u8) { for (var i = 0; i < 128; i++) u8[i] = rnd(); }
+function fillSpecial(u8, kind, round) {
+  fillRandom(u8);
+  var dv = new DataView(u8.buffer, 0, 128);
+  if (kind === "f32") for (var i = 0; i < 16; i++) dv.setFloat32(i * 4, f32Specials[(i * 7 + round * 5) % f32Specials.length], true);
+  if (kind === "f64") for (var i = 0; i < 8; i++) dv.setFloat64(i * 8, f64Specials[(i * 5 + round * 3) % f64Specials.length], true);
+  if (kind === "edge") { // lanes at the limits, for saturation and abs/neg
+    var e = [0x00, 0x7f, 0x80, 0xff, 0x01, 0xfe, 0x7e, 0x81];
+    for (var i = 0; i < 64; i++) u8[i] = e[(i + round) % e.length];
+  }
+}
+
+function hex(u8, from, to) { var s = ""; for (var i = from; i < to; i++) s += (u8[i] < 16 ? "0" : "") + u8[i].toString(16); return s; }
+function lanes(u8, from, kind) {
+  var dv = new DataView(u8.buffer), r = [];
+  if (kind === "f32" || kind === "sf32") for (var i = 0; i < (kind === "f32" ? 4 : 1); i++) { var v = dv.getFloat32(from + i * 4, true); r.push(v !== v ? "nan" : (Object.is(v, -0) ? "-0" : String(v))); }
+  else for (var i = 0; i < (kind === "f64" ? 2 : 1); i++) { var v = dv.getFloat64(from + i * 8, true); r.push(v !== v ? "nan" : (Object.is(v, -0) ? "-0" : String(v))); }
+  return r.join(",");
+}
+
+function laneCount(lane) { return { i8x16: 16, i16x8: 8, i32x4: 4, i64x2: 2, f32x4: 4, f64x2: 2 }[lane]; }
+function scalarLoad(lane) { return { i8x16: [0x28, I32], i16x8: [0x28, I32], i32x4: [0x28, I32], i64x2: [0x29, I64], f32x4: [0x2a, F32], f64x2: [0x2b, F64] }[lane]; }
+function scalarStore(lane) { return { i8x16: 0x36, i16x8: 0x36, i32x4: 0x36, i64x2: 0x37, f32x4: 0x38, f64x2: 0x39 }[lane]; }
+
+// ---- one exported function per op ----
+function bodyFor(op) {
+  var code = op[1], kind = op[2];
+  if (kind === "vv") return vstore(48, vload(0).concat(vload(16), simd(code)));
+  if (kind === "v") return vstore(48, vload(0).concat(simd(code)));
+  if (kind === "vvv") return vstore(48, vload(0).concat(vload(16), vload(32), simd(code)));
+  if (kind === "iv") return i32c(48).concat(vload(0), simd(code), [0x36], mem(2, 0));
+  if (kind === "shift") return vstore(48, vload(0).concat(i32c(64), [0x28], mem(2, 0), simd(code)));
+  var lane = kind.split("_")[1], ld = scalarLoad(lane);
+  if (kind.indexOf("splat_") === 0) return vstore(48, i32c(64).concat([ld[0]], mem(2, 0), simd(code)));
+  var funcs = [];
+  for (var l = 0; l < laneCount(lane); l++) {
+    if (kind.indexOf("extract_") === 0)
+      funcs = funcs.concat(i32c(48 + l * 8).concat(vload(0), simd(code), [l], [scalarStore(lane)], mem(0, 0)));
+    else
+      funcs = funcs.concat(vstore(48 + l * 16 > 112 ? 48 : 48, vload(0).concat(i32c(64), [ld[0]], mem(0, 0), simd(code), [l])).concat(
+        i32c(128 + l * 16), i32c(48), [0xfd, 0x00], mem(0, 0), simd(0x0b), mem(0, 0)));
+  }
+  return funcs;
+}
+
+var funcs = OPS.map(function (op) { return { name: op[0], params: [], results: [], body: bodyFor(op) }; });
+var ex = module(funcs);
+var u8 = new Uint8Array(ex.mem.buffer);
+
+OPS.forEach(function (op) {
+  var name = op[0], kind = op[2], res = op[3];
+  var inputKind = name[0] === "F" && name.indexOf("Convert") < 0 ? (name.indexOf("F64x2") === 0 ? "f64" : "f32") : null;
+  if (name.indexOf("TruncSatF32") > 0 || name.indexOf("PromoteLowF32") > 0) inputKind = "f32";
+  if (name.indexOf("TruncSatF64") > 0 || name.indexOf("DemoteF64") > 0) inputKind = "f64";
+  for (var round = 0; round < 4; round++) {
+    if (inputKind) fillSpecial(u8, inputKind, round);
+    else if (round === 3) fillSpecial(u8, "edge", round);
+    else fillRandom(u8);
+    if (kind === "shift") { u8[64] = [1, 7, 15, 33][round]; u8[65] = round === 3 ? 1 : 0; u8[66] = 0; u8[67] = 0; }
+    try { ex[name](); }
+    catch (e) { out(name + " " + round + " threw " + e); continue; }
+    var r;
+    if (kind.indexOf("extract_") === 0) {
+      var n = laneCount(kind.split("_")[1]), parts = [];
+      for (var l = 0; l < n; l++) parts.push(res === "hex" ? hex(u8, 48 + l * 8, 48 + l * 8 + 8) : lanes(u8, 48 + l * 8, res));
+      r = parts.join(" ");
+    } else if (kind.indexOf("replace_") === 0) {
+      var n = laneCount(kind.split("_")[1]), parts = [];
+      for (var l = 0; l < n; l++) parts.push(res === "hex" ? hex(u8, 128 + l * 16, 144 + l * 16) : lanes(u8, 128 + l * 16, res));
+      r = parts.join(" ");
+    } else if (kind === "iv") r = hex(u8, 48, 52);
+    else r = res === "hex" ? hex(u8, 48, 64) : lanes(u8, 48, res);
+    out(name + " " + round + " " + r);
+  }
+});
+
+flush("ops done");
+
+// ---- memory operations at unaligned addresses, constants, shuffles ----
+function memTest(name, body) { return { name: name, params: [], results: [], body: body }; }
+var memFuncs = [
+  memTest("load_a3", vstore(48, i32c(3).concat(simd(0x00), mem(0, 0)))),
+  memTest("load_off5", vstore(48, i32c(0).concat(simd(0x00), mem(0, 5)))),
+  memTest("store_a81", i32c(81).concat(vload(0), simd(0x0b), mem(0, 0))),
+  memTest("load8x8s_a5", vstore(48, i32c(5).concat(simd(0x01), mem(0, 0)))),
+  memTest("load8x8u_a5", vstore(48, i32c(5).concat(simd(0x02), mem(0, 0)))),
+  memTest("load16x4s_a3", vstore(48, i32c(3).concat(simd(0x03), mem(0, 0)))),
+  memTest("load16x4u_a3", vstore(48, i32c(3).concat(simd(0x04), mem(0, 0)))),
+  memTest("load32x2s_a1", vstore(48, i32c(1).concat(simd(0x05), mem(0, 0)))),
+  memTest("load32x2u_a1", vstore(48, i32c(1).concat(simd(0x06), mem(0, 0)))),
+  memTest("load8splat_a7", vstore(48, i32c(7).concat(simd(0x07), mem(0, 0)))),
+  memTest("load16splat_a7", vstore(48, i32c(7).concat(simd(0x08), mem(0, 0)))),
+  memTest("load32splat_a7", vstore(48, i32c(7).concat(simd(0x09), mem(0, 0)))),
+  memTest("load64splat_a7", vstore(48, i32c(7).concat(simd(0x0a), mem(0, 0)))),
+  memTest("load32zero_a9", vstore(48, i32c(9).concat(simd(0x5c), mem(0, 0)))),
+  memTest("load64zero_a9", vstore(48, i32c(9).concat(simd(0x5d), mem(0, 0)))),
+  memTest("load8lane_a9", vstore(48, i32c(9).concat(vload(16), simd(0x54), mem(0, 0), [5]))),
+  memTest("load16lane_a9", vstore(48, i32c(9).concat(vload(16), simd(0x55), mem(0, 0), [3]))),
+  memTest("load32lane_a9", vstore(48, i32c(9).concat(vload(16), simd(0x56), mem(0, 0), [2]))),
+  memTest("load64lane_a9", vstore(48, i32c(9).concat(vload(16), simd(0x57), mem(0, 0), [1]))),
+  memTest("store8lane_a101", i32c(101).concat(vload(16), simd(0x58), mem(0, 0), [11])),
+  memTest("store16lane_a101", i32c(101).concat(vload(16), simd(0x59), mem(0, 0), [6])),
+  memTest("store32lane_a101", i32c(101).concat(vload(16), simd(0x5a), mem(0, 0), [3])),
+  memTest("store64lane_a101", i32c(101).concat(vload(16), simd(0x5b), mem(0, 0), [1])),
+  memTest("const", vstore(48, simd(0x0c).concat([1, 2, 3, 4, 5, 6, 7, 8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff, 0x80]))),
+  memTest("shuffle", vstore(48, vload(0).concat(vload(16), simd(0x0d), [31, 0, 17, 2, 19, 4, 21, 6, 7, 30, 9, 28, 11, 26, 13, 16]))),
+  memTest("shuffle_same", vstore(48, vload(0).concat(vload(0), simd(0x0d), [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0]))),
+];
+var mex = module(memFuncs);
+var m8 = new Uint8Array(mex.mem.buffer);
+memFuncs.forEach(function (f) {
+  seed = 777; fillRandom(m8); for (var i = 128; i < 160; i++) m8[i] = 0;
+  try { mex[f.name](); } catch (e) { out(f.name + " threw " + e); return; }
+  out(f.name + " " + hex(m8, 48, 64) + " " + hex(m8, 80, 112));
+});
+
+flush("memory done");
+// out of bounds must trap, not crash
+var oob = module([memTest("oob", vstore(48, i32c(65536 - 8).concat(simd(0x00), mem(0, 0))))]);
+try { oob.oob(); out("oob no trap"); } catch (e) { out("oob trap " + (e instanceof WebAssembly.RuntimeError)); }
+
+flush("oob done");
+// ---- v128 through locals, calls, blocks, select, globals ----
+// f0(a, b) = a + b (i32x4); f1: calls f0 with stack arguments and returns two v128s;
+// select, block results, a loop, a v128 global, and many live v128 values.
+var progs = module([
+  { name: "add", params: [V128, V128], results: [V128], body: [0x20, 0, 0x20, 1].concat(simd(0xae)) },
+  { name: null, params: [V128, I32, V128, F64, V128], results: [V128, V128], body:
+      [0x20, 0, 0x20, 2, 0x10, 0, 0x20, 4].concat([0x20, 2, 0x10, 0]) },
+  { name: "calls", params: [], results: [], body:
+      i32c(48).concat(vload(0), i32c(7), vload(16), [0x44, 0, 0, 0, 0, 0, 0, 0xf0, 0x3f], vload(32), [0x10, 1],
+        [0x21, 0], simd(0x0b), mem(0, 0), i32c(64), [0x20, 0], simd(0x0b), mem(0, 0)), locals: [[1, V128]] },
+  { name: "select1", params: [], results: [], body: vstore(48, vload(0).concat(vload(16), i32c(1), [0x1b])) },
+  { name: "select0", params: [], results: [], body: vstore(48, vload(0).concat(vload(16), i32c(0), [0x1c, 1, V128])) },
+  { name: "block", params: [], results: [], body: vstore(48, [0x02, V128].concat(vload(0), vload(16), simd(0xae), [0x0b])) },
+  { name: "loop", params: [], results: [], locals: [[1, V128], [1, I32]], body:
+      vload(0).concat([0x21, 0], i32c(10), [0x21, 1], [0x03, 0x40], [0x20, 0], vload(16), simd(0xae), [0x21, 0],
+        [0x20, 1], i32c(1), [0x6b, 0x22, 1, 0x0d, 0, 0x0b], vstore(48, [0x20, 0])) },
+  { name: "global", params: [], results: [], body: [0x23, 0].concat(vload(0), simd(0x51), [0x24, 0], vstore(48, [0x23, 0])) },
+  { name: "many", params: [], results: [], locals: [[8, V128]], body: (function () {
+      var b = [];
+      for (var i = 0; i < 8; i++) b = b.concat(vload(i * 8), [0x21, i]);
+      var e = [0x20, 0];
+      for (var i = 1; i < 8; i++) e = e.concat([0x20, i], simd(0x51));
+      return b.concat(vstore(48, e));
+    })() },
+], { globals: [[V128, 0x01].concat(simd(0x0c), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16], [0x0b])] });
+var p8 = new Uint8Array(progs.mem.buffer);
+flush("progs compiled");
+["calls", "select1", "select0", "block", "loop", "global", "global", "many"].forEach(function (n) {
+  seed = 4242; fillRandom(p8);
+  try { progs[n](); } catch (e) { out(n + " threw " + e); return; }
+  out(n + " " + hex(p8, 48, 80));
+});
+// v128 at the JS boundary must be a TypeError
+try { progs.add(1, 2); out("jsboundary no error"); } catch (e) { out("jsboundary " + (e instanceof TypeError)); }
+
+out("END " + lines.length);
+if (isNode) require("fs").writeFileSync(process.argv[2] || "simd.ref", lines.join("\n") + "\n");
+else { writeFile("/<Wimp$ScrapDir>/SIMDTest", lines.join("\n") + "\n"); print("simd: " + lines.length + " lines to <Wimp$ScrapDir>.SIMDTest"); }

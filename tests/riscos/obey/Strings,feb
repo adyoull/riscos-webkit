@@ -1,0 +1,6 @@
+| JSCTest strings: the string paths that use NEON (results to <Wimp$ScrapDir>.StringsTest;
+| compare with Node: node strings out.txt).
+Set JSCTest$Dir <Obey$Dir>
+WimpSlot -min 64000K
+Dir <JSCTest$Dir>.Tests
+Run <JSCTest$Dir>.jsc strings
