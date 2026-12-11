@@ -452,8 +452,10 @@ mmap_offset32_1 (void *addr, size_t len, int prot, int flags, int fd,
       void *own = __pmp_mmap (addr, len, prot, flags);
       /* W30: when the own area is full (thread stacks are in it too),
 	 a mapping that may go anywhere is ARMEABISupport's, as before
-	 W29, rather than failing.  */
-      if (own == (void *) -1 && errno == ENOMEM && !(flags & MAP_FIXED))
+	 W29, rather than failing.  (P116) 2 GB and over: refused, here
+	 too (see __pmp_mmap).  */
+      if (own == (void *) -1 && errno == ENOMEM && !(flags & MAP_FIXED)
+	  && len < 0x80000000u)
 	own = (void *) -2;
       if (own != (void *) -2)
 	return own;
