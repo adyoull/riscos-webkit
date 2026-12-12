@@ -1,0 +1,48 @@
+Pi 4, RISC OS 5.31, single-tasking, 12 Dec 2026. Left: NEON paths; right: without (as before 0.0.0.204). ns per call.
+
+== 0.0.0.204-207 equal()
+neonbench: NEON paths (Strada 0.0.0.204 and later)|neonbench: without the ARMv7 NEON paths (as before 0.0.0.204)
+equal 8-bit, 4 chars 43.6 ns/call (47103000 calls)|equal 8-bit, 4 chars 18.8 ns/call (110591000 calls)
+equal 16-bit, 4 chars 53.2 ns/call (37887000 calls)|equal 16-bit, 4 chars 21.6 ns/call (94207000 calls)
+equal 8-bit, 12 chars 31.9 ns/call (63487000 calls)|equal 8-bit, 12 chars 24.9 ns/call (81919000 calls)
+equal 16-bit, 12 chars 37.4 ns/call (55295000 calls)|equal 16-bit, 12 chars 28.3 ns/call (71679000 calls)
+equal 8-bit, 24 chars 37.0 ns/call (55295000 calls)|equal 8-bit, 24 chars 27.4 ns/call (73727000 calls)
+equal 16-bit, 24 chars 65.7 ns/call (30719000 calls)|equal 16-bit, 24 chars 34.7 ns/call (59391000 calls)
+equal 8-bit, 48 chars 66.8 ns/call (30719000 calls)|equal 8-bit, 48 chars 36.3 ns/call (55295000 calls)
+equal 16-bit, 48 chars 128.5 ns/call (15871000 calls)|equal 16-bit, 48 chars 34.5 ns/call (59391000 calls)
+equal 8-bit, 64 chars 66.3 ns/call (30719000 calls)|equal 8-bit, 64 chars 29.3 ns/call (69631000 calls)
+equal 16-bit, 64 chars 165.2 ns/call (12287000 calls)|equal 16-bit, 64 chars 43.1 ns/call (47103000 calls)
+find 8-bit char, 40 chars 46.7 ns/call (43007000 calls)|find 8-bit char, 40 chars 56.3 ns/call (35839000 calls)
+find 8-bit char, 64 KB 72.0 ns/call (28311551 calls)|find 8-bit char, 64 KB 70.6 ns/call (29360127 calls)
+find 16-bit char, 40 chars 17.9 ns/call (114687000 calls)|find 16-bit char, 40 chars 70.7 ns/call (28671000 calls)
+find 16-bit char, 64 KB 21204.3 ns/call (98303 calls)|find 16-bit char, 64 KB 109010.3 ns/call (18431 calls)
+find8NonASCII, 64 KB ASCII 14725.2 ns/call (139263 calls)|charactersAreAllLatin1, 64 KB 37539.4 ns/call (55295 calls)
+find16NonASCII, 64 KB ASCII 27219.4 ns/call (73727 calls)|charactersAreAllASCII 8-bit, 64 KB 25197.6 ns/call (79871 calls)
+charactersAreAllLatin1, 64 KB 32205.5 ns/call (63487 calls)|copyElements 8->16, 64 KB 11807.1 ns/call (176127 calls)
+charactersAreAllASCII 8-bit, 64 KB 24964.0 ns/call (81919 calls)|copyElements 8->16, 24 chars 29.1 ns/call (69631000 calls)
+copyElements 8->16, 64 KB 12030.7 ns/call (167935 calls)|
+copyElements 8->16, 24 chars 31.2 ns/call (65535000 calls)|
+
+== with riscosEqualBytes (0.0.0.208)
+neonbench: NEON paths (Strada 0.0.0.204 and later)|neonbench: without the ARMv7 NEON paths (as before 0.0.0.204)
+equal() check: 0 of 61812 wrong|equal() check: 0 of 61812 wrong
+equal 8-bit, 4 chars 20.8 ns/call (98303000 calls)|equal 8-bit, 4 chars 18.8 ns/call (110591000 calls)
+equal 16-bit, 4 chars 23.0 ns/call (90111000 calls)|equal 16-bit, 4 chars 21.0 ns/call (98303000 calls)
+equal 8-bit, 12 chars 26.6 ns/call (75775000 calls)|equal 8-bit, 12 chars 24.9 ns/call (81919000 calls)
+equal 16-bit, 12 chars 14.2 ns/call (143359000 calls)|equal 16-bit, 12 chars 27.7 ns/call (73727000 calls)
+equal 8-bit, 24 chars 13.9 ns/call (147455000 calls)|equal 8-bit, 24 chars 27.4 ns/call (73727000 calls)
+equal 16-bit, 24 chars 20.2 ns/call (102399000 calls)|equal 16-bit, 24 chars 34.2 ns/call (59391000 calls)
+equal 8-bit, 48 chars 20.9 ns/call (98303000 calls)|equal 8-bit, 48 chars 36.3 ns/call (55295000 calls)
+equal 16-bit, 48 chars 37.1 ns/call (55295000 calls)|equal 16-bit, 48 chars 34.5 ns/call (59391000 calls)
+equal 8-bit, 64 chars 35.0 ns/call (57343000 calls)|equal 8-bit, 64 chars 29.1 ns/call (69631000 calls)
+equal 16-bit, 64 chars 48.4 ns/call (41983000 calls)|equal 16-bit, 64 chars 43.1 ns/call (47103000 calls)
+find 8-bit char, 40 chars 48.9 ns/call (43007000 calls)|find 8-bit char, 40 chars 57.6 ns/call (34815000 calls)
+find 8-bit char, 64 KB 72.3 ns/call (28311551 calls)|find 8-bit char, 64 KB 70.5 ns/call (29360127 calls)
+find 16-bit char, 40 chars 17.9 ns/call (114687000 calls)|find 16-bit char, 40 chars 70.7 ns/call (28671000 calls)
+find 16-bit char, 64 KB 40303.2 ns/call (51199 calls)|find 16-bit char, 64 KB 108994.6 ns/call (18431 calls)
+find8NonASCII, 64 KB ASCII 14705.4 ns/call (139263 calls)|charactersAreAllLatin1, 64 KB 37508.7 ns/call (55295 calls)
+find16NonASCII, 64 KB ASCII 27218.8 ns/call (73727 calls)|charactersAreAllASCII 8-bit, 64 KB 25196.1 ns/call (79871 calls)
+charactersAreAllLatin1, 64 KB 33626.9 ns/call (61439 calls)|copyElements 8->16, 64 KB 11810.4 ns/call (176127 calls)
+charactersAreAllASCII 8-bit, 64 KB 25207.5 ns/call (79871 calls)|copyElements 8->16, 24 chars 29.0 ns/call (69631000 calls)
+copyElements 8->16, 64 KB 11849.1 ns/call (176127 calls)|
+copyElements 8->16, 24 chars 28.6 ns/call (71679000 calls)|

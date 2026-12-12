@@ -29702,17 +29702,42 @@ diff -ruN orig/webkitgtk-2.52.6/Source/JavaScriptCore/parser/Parser.h webkitgtk-
 diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/text/StringCommon.h webkitgtk-2.52.6/Source/WTF/wtf/text/StringCommon.h
 --- orig/webkitgtk-2.52.6/Source/WTF/wtf/text/StringCommon.h
 +++ webkitgtk-2.52.6/Source/WTF/wtf/text/StringCommon.h
-@@ -112,7 +112,8 @@
+@@ -111,7 +111,34 @@
+ template<typename T>
  concept OneByteCharacterType = std::is_same_v<std::remove_const_t<T>, Latin1Character> || std::is_same_v<std::remove_const_t<T>, char8_t> || std::is_same_v<std::remove_const_t<T>, char>;
  
++#if WTF_SIMD_ARMV7_NEON
++// riscos: equal() on 32-bit ARM. GCC here assumes strict alignment, so the
++// unalignedLoad()s of the 8-bytes-at-a-time and ARM64 versions became calls
++// to memcpy (one per load, and a large stack frame): neonbench found
++// 0.0.0.204-207's equal() 2-4 times slower than memcmp at every length.
++// Under 16 bytes, memcmp as before 0.0.0.204; from 16, VLD1.8 (which
++// needs no alignment) 16 bytes at a time, the last 16 overlapping.
++ALWAYS_INLINE bool riscosEqualBytes(const void* pa, const void* pb, size_t n)
++{
++    if (n < 16)
++        return !memcmp(pa, pb, n);
++    auto* a = static_cast<const uint8_t*>(pa);
++    auto* b = static_cast<const uint8_t*>(pb);
++    size_t i = 0;
++WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
++    for (; i + 16 <= n; i += 16) {
++        if (!SIMD::isAllOnes(vceqq_u8(vld1q_u8(a + i), vld1q_u8(b + i))))
++            return false;
++    }
++    if (i < n)
++        return SIMD::isAllOnes(vceqq_u8(vld1q_u8(a + n - 16), vld1q_u8(b + n - 16)));
++WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
++    return true;
++}
++#endif
++
  // Do comparisons 8 or 4 bytes-at-a-time on architectures where it's safe.
--#if (CPU(X86_64) || CPU(ARM64)) && !ASAN_ENABLED
-+// riscos: also 32-bit ARM with NEON (unalignedLoad is alignment-fault safe there).
-+#if (CPU(X86_64) || CPU(ARM64) || WTF_SIMD_ARMV7_NEON) && !ASAN_ENABLED
++// riscos: not 32-bit ARM: see riscosEqualBytes.
+ #if (CPU(X86_64) || CPU(ARM64)) && !ASAN_ENABLED
  template<OneByteCharacterType CharacterType>
  ALWAYS_INLINE bool equal(const CharacterType* a, std::span<const CharacterType> b)
- {
-@@ -140,12 +141,12 @@
+@@ -140,12 +167,12 @@
      case 4: // Length is between 9 and 16 inclusive.
          return unalignedLoad<uint64_t>(a) == unalignedLoad<uint64_t>(b.data())
              && unalignedLoad<uint64_t>(a + length - 8) == unalignedLoad<uint64_t>(b.data() + length - 8);
@@ -29727,7 +29752,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/text/StringCommon.h webkitgtk-2.5
      }
      case 6: { // Length is between 33 and 64 inclusive.
          uint8x16_t cmp1 = vceqq_u8(unalignedLoad<uint8x16_t>(a), unalignedLoad<uint8x16_t>(b.data()));
-@@ -153,23 +154,23 @@
+@@ -153,23 +180,23 @@
          uint8x16_t cmp3 = vceqq_u8(unalignedLoad<uint8x16_t>(a + length - 32), unalignedLoad<uint8x16_t>(b.data() + length - 32));
          uint8x16_t cmp4 = vceqq_u8(unalignedLoad<uint8x16_t>(a + length - 16), unalignedLoad<uint8x16_t>(b.data() + length - 16));
          uint8x16_t combined = vandq_u8(vandq_u8(cmp1, cmp2), vandq_u8(cmp3, cmp4));
@@ -29755,7 +29780,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/text/StringCommon.h webkitgtk-2.5
      }
  #else
      default: // Length is longer than 16 bytes.
-@@ -205,12 +206,12 @@
+@@ -205,12 +232,12 @@
      case 3: // Length is between 5 and 8 inclusive (10-16 bytes).
          return unalignedLoad<uint64_t>(a) == unalignedLoad<uint64_t>(b.data())
              && unalignedLoad<uint64_t>(a + length - 4) == unalignedLoad<uint64_t>(b.data() + length - 4);
@@ -29770,7 +29795,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/text/StringCommon.h webkitgtk-2.5
      }
      case 5: { // Length is between 17 and 32 inclusive (34-64 bytes).
          uint16x8_t cmp1 = vceqq_u16(unalignedLoad<uint16x8_t>(a), unalignedLoad<uint16x8_t>(b.data()));
-@@ -218,25 +219,25 @@
+@@ -218,25 +245,25 @@
          uint16x8_t cmp3 = vceqq_u16(unalignedLoad<uint16x8_t>(a + length - 16), unalignedLoad<uint16x8_t>(b.data() + length - 16));
          uint16x8_t cmp4 = vceqq_u16(unalignedLoad<uint16x8_t>(a + length - 8), unalignedLoad<uint16x8_t>(b.data() + length - 8));
          uint16x8_t combined = vandq_u16(vandq_u16(cmp1, cmp2), vandq_u16(cmp3, cmp4));
@@ -29801,12 +29826,44 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/text/StringCommon.h webkitgtk-2.5
      }
  #else
      default: // Length is longer than 8 (16 bytes).
-@@ -317,19 +318,19 @@
+@@ -306,6 +333,13 @@
+ 
+     return true;
+ }
++#elif WTF_SIMD_ARMV7_NEON
++template<OneByteCharacterType CharacterType>
++ALWAYS_INLINE bool equal(const CharacterType* a, std::span<const CharacterType> b)
++{
++    return riscosEqualBytes(a, b.data(), b.size());
++}
++ALWAYS_INLINE bool equal(const char16_t* a, std::span<const char16_t> b) { return riscosEqualBytes(a, b.data(), b.size_bytes()); }
+ #else
+ template<OneByteCharacterType CharacterType>
+ ALWAYS_INLINE bool equal(const CharacterType* a, std::span<const CharacterType> b)
+@@ -317,19 +351,37 @@
  
  ALWAYS_INLINE bool equal(const Latin1Character* a, std::span<const char16_t> b)
  {
 -#if CPU(ARM64)
-+#if CPU(ARM64) || WTF_SIMD_ARMV7_NEON // riscos: and 32-bit NEON
++#if WTF_SIMD_ARMV7_NEON
++    // riscos: VLD1 rather than unalignedLoad (memcpy calls here: see
++    // riscosEqualBytes). VLD1.16 needs only 2-byte alignment, as UTF-16 has.
++    size_t length = b.size();
++    size_t i = 0;
++WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
++    for (; i + 8 <= length; i += 8) {
++        uint16x8_t aHalves = vmovl_u8(vld1_u8(a + i));
++        uint16x8_t bHalves = vld1q_u16(reinterpret_cast<const uint16_t*>(b.data() + i));
++        if (!SIMD::isAllOnes(vceqq_u16(aHalves, bHalves)))
++            return false;
++    }
++    for (; i < length; ++i) {
++        if (a[i] != b[i])
++            return false;
++    }
++WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
++    return true;
++#elif CPU(ARM64)
      ASSERT(b.size() <= std::numeric_limits<unsigned>::max());
      unsigned length = b.size();
  
@@ -29824,7 +29881,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/text/StringCommon.h webkitgtk-2.5
                  return false;
          }
          return true;
-@@ -765,7 +766,7 @@
+@@ -765,7 +817,7 @@
  WTF_EXPORT_PRIVATE bool isWellFormedUTF16(std::span<const char16_t>);
  WTF_EXPORT_PRIVATE void toWellFormedUTF16(std::span<const char16_t> input, std::span<char16_t> output);
  
@@ -29833,7 +29890,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/text/StringCommon.h webkitgtk-2.5
  ALWAYS_INLINE const Latin1Character* find8NonASCII(std::span<const Latin1Character> data)
  {
      constexpr size_t thresholdLength = 16;
-@@ -1097,16 +1098,27 @@
+@@ -1097,16 +1149,27 @@
  }
  
  template<typename ElementType>
@@ -29865,7 +29922,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/text/StringCommon.h webkitgtk-2.5
  }
  
  inline void copyElements(std::span<uint16_t> destinationSpan, std::span<const uint8_t> sourceSpan)
-@@ -1117,7 +1129,7 @@
+@@ -1117,7 +1180,7 @@
      auto* __restrict source = sourceSpan.data();
      size_t length = sourceSpan.size();
  
@@ -32104,7 +32161,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/SIMDHelpers.h webkitgtk-2.52.6/So
 +// memory, which made these helpers slower than plain C there. ARMv7 versions:
 +// OR the halves for "any non-zero", narrow a comparison mask to one 64-bit
 +// word for "first match", pairwise adds for sums.
-+#if CPU(ARM_NEON) && !CPU(ARM64)
++#if CPU(ARM_NEON) && !CPU(ARM64) && !defined(RISCOS_NO_ARMV7_NEON_PATHS) // that define: for A/B timing (tests/riscos/neonbench)
 +#define WTF_SIMD_ARMV7_NEON 1
 +#else
 +#define WTF_SIMD_ARMV7_NEON 0
