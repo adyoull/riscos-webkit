@@ -34,6 +34,14 @@ OUT=$HERE/build/out
 A=$OUT/!Strada
 
 [ -f "$B/bin/MiniBrowser" ] || { echo "run build/build-webkit.sh first" >&2; exit 1; }
+# The user agent style sheets are made with the cross compiler's
+# preprocessor (tools/arm-riscos-gnueabihf-g++, which needs TC). Without it
+# make-css-file-arrays.pl writes empty sheets and says nothing: pages then
+# show the text of <style> and <script> and nothing is a block (0.0.0.204).
+UAS=$B/WebCore/DerivedSources/UserAgentStyleSheetsData.cpp
+if grep -q 'std::array<const char, 0> htmlUserAgentStyleSheet' "$UAS"; then
+  echo "$UAS has empty style sheets: remove it and build again with TC exported (build/env.sh)" >&2; exit 1
+fi
 [ -x "$ELF2AIF" ] || make -C "$UNIXLIB_WEB/tools/elf2aif" >/dev/null
 [ -f "$PTHTICKER" ] || { echo "no PThreadTicker in $UNIXLIB_WEB (build riscos-unixlib-web)" >&2; exit 1; }
 
