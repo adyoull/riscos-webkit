@@ -133,9 +133,31 @@ cp "$WORK/stradaipc/StradaIPC,ffa" "$A/StradaIPC,ffa"
 cp "$P/share/icudt${ICU_VERSION%%.*}l.dat" "$A/ICUData,ffd"
 
 # riscos-gtk's run-time files, as riscos-gtk-package gives them
-for f in DejaVuSans.ttf DejaVuSans-Bold.ttf DejaVuSans-Oblique.ttf; do cp "$D/fonts/$f" "$A/fonts/"; done
+# With the emoji font, DejaVu Sans's black-and-white emoji are unmapped so
+# Noto Color Emoji draws them (tools/strip-emoji-cmap.py says why).
+EMOJI_FONT=${EMOJI_FONT-/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf}
+for f in DejaVuSans.ttf DejaVuSans-Bold.ttf DejaVuSans-Oblique.ttf; do
+  if [ -n "$EMOJI_FONT" ]; then
+    python3 tools/strip-emoji-cmap.py "$WORK/webkit/webkitgtk-$WEBKIT_VERSION/Source/JavaScriptCore/ucd/emoji-data.txt" "$D/fonts/$f" "$A/fonts/$f" >/dev/null ||
+      { echo "strip-emoji-cmap.py failed (python3 -m pip install fonttools)" >&2; exit 1; }
+  else cp "$D/fonts/$f" "$A/fonts/"; fi
+done
 cp "$D/fonts/Licence,fff" "$A/fonts/"
-"$D/mkfontsconf.sh" "/<MiniBrowser\$Dir>/fonts" "/<Wimp\$ScrapDir>/MiniBrowser/fontcache" > "$A/fonts/fonts.conf"
+# Emoji: Noto Color Emoji (SIL OFL 1.1; colour bitmaps that FreeType reads
+# with its PNG support). Without it, emoji such as U+274C and U+2714 U+FE0F
+# (wasm-feature-detect's marks) were drawn as missing-glyph boxes, since
+# DejaVu Sans has no emoji. From the build machine's fonts-noto-color-emoji;
+# EMOJI_FONT= (empty) leaves it out.
+if [ -n "$EMOJI_FONT" ]; then
+  [ -f "$EMOJI_FONT" ] || { echo "no $EMOJI_FONT (apt install fonts-noto-color-emoji, or EMOJI_FONT= to leave it out)" >&2; exit 1; }
+  cp "$EMOJI_FONT" "$A/fonts/NotoColorEmoji.ttf"
+  cp package/minibrowser/fonts/NotoColorEmoji-Licence "$A/Licences/Emoji,fff"
+fi
+"$D/mkfontsconf.sh" "/<MiniBrowser\$Dir>/fonts" "/<Wimp\$ScrapDir>/MiniBrowser/fontcache" |
+  if [ -n "$EMOJI_FONT" ]; then
+    sed 's|^  <config>|  <alias><family>emoji</family><prefer><family>Noto Color Emoji</family></prefer></alias>\
+  <config>|'
+  else cat; fi > "$A/fonts/fonts.conf"
 cp -r "$D/theme/gtk-3.0" "$A/share/themes/RISCOS/"
 cp -r "$D/icons" "$D/mime" "$A/share/"
 cp "$D/schemas/gschemas.compiled" "$A/share/glib-2.0/schemas/"
@@ -169,6 +191,8 @@ riscos-mesa (EGL, OpenGL ES, OSMesa, the GPU library): not included; it's
   (BSD 2-clause, Andrew Youll) through GCCSDK's SOManager module.
 UnixLib (riscos-unixlib-web): the UnixLib licences.
 Mbed TLS (https connections): Apache 2.0 (MbedTLS).
+DejaVu Sans (fonts): the DejaVu/Bitstream Vera licence (fonts.Licence).
+Noto Color Emoji (fonts): SIL Open Font License 1.1 (Emoji).
 
 The LGPL libraries are linked statically. The source and the build
 scripts to relink are available from the author on request.
