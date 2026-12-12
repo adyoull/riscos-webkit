@@ -19435,7 +19435,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserPlaces.h webkitgtk-
 diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserRISCOS.c webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserRISCOS.c
 --- orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserRISCOS.c
 +++ webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserRISCOS.c
-@@ -0,0 +1,402 @@
+@@ -0,0 +1,600 @@
 +/*
 + * BrowserRISCOS: the parts of Strada's front end that are about RISC OS
 + * itself (see BrowserRISCOS.h).
@@ -19830,6 +19830,204 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserRISCOS.c webkitgtk-
 +        g_signal_connect(window, "realize", G_CALLBACK(windowRealized), target);
 +}
 +
++/* ---- The window's own Wimp scroll bars for the page --------------------
++ * riscos-gtk (GDK_RISCOS_SCROLL_BARS, GTKLibs a7fc6cc and later) gives the
++ * window real Wimp scroll bars that show what we say and tell us what the
++ * user did; the work area never moves. The page's own (WebKit's) scroll
++ * bar for the main frame is hidden by a user style sheet; boxes that
++ * scroll inside the page keep theirs. A script in the top frame says when
++ * the page scrolled or changed size (once a frame); we then read the
++ * numbers from the window's shown page and pass them on. The toolbar and
++ * tabs are part of the window but not of the page, so their height is
++ * added to both the total and the visible height: the slider's size and
++ * place come out as the page's. Strada$WimpScroll off: the old look. */
++#ifdef GDK_RISCOS_SCROLL_BARS
++#define SCROLL_WORLD "strada-scroll"
++
++static const char scrollStyle[] =
++    ":root { scrollbar-width: none !important; }"
++    ":root::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }";
++
++static const char scrollScript[] =
++    "(function () {"
++    " var pending = false;"
++    " function tell() { if (pending) return; pending = true;"
++    "  requestAnimationFrame(function () { pending = false;"
++    "   try { window.webkit.messageHandlers.stradaScroll.postMessage(0); } catch (e) {} }); }"
++    " addEventListener('scroll', tell, { passive: true, capture: false });"
++    " addEventListener('resize', tell); addEventListener('load', tell);"
++    " document.addEventListener('DOMContentLoaded', function () { tell();"
++    "  try { new ResizeObserver(tell).observe(document.documentElement); } catch (e) {}"
++    "  try { if (document.body) new ResizeObserver(tell).observe(document.body); } catch (e) {} });"
++    " tell();"
++    "})();";
++
++static const char scrollQuery[] =
++    "(function () { var e = document.scrollingElement || document.documentElement;"
++    " return [window.scrollX, window.scrollY, e ? e.scrollWidth : 0, e ? e.scrollHeight : 0,"
++    " window.innerWidth, window.innerHeight]; })()";
++
++typedef struct {
++    GtkWindow *window;
++    BrowserRISCOSViewFunc activeView;
++    double kx, ky;        /* GDK pixels a CSS pixel, from the last update */
++    int toolbarW, toolbarH; /* the window's size less the page's (GDK pixels) */
++    int wantX, wantY;     /* where the user scrolled to (GDK pixels) */
++    guint scrollIdle, updateIdle;
++    gboolean on;
++} WimpScroll;
++
++static GSList *wimpScrollWindows;
++static gboolean wimpScrollEnabled;
++
++static void gotScrollState(GObject *object, GAsyncResult *result, gpointer data)
++{
++    GtkWindow *window = GTK_WINDOW(data);
++    WimpScroll *ws = g_object_get_data(G_OBJECT(window), "strada-wimp-scroll");
++    GError *error = NULL;
++    JSCValue *value = webkit_web_view_evaluate_javascript_finish(WEBKIT_WEB_VIEW(object), result, &error);
++    if (ws && value && jsc_value_is_array(value) && ws->activeView(window) == WEBKIT_WEB_VIEW(object)) {
++        double v[6];
++        for (int i = 0; i < 6; i++) {
++            JSCValue *item = jsc_value_object_get_property_at_index(value, i);
++            v[i] = item ? jsc_value_to_double(item) : 0;
++            g_clear_object(&item);
++        }
++        GtkWidget *view = GTK_WIDGET(object);
++        int viewW = gtk_widget_get_allocated_width(view), viewH = gtk_widget_get_allocated_height(view);
++        int winW = gtk_widget_get_allocated_width(GTK_WIDGET(window)), winH = gtk_widget_get_allocated_height(GTK_WIDGET(window));
++        GdkWindow *gdkWindow = gtk_widget_get_window(GTK_WIDGET(window));
++        if (gdkWindow && viewW > 0 && viewH > 0 && v[4] > 0 && v[5] > 0) {
++            ws->kx = viewW / v[4];
++            ws->ky = viewH / v[5];
++            ws->toolbarW = MAX(winW - viewW, 0);
++            ws->toolbarH = MAX(winH - viewH, 0);
++            int pageW = (int)(MAX(v[2], v[4]) * ws->kx + 0.5), pageH = (int)(MAX(v[3], v[5]) * ws->ky + 0.5);
++            int x = (int)(v[0] * ws->kx + 0.5), y = (int)(v[1] * ws->ky + 0.5);
++            gdk_riscos_window_set_scroll_state(gdkWindow,
++                ws->toolbarW + pageW, ws->toolbarH + pageH,
++                ws->toolbarW + viewW, ws->toolbarH + viewH, x, y);
++        }
++    }
++    g_clear_object(&value);
++    g_clear_error(&error);
++    g_object_unref(window);
++}
++
++static gboolean updateNow(gpointer data)
++{
++    WimpScroll *ws = data;
++    ws->updateIdle = 0;
++    WebKitWebView *view = ws->on ? ws->activeView(ws->window) : NULL;
++    if (view)
++        webkit_web_view_evaluate_javascript(view, scrollQuery, -1, NULL, NULL, NULL, gotScrollState, g_object_ref(ws->window));
++    return G_SOURCE_REMOVE;
++}
++
++void browser_riscos_wimp_scroll_update(GtkWindow *window)
++{
++    WimpScroll *ws = g_object_get_data(G_OBJECT(window), "strada-wimp-scroll");
++    if (ws && ws->on && !ws->updateIdle)
++        ws->updateIdle = g_idle_add(updateNow, ws);
++}
++
++static gboolean scrollNow(gpointer data)
++{
++    WimpScroll *ws = data;
++    ws->scrollIdle = 0;
++    WebKitWebView *view = ws->activeView(ws->window);
++    if (view && ws->kx > 0 && ws->ky > 0) {
++        char script[160];
++        g_snprintf(script, sizeof(script), "window.scrollTo({ left: %.2f, top: %.2f, behavior: 'instant' })",
++            ws->wantX / ws->kx, ws->wantY / ws->ky);
++        webkit_web_view_evaluate_javascript(view, script, -1, NULL, NULL, NULL, NULL, NULL);
++    }
++    return G_SOURCE_REMOVE;
++}
++
++/* From riscos-gtk's Wimp poll: only note it; the scrolling is done in an idle */
++static void wimpScrolled(GdkWindow *toplevel, int x, int y, gpointer data)
++{
++    WimpScroll *ws = data;
++    ws->wantX = x;
++    ws->wantY = y;
++    if (!ws->scrollIdle)
++        ws->scrollIdle = g_idle_add(scrollNow, ws);
++}
++
++static void wimpScrollRealized(GtkWidget *widget, WimpScroll *ws)
++{
++    GdkWindow *gdkWindow = gtk_widget_get_window(widget);
++    if (!gdkWindow || ws->on)
++        return;
++    gdk_riscos_window_set_scroll_bars(gdkWindow, TRUE, TRUE);
++    gdk_riscos_window_set_scroll_func(gdkWindow, wimpScrolled, ws);
++    ws->on = TRUE;
++    browser_riscos_wimp_scroll_update(ws->window);
++}
++
++static void wimpScrollSizeAllocated(GtkWidget *widget, GdkRectangle *allocation, WimpScroll *ws)
++{
++    browser_riscos_wimp_scroll_update(ws->window);
++}
++
++static void wimpScrollFree(gpointer data)
++{
++    WimpScroll *ws = data;
++    if (ws->scrollIdle)
++        g_source_remove(ws->scrollIdle);
++    if (ws->updateIdle)
++        g_source_remove(ws->updateIdle);
++    wimpScrollWindows = g_slist_remove(wimpScrollWindows, ws);
++    g_free(ws);
++}
++
++static void pageScrolled(WebKitUserContentManager *manager, gpointer message, gpointer data)
++{
++    for (GSList *l = wimpScrollWindows; l; l = l->next)
++        browser_riscos_wimp_scroll_update(((WimpScroll *)l->data)->window);
++}
++
++gboolean browser_riscos_wimp_scroll_init(WebKitUserContentManager *manager)
++{
++    const char *setting = g_getenv("Strada$WimpScroll");
++    wimpScrollEnabled = !setting || g_ascii_strcasecmp(setting, "off");
++    if (!wimpScrollEnabled)
++        return FALSE;
++    WebKitUserStyleSheet *sheet = webkit_user_style_sheet_new(scrollStyle, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
++        WEBKIT_USER_STYLE_LEVEL_USER, NULL, NULL);
++    webkit_user_content_manager_add_style_sheet(manager, sheet);
++    webkit_user_style_sheet_unref(sheet);
++    WebKitUserScript *script = webkit_user_script_new_for_world(scrollScript, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
++        WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, SCROLL_WORLD, NULL, NULL);
++    webkit_user_content_manager_add_script(manager, script);
++    webkit_user_script_unref(script);
++    webkit_user_content_manager_register_script_message_handler_in_world(manager, "stradaScroll", SCROLL_WORLD);
++    g_signal_connect(manager, "script-message-received::stradaScroll", G_CALLBACK(pageScrolled), NULL);
++    return TRUE;
++}
++
++void browser_riscos_wimp_scroll_window(GtkWindow *window, BrowserRISCOSViewFunc activeView)
++{
++    if (!wimpScrollEnabled)
++        return;
++    WimpScroll *ws = g_new0(WimpScroll, 1);
++    ws->window = window;
++    ws->activeView = activeView;
++    g_object_set_data_full(G_OBJECT(window), "strada-wimp-scroll", ws, wimpScrollFree);
++    wimpScrollWindows = g_slist_prepend(wimpScrollWindows, ws);
++    g_signal_connect(window, "size-allocate", G_CALLBACK(wimpScrollSizeAllocated), ws);
++    if (gtk_widget_get_realized(GTK_WIDGET(window)))
++        wimpScrollRealized(GTK_WIDGET(window), ws);
++    else
++        g_signal_connect(window, "realize", G_CALLBACK(wimpScrollRealized), ws);
++}
++#else
++gboolean browser_riscos_wimp_scroll_init(WebKitUserContentManager *manager) { return FALSE; }
++void browser_riscos_wimp_scroll_window(GtkWindow *window, BrowserRISCOSViewFunc activeView) { }
++void browser_riscos_wimp_scroll_update(GtkWindow *window) { }
++#endif
++
 +/* ---- Help --------------------------------------------------------------- */
 +
 +void browser_riscos_show_help(void)
@@ -19841,7 +20039,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserRISCOS.c webkitgtk-
 diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserRISCOS.h webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserRISCOS.h
 --- orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserRISCOS.h
 +++ webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserRISCOS.h
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,57 @@
 +/*
 + * BrowserRISCOS: the parts of Strada's front end that are about RISC OS
 + * itself, following the RISC OS Style Guide (Issue 3, 2015): saving a page
@@ -19884,6 +20082,16 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserRISCOS.h webkitgtk-
 +   window is realized. */
 +typedef void (*BrowserRISCOSOpenFunc)(GtkWindow *window, const char *address);
 +void browser_riscos_take_drops(GtkWindow *window, BrowserRISCOSOpenFunc openAddress);
++
++/* The window's own Wimp scroll bars scroll the page (riscos-gtk's
++   program-driven scroll bars); WebKit's for the page itself are hidden.
++   init once, with the shared content manager (FALSE if Strada$WimpScroll is
++   off); window for each browser window, with how to find the page it shows;
++   update when that changes (another tab, a new page). */
++typedef WebKitWebView *(*BrowserRISCOSViewFunc)(GtkWindow *window);
++gboolean browser_riscos_wimp_scroll_init(WebKitUserContentManager *manager);
++void browser_riscos_wimp_scroll_window(GtkWindow *window, BrowserRISCOSViewFunc activeView);
++void browser_riscos_wimp_scroll_update(GtkWindow *window);
 +
 +/* !Help (F1, and the icon bar's Help) */
 +void browser_riscos_show_help(void);
@@ -20685,8 +20893,8 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
 +       all selected, ready to be typed over */
 +    gtk_editable_select_region(GTK_EDITABLE(BROWSER_WINDOW(userData)->uriEntry), 0, -1);
 +#endif
- }
- 
++}
++
 +#ifdef __riscos__
 +/* riscos: the RISC OS ways in (BrowserRISCOS.c) */
 +/* A Save box chosen from a Wimp menu opens once the menu has gone (a
@@ -20698,8 +20906,8 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
 +    browser_riscos_save_page(GTK_WINDOW(window), browser_tab_get_web_view(window->activeTab), asText);
 +    g_object_unref(window);
 +    return G_SOURCE_REMOVE;
-+}
-+
+ }
+ 
 +static void savePageCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
 +{
 +    g_object_set_data(G_OBJECT(userData), "strada-save-as-text", GINT_TO_POINTER(FALSE));
@@ -20861,7 +21069,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  #endif
  
          break;
-@@ -1254,6 +1659,342 @@
+@@ -1254,6 +1659,351 @@
  #endif
  }
  
@@ -21201,20 +21409,30 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
 +}
 +#endif
 +
++#ifdef __riscos__
++/* riscos: the page the Wimp scroll bars are for (BrowserRISCOS.c) */
++static WebKitWebView *activeWebViewOf(GtkWindow *window)
++{
++    BrowserTab *tab = BROWSER_WINDOW(window)->activeTab;
++    return tab ? browser_tab_get_web_view(tab) : NULL;
++}
++#endif
++
  static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint tabIndex, BrowserWindow *window)
  {
      if (window->activeTab == tab)
-@@ -1274,6 +2015,9 @@
+@@ -1274,6 +2024,10 @@
      }
  
      window->activeTab = tab;
 +#ifdef __riscos__
 +    browserWindowPutToolbarInTab(window, tab);
++    browser_riscos_wimp_scroll_update(GTK_WINDOW(window));
 +#endif
  
      WebKitWebView *webView = browser_tab_get_web_view(window->activeTab);
      if (webkit_web_view_is_editable(webView)) {
-@@ -1296,6 +2040,11 @@
+@@ -1296,6 +2050,11 @@
      g_signal_connect(webView, "load-failed", G_CALLBACK(webViewLoadFailed), window);
      g_signal_connect(webView, "decide-policy", G_CALLBACK(webViewDecidePolicy), window);
      g_signal_connect(webView, "mouse-target-changed", G_CALLBACK(webViewMouseTargetChanged), window);
@@ -21226,7 +21444,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
      g_signal_connect(webView, "notify::zoom-level", G_CALLBACK(webViewZoomLevelChanged), window);
      g_signal_connect(webView, "notify::favicon", G_CALLBACK(faviconChanged), window);
      g_signal_connect(webView, "enter-fullscreen", G_CALLBACK(webViewEnterFullScreen), window);
-@@ -1317,7 +2066,12 @@
+@@ -1317,7 +2076,12 @@
  
  static void browserWindowTabAddedOrRemoved(GtkNotebook *notebook, BrowserTab *tab, guint tabIndex, BrowserWindow *window)
  {
@@ -21239,7 +21457,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  }
  
  static void browserWindowBuildPopoverMenu(BrowserWindow *window, GtkWidget *parent)
-@@ -1345,11 +2099,47 @@
+@@ -1345,11 +2109,47 @@
      g_object_unref(sectionItem);
      g_object_unref(section);
  
@@ -21287,7 +21505,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
      g_menu_append_section(menu, NULL, G_MENU_MODEL(section));
      g_object_unref(section);
  
-@@ -1362,8 +2152,12 @@
+@@ -1362,8 +2162,12 @@
      g_object_unref(menu);
  
      gtk_menu_button_set_popover(GTK_MENU_BUTTON(parent), popover);
@@ -21300,7 +21518,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  static const GActionEntry actions[] = {
      { "reload", reloadPage, NULL, NULL, NULL, { 0 } },
      { "reload-no-cache", reloadPageIgnoringCache, NULL, NULL, NULL, { 0 } },
-@@ -1379,34 +2173,169 @@
+@@ -1379,34 +2183,169 @@
      { "zoom-out", zoomOutCallback, NULL, NULL, NULL, { 0 } },
      { "zoom-default", defaultZoomCallback, NULL, NULL, NULL, { 0 } },
      { "find", searchCallback, NULL, NULL, NULL, { 0 } },
@@ -21471,7 +21689,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  #else
      gtk_style_context_add_class(gtk_widget_get_style_context(navigationBox), GTK_STYLE_CLASS_LINKED);
  #endif
-@@ -1434,8 +2363,21 @@
+@@ -1434,8 +2373,21 @@
      gtk_widget_show(navigationBox);
  #endif
  
@@ -21493,7 +21711,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  
      window->uriEntry = gtk_entry_new();
      gtk_widget_set_halign(window->uriEntry, GTK_ALIGN_FILL);
-@@ -1443,6 +2385,11 @@
+@@ -1443,6 +2395,11 @@
      g_signal_connect_swapped(window->uriEntry, "activate", G_CALLBACK(activateUriEntryCallback), (gpointer)window);
      gtk_entry_set_icon_activatable(GTK_ENTRY(window->uriEntry), GTK_ENTRY_ICON_PRIMARY, FALSE);
      updateUriEntryIcon(window);
@@ -21505,7 +21723,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  #if GTK_CHECK_VERSION(3, 98, 5)
      gtk_box_append(GTK_BOX(toolbar), window->uriEntry);
  #else
-@@ -1450,9 +2397,22 @@
+@@ -1450,9 +2407,22 @@
      gtk_widget_show(window->uriEntry);
  #endif
  
@@ -21528,7 +21746,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
      browserWindowBuildPopoverMenu(window, button);
  
      GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-@@ -1470,6 +2430,24 @@
+@@ -1470,6 +2440,25 @@
      g_signal_connect(window->notebook, "page-removed", G_CALLBACK(browserWindowTabAddedOrRemoved), window);
      gtk_notebook_set_show_tabs(GTK_NOTEBOOK(window->notebook), FALSE);
      gtk_notebook_set_show_border(GTK_NOTEBOOK(window->notebook), FALSE);
@@ -21548,12 +21766,13 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
 +        g_signal_connect(window, "button-press-event", G_CALLBACK(browserWindowMenuClick), NULL);
 +        window->closedTabs = g_ptr_array_new_with_free_func(g_free);
 +        browser_riscos_take_drops(GTK_WINDOW(window), openDroppedAddress);
++        browser_riscos_wimp_scroll_window(GTK_WINDOW(window), activeWebViewOf);
 +    }
 +#endif
  #if GTK_CHECK_VERSION(3, 98, 5)
      gtk_box_append(GTK_BOX(window->mainBox), window->notebook);
      gtk_window_set_child(GTK_WINDOW(window), vbox);
-@@ -1584,6 +2562,10 @@
+@@ -1584,6 +2573,10 @@
      gtk_notebook_append_page(GTK_NOTEBOOK(window->notebook), tab, browser_tab_get_title_widget(BROWSER_TAB(tab)));
  #if GTK_CHECK_VERSION(3, 98, 5)
      g_object_set(gtk_notebook_get_page(GTK_NOTEBOOK(window->notebook), tab), "tab-expand", TRUE, NULL);
@@ -21564,7 +21783,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserWindow.c webkitgtk-
  #else
      gtk_container_child_set(GTK_CONTAINER(window->notebook), tab, "tab-expand", TRUE, NULL);
  #endif
-@@ -1598,6 +2580,17 @@
+@@ -1598,6 +2591,17 @@
      browser_tab_load_uri(window->activeTab, uri);
  }
  
@@ -22033,7 +22252,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
      if (cookiesFile && !webkit_web_context_is_ephemeral(webContext)) {
          WebKitCookieManager *cookieManager = webkit_web_context_get_cookie_manager(webContext);
          WebKitCookiePersistentStorage storageType = g_str_has_suffix(cookiesFile, ".txt") ? WEBKIT_COOKIE_PERSISTENT_STORAGE_TEXT : WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE;
-@@ -895,6 +1183,12 @@
+@@ -895,6 +1183,14 @@
      webkit_web_context_register_uri_scheme(webContext, BROWSER_ABOUT_SCHEME, (WebKitURISchemeRequestCallback)aboutURISchemeRequestCallback, NULL, NULL);
  
      WebKitUserContentManager *userContentManager = webkit_user_content_manager_new();
@@ -22042,11 +22261,13 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
 +    browser_passwords_init(userContentManager);
 +    /* riscos: adverts and trackers blocked; YouTube in its embedded player */
 +    browser_blocker_init(userContentManager);
++    /* riscos: the window's own Wimp scroll bars scroll the page */
++    browser_riscos_wimp_scroll_init(userContentManager);
 +#endif
      WebKitWebsiteDataManager *dataManager;
  #if GTK_CHECK_VERSION(3, 98, 0)
      dataManager = webkit_network_session_get_website_data_manager(networkSession);
-@@ -945,6 +1239,24 @@
+@@ -945,6 +1241,24 @@
          browser_window_set_background_color(mainWindow, backgroundColor);
  
      GtkWidget *firstTab = NULL;
@@ -22071,7 +22292,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
      if (uriArguments) {
          int i;
  
-@@ -964,6 +1276,13 @@
+@@ -964,6 +1278,13 @@
          firstTab = GTK_WIDGET(webView);
  
          if (!editorMode) {
@@ -22085,7 +22306,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
              if (sessionFile)
                  browser_window_load_session(mainWindow, sessionFile);
              else if (!automationMode) {
-@@ -984,10 +1303,324 @@
+@@ -984,10 +1305,324 @@
  
      gtk_widget_grab_focus(firstTab);
      gtk_widget_show(GTK_WIDGET(mainWindow));
@@ -22410,7 +22631,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
  #if ENABLE_DEVELOPER_MODE
      g_setenv("WEBKIT_INJECTED_BUNDLE_PATH", WEBKIT_INJECTED_BUNDLE_PATH, FALSE);
  #endif
-@@ -996,6 +1629,12 @@
+@@ -996,6 +1631,12 @@
      gtk_init();
  #else
      gtk_init(&argc, &argv);
@@ -22423,7 +22644,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
  #endif
  
      GOptionContext *context = g_option_context_new(NULL);
-@@ -1003,14 +1642,69 @@
+@@ -1003,14 +1644,69 @@
  #if !GTK_CHECK_VERSION(3, 98, 0)
      g_option_context_add_group(context, gtk_get_option_group(TRUE));
  #endif
@@ -22494,7 +22715,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
  
      if (!addSettingsGroupToContext(context, webkitSettings))
          g_clear_object(&webkitSettings);
-@@ -1058,7 +1752,14 @@
+@@ -1058,7 +1754,14 @@
          return 0;
      }
  
