@@ -7029,7 +7029,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
-@@ -0,0 +1,1709 @@
+@@ -0,0 +1,1730 @@
 +/*
 + * Copyright (C) 2026 Andrew Youll
 + *
@@ -7080,6 +7080,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +#include <stdio.h>
 +#include <stdlib.h>
 +#include <string.h>
++#include <strings.h>
 +#include <wtf/Lock.h>
 +#include <wtf/MainThread.h>
 +#include <wtf/Seconds.h>
@@ -7093,6 +7094,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +#include <libavutil/dict.h>
 +#include <libavutil/mem.h>
 +}
++
++namespace WTF { WTF_EXPORT_PRIVATE int riscosMWCWorkers(); } // NumberOfCores.cpp
 +
 +namespace WebCore {
 +void riscosReelUseCores(); // MediaPlayerPrivateReel.cpp
@@ -7961,6 +7964,21 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    return maximum;
 +}
 +
++// AV1 (0.0.0.209, opt-in): reelcore decodes it with dav1d on the
++// processor, which keeps up only with MWC's worker cores to share the work
++// and at no more than 1280x720. *Set MiniBrowser$AV1 on to offer it; never
++// without worker cores. Sites are told it isn't smooth or power-efficient
++// (decodingInfo), so where they offer H.264 too (the VideoCore's) they
++// should keep to that.
++static bool reelAV1Offered()
++{
++    static bool offered = [] {
++        const char* value = getenv("MiniBrowser$AV1");
++        return value && !strcasecmp(value, "on") && WTF::riscosMWCWorkers() > 0;
++    }();
++    return offered;
++}
++
 +MediaPlayer::SupportsType MediaPlayerPrivateReelMSE::supportsType(const MediaEngineSupportParameters& parameters)
 +{
 +    if (!parameters.isMediaSource)
@@ -7979,7 +7997,10 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/MediaPlaye
 +    if (codecs.isEmpty())
 +        return MediaPlayer::SupportsType::MayBeSupported;
 +    for (auto& codec : codecs) {
-+        bool video = codec.startsWith("avc1"_s) || codec.startsWith("avc3"_s);
++        bool av1 = codec.startsWith("av01"_s) && reelAV1Offered();
++        if (av1 && (number("width"_s) > 1280 || number("height"_s) > 720))
++            return MediaPlayer::SupportsType::IsNotSupported;
++        bool video = codec.startsWith("avc1"_s) || codec.startsWith("avc3"_s) || av1;
 +        bool audio = codec.startsWith("mp4a.40"_s) || codec == "mp4a"_s;
 +        if (!video && !audio)
 +            return MediaPlayer::SupportsType::IsNotSupported;
@@ -24283,7 +24304,27 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
      m_committedBuffer = nullptr;
  
      if (m_gdkGLContext && m_gdkGLContext.get() == gdk_gl_context_get_current())
-@@ -789,13 +914,369 @@
+@@ -768,6 +893,19 @@
+ 
+         if (RefPtr legacyMainFrameProcess = m_legacyMainFrameProcess.get())
+             legacyMainFrameProcess->removeMessageReceiver(Messages::AcceleratedBackingStore::messageReceiverName(), m_surfaceID);
++#if OS(RISCOS)
++        // riscos: the old surface's video (its web task may be suspended
++        // with the page cached, and never say it's gone): taken down, else
++        // its overlay or GPU picture stayed over the next page
++        if (m_riscosVideoOverlay)
++            m_riscosVideoOverlay->destroy();
++        if (m_riscosVideoGPU) {
++            WebCore::IntRect was = m_riscosVideoGPU->shown() ? m_riscosVideoGPU->clip() : WebCore::IntRect();
++            m_riscosVideoGPU = nullptr;
++            m_riscosVideoHidePending = false;
++            riscosVideoChanged(was);
++        }
++#endif
+     }
+ 
+     m_surfaceID = context.contextID;
+@@ -789,13 +927,369 @@
      m_pendingBuffer->didUpdateContents(m_committedBuffer.get(), m_pendingDamageRects);
      m_pendingDamageRects = { };
  
@@ -24294,11 +24335,11 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +#endif
          m_committedBuffer->release();
 +    }
- 
-     m_committedBuffer = WTF::move(m_pendingBuffer);
-     return true;
- }
- 
++
++    m_committedBuffer = WTF::move(m_pendingBuffer);
++    return true;
++}
++
 +#if OS(RISCOS)
 +// riscos: each new frame is shown by GDK straight from the shared memory the
 +// web task drew it in (riscos-gtk 3.24.52-27): GDK copies it into screen
@@ -24356,12 +24397,12 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +        }
 +        return false;
 +    }
-+
+ 
 +    // the buffer's cairo surface isn't made: GDK reads its pixels itself
 +    RefPtr<Buffer> previous = m_committedBuffer;
 +    Rects damage = WTF::move(m_pendingDamageRects);
 +    m_pendingDamageRects = { };
-+    m_committedBuffer = WTF::move(m_pendingBuffer);
+     m_committedBuffer = WTF::move(m_pendingBuffer);
 +
 +    int width = m_committedBuffer->riscosSize().width();
 +    int height = m_committedBuffer->riscosSize().height();
@@ -24440,9 +24481,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
 +        }
 +    }
 +    frameDone();
-+    return true;
-+}
-+
+     return true;
+ }
+ 
 +RISCOSVideoOverlay& AcceleratedBackingStore::riscosVideoOverlay()
 +{
 +    if (!m_riscosVideoOverlay) {
@@ -24654,7 +24695,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/UIProcess/gtk/AcceleratedBackingSt
  #if USE(GTK4)
  bool AcceleratedBackingStore::snapshot(GtkSnapshot* gtkSnapshot)
  {
-@@ -812,6 +1293,11 @@
+@@ -812,6 +1306,11 @@
  #else
  bool AcceleratedBackingStore::paint(cairo_t* cr, const IntRect& clipRect)
  {
@@ -24732,7 +24773,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/texmap/coordina
 diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserBlocker.c webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserBlocker.c
 --- orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserBlocker.c
 +++ webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserBlocker.c
-@@ -0,0 +1,385 @@
+@@ -0,0 +1,391 @@
 +/*
 + * BrowserBlocker: Strada's built-in blocker, and which YouTube site is used.
 + *
@@ -25063,7 +25104,13 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/BrowserBlocker.c webkitgtk
 +    gboolean hasApp = params && g_hash_table_lookup(params, "app");
 +    gboolean mobileHost = host && !g_ascii_strcasecmp(host, "m.youtube.com");
 +    gboolean desktopHost = host && (!g_ascii_strcasecmp(host, "www.youtube.com") || !g_ascii_strcasecmp(host, "youtube.com"));
-+    if (path && !hasApp && youtubePage(path) && (mobileHost || (desktopHost && !desktopPersisted))) {
++    /* 0.0.0.209: www.youtube.com is left alone. Sending its first page of
++       the session to ...&app=desktop&persist_app=1 lost a typed watch
++       address: YouTube answered that with its home page (seen on the Pi,
++       0.0.0.208). Only a page sent to m.youtube.com comes back, asking
++       YouTube to forget the mobile choice. */
++    (void)desktopHost;
++    if (path && !hasApp && youtubePage(path) && mobileHost) {
 +        desktop = g_strdup_printf("https://www.youtube.com%s?%s%sapp=desktop&persist_app=1%s%s", path,
 +            query && *query ? query : "", query && *query ? "&" : "",
 +            fragment ? "#" : "", fragment ? fragment : "");
@@ -25904,7 +25951,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/SourcesGTK.txt webkitgtk-2.52.6/So
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.h webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.h
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.h
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.h
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,182 @@
 +/*
 + * riscos: a playing video shown through a hardware overlay (the VideoOverlay
 + * module, as Reel does), not drawn into the page.
@@ -26041,6 +26088,8 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverla
 +
 +    ReelOverlayState& state() { return m_state.get(); }
 +    bool active() const { return m_active; }
++    // its video wasn't drawn by the last composites: hidden (ReelOverlay.cpp)
++    void stopIfNotDrawn();
 +
 +    // The current frame through the overlay: true if it went there; false
 +    // means the caller gives it to the compositor (the overlay is hidden)
@@ -26088,7 +26137,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverla
 diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.cpp webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.cpp
 --- orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.cpp
 +++ webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverlay.cpp
-@@ -0,0 +1,344 @@
+@@ -0,0 +1,401 @@
 +/*
 + * riscos: a playing video shown through a hardware overlay (ReelOverlay.h).
 + *
@@ -26100,6 +26149,10 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverla
 +#if USE(REEL)
 +
 +#include "StradaIPC.h"
++#include <wtf/HashSet.h>
++#include <wtf/Lock.h>
++#include <wtf/MainThread.h>
++#include <wtf/NeverDestroyed.h>
 +#include <reelcore.h>
 +#include <stdio.h>
 +#include <stdlib.h>
@@ -26118,6 +26171,19 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverla
 +static std::atomic<bool> s_underDesktop { false };
 +static std::atomic<uint32_t> s_keyColour { 0x080008 };
 +static ReelOverlaySink* s_sink;
++
++// The routes whose frames go to the overlay now (main thread adds and
++// removes; the compositor thread looks), so that a video that stops being
++// drawn without the player hearing of it - its page went into the back/
++// forward cache, or the next page replaced it while it was paused - has
++// its overlay (or GPU picture) taken down: before, the picture stayed on
++// the screen over the next page (Octane after YouTube, 0.0.0.208).
++static Lock s_activeRoutesLock;
++static HashSet<ReelOverlayRoute*>& activeRoutes() WTF_REQUIRES_LOCK(s_activeRoutesLock)
++{
++    static NeverDestroyed<HashSet<ReelOverlayRoute*>> routes;
++    return routes.get();
++}
 +
 +static bool overlayWanted()
 +{
@@ -26139,7 +26205,29 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverla
 +
 +void reelOverlayCompositeDone()
 +{
-+    s_compositeSerial++;
++    uint64_t serial = ++s_compositeSerial;
++    // (compositor thread) a route whose video the last two composites
++    // didn't draw: stop it on the main thread, if it's still there then
++    Vector<ReelOverlayRoute*> stale;
++    {
++        Locker locker { s_activeRoutesLock };
++        for (auto* route : activeRoutes()) {
++            if (route->state().placement().composite + 2 < serial)
++                stale.append(route);
++        }
++    }
++    if (stale.isEmpty())
++        return;
++    callOnMainThread([stale = WTF::move(stale)] {
++        for (auto* route : stale) {
++            {
++                Locker locker { s_activeRoutesLock };
++                if (!activeRoutes().contains(route))
++                    continue;
++            }
++            route->stopIfNotDrawn();
++        }
++    });
 +}
 +
 +uint64_t reelOverlayCompositeSerial()
@@ -26263,11 +26351,25 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverla
 +    return false;
 +}
 +
++void ReelOverlayRoute::stopIfNotDrawn()
++{
++    ReelOverlayState::Placement placement = m_state->placement();
++    if (m_active && placement.composite + 2 < reelOverlayCompositeSerial()) {
++        if (overlayLogging())
++            fprintf(stderr, "Overlay: the video isn't in the page any more\n");
++        stop();
++    }
++}
++
 +void ReelOverlayRoute::stop()
 +{
 +    if (!m_active)
 +        return;
 +    m_active = false;
++    {
++        Locker locker { s_activeRoutesLock };
++        activeRoutes().remove(this);
++    }
 +    m_state->overlayActive = false;
 +    if (s_sink)
 +        s_sink->hide();
@@ -26419,6 +26521,10 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/platform/graphics/reel/ReelOverla
 +    }
 +    if (!m_active) {
 +        m_active = true;
++        {
++            Locker locker { s_activeRoutesLock };
++            activeRoutes().add(this);
++        }
 +        m_state->overlayActive = true;
 +        m_needsRepaint = underDesktop;
 +        if (overlayLogging())
