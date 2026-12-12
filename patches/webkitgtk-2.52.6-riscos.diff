@@ -22665,7 +22665,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
  #endif
  
      GOptionContext *context = g_option_context_new(NULL);
-@@ -1003,14 +1644,69 @@
+@@ -1003,14 +1644,84 @@
  #if !GTK_CHECK_VERSION(3, 98, 0)
      g_option_context_add_group(context, gtk_get_option_group(TRUE));
  #endif
@@ -22704,6 +22704,21 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
 +            : WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER);
 +        g_printerr("GPU: %s\n", gpu == 2 ? "every page is put together by the GPU" : gpu == 1 ? "pages that ask for layers are put together by the GPU" : "not used (MiniBrowser$GPU off, or no RISC3D driver): pages are painted by the processor");
 +    }
++    /* riscos: no back/forward cache unless *Set Strada$PageCache on. With
++       it, the page left behind on a move to another site keeps its web
++       content task (suspended, for a quick Back): Wikipedia, then YouTube,
++       then the BBC made three web content tasks besides the browser and
++       network ones, and the third couldn't start ("Unable to allocate
++       logical address space": each task's heap and mmap areas hold their
++       maxima of RISC OS's dynamic area space). The old task now goes once
++       the new page has taken over; Back loads the page again. */
++    {
++        const char *pageCache = getenv("Strada$PageCache");
++        gboolean on = pageCache && !g_ascii_strcasecmp(pageCache, "on");
++        webkit_settings_set_enable_page_cache(webkitSettings, on);
++        if (on)
++            g_printerr("Back/forward cache: on (Strada$PageCache)\n");
++    }
 +    /* riscos: the person's Choices (text size, pictures, JavaScript, pop-ups) */
 +    browser_choices_init(webkitSettings);
 +    /* riscos: RTCPeerConnection and data channels (libdatachannel), in the
@@ -22736,7 +22751,7 @@ diff -ruN orig/webkitgtk-2.52.6/Tools/MiniBrowser/gtk/main.c webkitgtk-2.52.6/To
  
      if (!addSettingsGroupToContext(context, webkitSettings))
          g_clear_object(&webkitSettings);
-@@ -1058,7 +1754,14 @@
+@@ -1058,7 +1769,14 @@
          return 0;
      }
  
