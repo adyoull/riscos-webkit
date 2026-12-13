@@ -27,6 +27,9 @@ if [ "${MEDIA:-0}" = 1 ]; then B=$B-media; REEL_DEVKIT=${REEL_DEVKIT:-$WORK/ffmp
 if [ "${WEBRTC:-0}" = 1 ]; then B=$B-rtc; fi
 if [ "${NEON:-0}" = 1 ]; then B=$B-neon; fi
 if [ "${WASM:-0}" = 1 ]; then B=$B-wasm; fi
+# BUILD_DIR: another build folder (link-split.sh's too); SHOWN_WEBKIT_VERSION: the
+# WebKitGTK version !Help and the Info box give, if not the sources' one
+[ -n "${BUILD_DIR:-}" ] && B=$BUILD_DIR
 D=$GTK_SDK/share/riscos-gtk
 ELF2AIF=$UNIXLIB_WEB/tools/elf2aif/elf2aif
 PTHTICKER=$UNIXLIB_WEB/build/work/build/pthticker
@@ -113,7 +116,7 @@ slot=$(( (size + 4 * 1024 * 1024 + 1023) / 1024 ))
 # The application's own files (@SLOT@, @VERSION@, @WEBKIT_VERSION@ filled
 # in; lines starting @MIXED@ are for the hybrid build only)
 for f in package/minibrowser/app/*; do
-  sed -e "s/@SLOT@/$slot/g" -e "s/@VERSION@/$VERSION/g" -e "s/@WEBKIT_VERSION@/$WEBKIT_VERSION/g" \
+  sed -e "s/@SLOT@/$slot/g" -e "s/@VERSION@/$VERSION/g" -e "s/@WEBKIT_VERSION@/${SHOWN_WEBKIT_VERSION:-$WEBKIT_VERSION}/g" \
       -e "$([ -n "$MIXEDRUN" ] && echo '/^@MIXED@/d' || echo 's/^@MIXED@//')" \
       "$f" > "$A/$(basename "$f")"
 done
@@ -177,7 +180,7 @@ cat > "$A/Licences/ReadMe,fff" <<EOT
 Strada $VERSION for RISC OS: what's in it, and its licences
 ===========================================================
 
-WebKitGTK $WEBKIT_VERSION (WebKit, WebCore, JavaScriptCore, MiniBrowser):
+WebKitGTK ${SHOWN_WEBKIT_VERSION:-$WEBKIT_VERSION} (WebKit, WebCore, JavaScriptCore, MiniBrowser):
   LGPL 2.1 (WebKitLGPL) and BSD (WebKitBSD), as each file says.
 GTK 3, GLib, pango, cairo, pixman, gdk-pixbuf, ATK, HarfBuzz, fontconfig,
   FreeType, libepoxy (riscos-gtk): LGPL 2.1 (GTK-LGPL) or MIT/FreeType

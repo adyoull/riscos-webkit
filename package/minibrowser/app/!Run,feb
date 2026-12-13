@@ -11,8 +11,10 @@ Set Strada$Version @VERSION@
 IconSprites <MiniBrowser$Dir>.!Sprites
 RMEnsure SharedUnixLibrary 1.16 IfThere System:Modules.SharedULib Then RMLoad System:Modules.SharedULib
 RMEnsure SharedUnixLibrary 1.16 Error Strada needs SharedUnixLibrary 1.16 or later. Install it with PackMan.
-RMEnsure ARMEABISupport 0 IfThere System:Modules.ARMEABISupport Then RMLoad System:Modules.ARMEABISupport
-RMEnsure ARMEABISupport 0 Error Strada needs the ARMEABISupport module. Install it with PackMan.
+| ARMEABISupport 1.08: 1.03 (on an i.MX6, 13 Dec) stopped the browser
+| task with a data abort as it started
+RMEnsure ARMEABISupport 1.08 IfThere System:Modules.ARMEABISupport Then RMLoad System:Modules.ARMEABISupport
+RMEnsure ARMEABISupport 1.08 Error Strada needs ARMEABISupport 1.08 or later. Update it with PackMan, then restart the computer.
 | The thread ticker built with this program's UnixLib (interface 2)
 RMEnsure PThreadTicker 0.03 RMLoad <MiniBrowser$Dir>.PThrTicker
 RMEnsure PThreadTicker 0.03 Error Strada needs PThreadTicker 0.03 or later.
