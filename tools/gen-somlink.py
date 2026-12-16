@@ -65,5 +65,8 @@ with open(os.path.join(outdir, 'somlink-stubs.S'), 'w') as f:
         f.write('\t.word\t.Ln%d\n' % i)
     for i, n in enumerate(calls):
         f.write('.Ln%d:\t.asciz\t"%s"\n' % (i, n))
-    f.write('\t.global somlink_nslots\nsomlink_nslots:\t.word\t%d\n' % len(calls))
+    # aligned: after the names it fell on an odd address, read with an
+    # unaligned LDR, which faults where alignment exceptions are on (the
+    # i.MX6's RISC OS, 0.0.0.228: "abort on data transfer" at start)
+    f.write('\t.balign\t4\n\t.global somlink_nslots\nsomlink_nslots:\t.word\t%d\n' % len(calls))
 print('%d imports (%d weak), %d stubs' % (len(imports), sum(1 for b in imports.values() if b == 'WEAK'), len(calls)), file=sys.stderr)
