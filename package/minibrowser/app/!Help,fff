@@ -105,7 +105,11 @@ Needs: RISC OS 5 on ARMv7 (Pi 2 and later), a 16 or 32 bpp screen mode,
 from PackMan: SharedUnixLibrary, ARMEABISupport (1.08 or later), CryptRandom, and
 riscos-mesa's !MesaLibs 20.3.5-26 or later in !Boot.Resources (from
 0.0.0.102: OpenGL is no longer inside Strada; every program using
-!MesaLibs shares one copy). With !RISC3D and a GPU driver (a Pi 4),
-pages that use layers are put together by the GPU; otherwise in software.
+!MesaLibs shares one copy). With !RISC3D and a GPU driver (V3DRender on
+a Pi 4; EtnaRender 0.17 and !MesaLibs 20.3.5-29 on an i.MX6), pages that
+use layers are put together by the GPU; otherwise in software.
+Video is decoded by the hardware where there is a decoder: the Pi's
+VideoCore (H.264) and HEVC block, and the i.MX6's VPU (H.264, with
+!VPUFirmware from the Reel package); otherwise on the ARM.
 
 Licences: see the Licences folder (its ReadMe lists them).

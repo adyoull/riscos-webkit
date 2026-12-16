@@ -44,7 +44,7 @@ if [ "${MEDIA:-0}" = 1 ]; then
   mkdir -p "$WORK"
   NOSDL=$WORK/reel-sdl-none.o
   [ "$NOSDL" -nt build/reel/sdl-none.c ] || arm-riscos-gnueabihf-gcc -O2 -c build/reel/sdl-none.c -o "$NOSDL" || exit 1
-  MEDIA_LIBS="$NOSDL -L$REEL_DEVKIT/lib -lreelcore -lavformat -lavfilter -lavcodec -lpostproc -lswscale -lswresample -lavutil -lvcdec -lhevcdec -ldav1d -lopus -lvorbisenc -lvorbis -logg -lmp3lame -lx264 -lz"
+  MEDIA_LIBS="$NOSDL -L$REEL_DEVKIT/lib -lreelcore -lavformat -lavfilter -lavcodec -lpostproc -lswscale -lswresample -lavutil -lhwvideo -lhevcdec -lvcdec -ldav1d -lopus -lvorbisenc -lvorbis -logg -lmp3lame -lx264 -lz"
 fi
 # WEBRTC=1 (with MEDIA=1): RTCPeerConnection and data channels by
 # libdatachannel (build/build-webrtc-deps.sh: Mbed TLS, libjuice, usrsctp,
