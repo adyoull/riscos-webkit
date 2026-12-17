@@ -603,8 +603,8 @@ with the new GTK too).
     (DrawingAreaCoordinatedGraphics.cpp; `WEBKIT_NO_UPDATE_REUSE=1` for
     the old way).
   - **The receiving task is woken** with a Wimp message
-    (Message_StradaWake, &5E6C0: provisional, not allocated; only ever
-    sent to Strada's own tasks) instead of sleeping out its 2 cs
+    (Message_StradaWake, &5B100: the base of StradaIPC's SWI chunk,
+    allocated by ROOL on 17 Dec 2026; only ever sent to Strada's own tasks) instead of sleeping out its 2 cs
     (ConnectionUnix.cpp; `WEBKIT_NO_WAKE=1`). Worth about 10% on frames.
     Polling the Wimp straight after sending as well made fetches much
     slower (52 to 90 ms) and was taken out.

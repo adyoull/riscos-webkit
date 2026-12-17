@@ -34,7 +34,7 @@ RMEnsure SOManager 3.04 IfThere <MesaLibs$Dir>.SharedLibs.SOManager Then RMLoad 
 RMEnsure SOManager 3.04 Error Strada needs SOManager 3.04 or later (in !SharedLibs, or !MesaLibs 20.3.5-26).
 | Video frames from the web task straight into the overlay, and waking
 | (optional: without it frames go through the browser task as before)
-RMEnsure StradaIPC 0.01 X RMLoad <MiniBrowser$Dir>.StradaIPC
+RMEnsure StradaIPC 0.02 X RMLoad <MiniBrowser$Dir>.StradaIPC
 | Random numbers for libgcrypt (/dev/urandom)
 RMEnsure CryptRandom 0 IfThere System:Modules.CryptRand Then RMLoad System:Modules.CryptRand
 RMEnsure CryptRandom 0 Error Strada needs the CryptRandom module. Install it with PackMan.

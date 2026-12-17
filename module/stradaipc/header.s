@@ -5,10 +5,11 @@
 @ Position independent: everything is an offset from module_base; build.sh
 @ refuses absolute relocations (TestAgent's pattern).
 @
-@ SWI chunk &5E6C0 is PROVISIONAL, NOT ALLOCATED: ask ROOL before any
-@ release. Programs find the SWIs by name (OS_SWINumberFromString), so the
-@ chunk can change without changing them. The module won't start if
-@ another module already has the chunk.
+@ SWI chunk &5B100 (prefix StradaIPC) and error block &824300 were
+@ allocated by ROOL on 17 Dec 2026, with the names Strada (AppName) and
+@ StradaIPC (ModName, StarComm). Before that it used &5E6C0 (provisional).
+@ Programs find the SWIs by name (OS_SWINumberFromString). The module won't
+@ start if another module already has the chunk.
 @
 @ Copyright (c) 2026 Andrew Youll. BSD-2-Clause, as WebKit.
 
@@ -24,7 +25,7 @@ module_base:
         .word   title - module_base
         .word   help - module_base
         .word   cmd_table - module_base
-        .word   0x5E6C0                         @ SWI chunk (PROVISIONAL)
+        .word   0x5B100                         @ SWI chunk (ROOL, 17 Dec 2026)
         .word   swi_veneer - module_base        @ SWI handler
         .word   swi_names - module_base         @ SWI decoding table
         .word   0                               @ SWI decoding code
@@ -32,7 +33,7 @@ module_base:
         .word   flags - module_base
 
 title:  .asciz  "StradaIPC"
-help:   .asciz  "StradaIPC\t0.01 (25 Nov 2026) Strada's tasks: video frames and waking"
+help:   .asciz  "StradaIPC\t0.02 (17 Dec 2026) Strada's tasks: video frames and waking"
         .balign 4
 flags:  .word   1                               @ 32-bit compatible
 

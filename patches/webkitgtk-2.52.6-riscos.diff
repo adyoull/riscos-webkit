@@ -13730,9 +13730,9 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/Platform/IPC/glib/ConnectionGLib.c
 +// (Polling the Wimp straight after sending, so that the other task starts
 +// sooner, was tried too: frames gained nothing and a fetch's round trip
 +// went from 52 to 90 ms, from the extra changes of task.)
-+// The number is provisional: it has not been allocated by RISC OS Open.
++// &5B100 is StradaIPC's SWI chunk (ROOL, 17 Dec 2026); its base is used as a message.
 +// It is only ever sent to Strada's own tasks, never broadcast.
-+static constexpr int messageStradaWake = 0x5E6C0;
++static constexpr int messageStradaWake = 0x5B100;
 +static constexpr unsigned riscosWakeSlots = 256;
 +static uint32_t s_riscosPeerTask[riscosWakeSlots]; // by socket descriptor
 +static unsigned s_riscosWokenAt[riscosWakeSlots]; // riscosWimpPollCount() + 1 when last woken
@@ -17177,7 +17177,7 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.c
 +        // the task's handle and its messages, here on core 0 (RISCOSWimp.h)
 +        int handle = 0;
 +        if (!_swix(Wimp_ReadSysInfo, _IN(0) | _OUT(0), 5, &handle) && handle) {
-+            static const int messages[] = { 0x5E6C0 /* Message_StradaWake, ConnectionGLib.cpp */, 0 };
++            static const int messages[] = { 0x5B100 /* Message_StradaWake, ConnectionGLib.cpp */, 0 };
 +            _swix(Wimp_AddMessages, _IN(0), messages);
 +            riscosPumpTask() = handle;
 +        }

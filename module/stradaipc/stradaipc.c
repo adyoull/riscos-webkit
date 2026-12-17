@@ -19,7 +19,7 @@
  * reads it); another task sets it with StradaIPC_Wake when it has sent that
  * task something, so the task's Wimp_Poll returns at once.
  *
- * SWIs (chunk &5E6C0, PROVISIONAL; find them by name):
+ * SWIs (chunk &5B100, allocated by ROOL; find them by name):
  *   OverlayRegister   R0,R1 key (low, high), R2 VideoOverlay ID, R3 buffers
  *                     (1-3), R4 width, R5 height, R6 -> the buffers' plane
  *                     arrays (6 words each: address, stride for Y, Cb, Cr,
@@ -93,7 +93,7 @@ enum {
     Wimp_ReadSysInfo = 0x400F2,
 };
 #define EventV 0x10
-#define SWI_BASE 0x5E6C0
+#define SWI_BASE 0x5B100
 #define MAX_CHANNELS 8
 #define MAX_BUFFERS 3
 #define MAX_TASKS 16
@@ -138,11 +138,11 @@ static struct {
     pollword_t words[MAX_TASKS];
 } g;
 
-static const error_t err_chunk = { 0x81A400, "StradaIPC: its SWI chunk (&5E6C0) belongs to another module" };
-static const error_t err_channel = { 0x81A401, "StradaIPC: no such video channel" };
-static const error_t err_full = { 0x81A402, "StradaIPC: no room for another video channel or poll word" };
-static const error_t err_args = { 0x81A403, "StradaIPC: bad parameters" };
-static const error_t err_noovl = { 0x81A404, "StradaIPC: the VideoOverlay module isn't loaded" };
+static const error_t err_chunk = { 0x824300, "StradaIPC: its SWI chunk (&5B100) belongs to another module" };
+static const error_t err_channel = { 0x824301, "StradaIPC: no such video channel" };
+static const error_t err_full = { 0x824302, "StradaIPC: no room for another video channel or poll word" };
+static const error_t err_args = { 0x824303, "StradaIPC: bad parameters" };
+static const error_t err_noovl = { 0x824304, "StradaIPC: the VideoOverlay module isn't loaded" };
 static const error_t err_unknown = { 0x1E6, "StradaIPC: unknown SWI" };
 
 static void zero(void *p, size_t n)

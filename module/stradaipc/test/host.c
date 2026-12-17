@@ -95,7 +95,7 @@ int main(void)
     CHECK(displays == 3 && last_shown == 0);
     /* queueing a buffer not taken: refused */
     uint32_t bad[10] = { 1, 0 };
-    CHECK(S(4, bad) == 0x81A403);
+    CHECK(S(4, bad) == 0x824303);
     /* a writer that dies mid-frame: its buffer comes back */
     vsync();
     uint32_t d1[10] = { 1 }; S(3, d1);
