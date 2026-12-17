@@ -32790,3 +32790,34 @@ diff -ruN orig/webkitgtk-2.52.6/Source/WTF/wtf/text/StringImpl.h webkitgtk-2.52.
      if (auto* firstNonASCII = find8NonASCII(characters)) {
          size_t prefixLength = firstNonASCII - characters.data();
          size_t remainingLength = characters.size() - prefixLength;
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/contentextensions/DFABytecodeCompiler.cpp webkitgtk-2.52.6/Source/WebCore/contentextensions/DFABytecodeCompiler.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/contentextensions/DFABytecodeCompiler.cpp
++++ webkitgtk-2.52.6/Source/WebCore/contentextensions/DFABytecodeCompiler.cpp
+@@ -71,8 +71,9 @@
+ void setBits(Vector<DFABytecode>& bytecode, uint32_t index, IntType value)
+ {
+     RELEASE_ASSERT(index + sizeof(IntType) <= bytecode.size());
+-    ASSERT_WITH_MESSAGE(!*reinterpret_cast<IntType*>(&bytecode[index]), "Right now we should only be using setBits to overwrite values that were zero as a placeholder.");
+-    *reinterpret_cast<IntType*>(&bytecode[index]) = value;
++    // RISC OS: memcpy, the index needn't be aligned (an odd one faulted on
++    // the i.MX6, which traps unaligned accesses).
++    memcpy(&bytecode[index], &value, sizeof(IntType));
+ }
+ 
+ static DFABytecodeFlagsSize bytecodeFlagsSize(ResourceFlags flags)
+diff -ruN orig/webkitgtk-2.52.6/Source/WebCore/contentextensions/DFABytecodeInterpreter.cpp webkitgtk-2.52.6/Source/WebCore/contentextensions/DFABytecodeInterpreter.cpp
+--- orig/webkitgtk-2.52.6/Source/WebCore/contentextensions/DFABytecodeInterpreter.cpp
++++ webkitgtk-2.52.6/Source/WebCore/contentextensions/DFABytecodeInterpreter.cpp
+@@ -37,7 +37,11 @@
+ template <typename IntType>
+ static IntType getBits(std::span<const uint8_t> bytecode, uint32_t index)
+ {
+-    return reinterpretCastSpanStartTo<const IntType>(bytecode.subspan(index));
++    // RISC OS: memcpy, the index needn't be aligned.
++    RELEASE_ASSERT(index + sizeof(IntType) <= bytecode.size());
++    IntType value;
++    memcpy(&value, bytecode.data() + index, sizeof(IntType));
++    return value;
+ }
+ 
+ static uint32_t get24BitsUnsigned(std::span<const uint8_t> bytecode, uint32_t index)
