@@ -24,8 +24,11 @@ In this build:
    starting has the GPU paint them too (slower on a Pi 4 for now).
  - Multicore: with MWC loaded, the JavaScript compiler's and garbage
    collector's helper threads, painting and video decoding run on the
-   other cores. *Set MiniBrowser$MWC off before starting keeps them all on
-   the first core.
+   other cores, and so do the pages' Web Workers and the garbage
+   collector's own thread. *Set MiniBrowser$JSWorkers off keeps the Web
+   Workers and the collector on the first core (on: only the Web Workers).
+   *Set MiniBrowser$MWC off before starting keeps them all on the first
+   core.
  - The StradaIPC module (in !Strada, loaded by !Run): a video's frames go
    from the web task straight into the overlay, shown at the next vsync,
    without passing through the browser task; and Strada's tasks wake one
