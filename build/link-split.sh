@@ -22,6 +22,24 @@ B=$WORK/webkit-jit-build${MEDIA:+-media}${WEBRTC:+-rtc}
 # BUILD_DIR: another build folder (the 2.54 browser's, /build/w254b-build-media-rtc-neon)
 [ -n "${BUILD_DIR:-}" ] && B=$BUILD_DIR
 [ -f "$B/build.ninja" ] || { echo "no build in $B (MEDIA and WEBRTC as for build-webkit.sh)" >&2; exit 1; }
+# Objects older than a header they were compiled with (a devkit swapped
+# under the build, objects compiled one at a time): stop. 0.0.0.228-0.0.0.243
+# linked reelcore's mwc22 library into objects compiled against mwc18's
+# reelcore.h (ReelCoreStats 360 bytes, now 368): each reelcore_stats call
+# wrote 8 bytes past the caller's struct on its stack, and the web task
+# died a few seconds into every video. STALE_OK=1 links anyway.
+if [ "${STALE_OK:-0}" != 1 ]; then
+  stale=$(cd "$B" && ninja -t deps 2>/dev/null | awk '
+    /^[^ ].*: #deps/ { obj = $1; sub(/:$/, "", obj); next }
+    /^    \/.*(ffmpeg-devkit|mesadevkit)/ { print obj " " $1 }' | while read -r obj dep; do
+      [ -e "$obj" ] && [ "$dep" -nt "$obj" ] && echo "$obj (older than $dep)"
+    done | head -20)
+  if [ -n "$stale" ]; then
+    echo "link-split: objects older than headers they include; recompile them (ninja -t commands <obj>):" >&2
+    echo "$stale" >&2
+    exit 1
+  fi
+fi
 O=$B/split
 mkdir -p "$O"
 # The data's address in the slot: &8000 to &18000 is the loader's. On a
