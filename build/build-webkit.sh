@@ -101,7 +101,7 @@ fi
 # which finds the functions at run time, so nothing else would pull Mesa
 # in (riscos-gtk's devkit asks the same of GL programs). Without it,
 # eglQueryString wasn't found on the Pi and the browser stopped.
-# -u WebKitResourcesGResourceBundle_get_resource: WebKit's built-in files
+# -u WebKitResourcesGResourceBundle_get_resource: WebKit's built-in files; -u InspectorGResourceBundle_get_resource: the Web Inspector's (0.0.0.237)
 # (the missing-image picture, the text area's resize corner...) are a
 # GResource bundle that registers itself from a constructor. Nothing calls
 # into that object, so a static link left it out, and the web process
@@ -159,7 +159,7 @@ cmake -G Ninja -S "$SRC" -B "$B" \
   $WASM_OPTS -DENABLE_SAMPLING_PROFILER=ON -DUSE_SYSTEM_MALLOC=ON \
   -DENABLE_API_TESTS=OFF -DDEVELOPER_MODE=OFF \
   -DCMAKE_C_FLAGS="$THUMB $CPU $GC $INC $MAP $PGOF" -DCMAKE_CXX_FLAGS="$THUMB $CPU $GC $INC $MAP $PGOF" \
-  -DCMAKE_EXE_LINKER_FLAGS="$PGOL -L$UL_LIB -L$P/lib $P/lib/icudata-stub.o -Wl,--gc-sections -Wl,-u,eglGetProcAddress -Wl,-u,riscos_mesa_gpu -Wl,-u,WebKitResourcesGResourceBundle_get_resource" \
+  -DCMAKE_EXE_LINKER_FLAGS="$PGOL -L$UL_LIB -L$P/lib $P/lib/icudata-stub.o -Wl,--gc-sections -Wl,-u,eglGetProcAddress -Wl,-u,riscos_mesa_gpu -Wl,-u,WebKitResourcesGResourceBundle_get_resource -Wl,-u,InspectorGResourceBundle_get_resource" \
   -DCMAKE_CXX_STANDARD_LIBRARIES="$STATIC_LIBS" -DCMAKE_C_STANDARD_LIBRARIES="$STATIC_LIBS" \
   > "$B/../webkit-configure.log" 2>&1 || {
     grep -B2 -A8 "CMake Error" "$B/../webkit-configure.log" | head -60; exit 1; }
