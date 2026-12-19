@@ -135,6 +135,12 @@ PY2
   $SCC -c "$O/somlink/somlink-stubs.S" -o "$O/somlink/somlink-stubs.o"
   SOM_OBJS="$O/somlink/somlink.o $O/somlink/strada-mesalibs.o $O/somlink/somlink-exports.o $O/somlink/somlink-stubs.o"
 fi
+# libpng's NEON routines only where unaligned NEON stores work (not the
+# ARMX6): package/minibrowser/pngneon/png-neon.c
+"$TC/bin/arm-riscos-gnueabihf-gcc" -O2 -mthumb -march=armv7-a -mfpu=neon -mfloat-abi=hard -std=gnu11 -Wall -I"$UNIXLIB_WEB/libunixlib/include" \
+  -c package/minibrowser/pngneon/png-neon.c -o "$O/png-neon.o" || exit 1
+SOM_OBJS="$SOM_OBJS $O/png-neon.o"
+WRAPS="$WRAPS -Wl,-u,png_init_filter_functions_neon -Wl,-u,png_do_expand_palette_rgba8_neon -Wl,-u,png_do_expand_palette_rgb8_neon -Wl,--wrap=png_init_filter_functions_neon -Wl,--wrap=png_do_expand_palette_rgba8_neon -Wl,--wrap=png_do_expand_palette_rgb8_neon"
 # The linker's own script, with the code's base settable and the data at
 # a fixed address
 "$TC/bin/arm-riscos-gnueabihf-ld" --verbose | sed -n '/^======/,/^======/p' | grep -v '^=====' > "$O/default.ld"
