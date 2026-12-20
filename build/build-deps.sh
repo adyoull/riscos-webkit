@@ -335,7 +335,19 @@ b_woff2 () {
   rm -rf "$d"; cp -a "$DL/git/woff2" "$d"; rm -rf "$d/.git"
   # 1.0.2's output.h uses uint8_t without <cstdint> (GCC 13 and later)
   sed -i 's|#include <string>|#include <cstdint>\n#include <string>|' "$d/include/woff2/output.h"
+  # Strada 0.0.0.267: ComputeULongSum read font tables as uint32_t through a
+  # cast, and Store16 wrote uint16_t, at addresses that aren't aligned. The
+  # ARMX6 (Cortex-A9) runs with alignment checking on, so each trapped and
+  # UnixLib redid it a byte at a time: 50,407 + 1,231 times loading BBC
+  # News. Built -mno-unaligned-access (GCC then doesn't merge byte loads
+  # into word loads either; fonts only, no measurable cost on the Pi).
+  # port.h takes every ARMv7 to allow unaligned word loads: only with
+  # __ARM_FEATURE_UNALIGNED now (off with -mno-unaligned-access), so the
+  # byte-by-byte paths of ComputeULongSum and Store16 are used.
+  sed -i 's|(defined(__ARM_ARCH) \&\& (__ARM_ARCH == 7))|(defined(__ARM_ARCH) \&\& (__ARM_ARCH == 7) \&\& defined(__ARM_FEATURE_UNALIGNED))|' "$d/src/port.h"
+  grep -q '__ARM_FEATURE_UNALIGNED' "$d/src/port.h" || { echo "woff2: port.h patch failed" >&2; exit 1; }
   cmake_build "$d" -DBUILD_SHARED_LIBS=OFF -DNOISY_LOGGING=OFF -DCANONICAL_PREFIXES=ON \
+    -DCMAKE_C_FLAGS="$CPPFLAGS_RO -mno-unaligned-access" -DCMAKE_CXX_FLAGS="$CPPFLAGS_RO -mno-unaligned-access" \
     -DBROTLIDEC_INCLUDE_DIRS="$P/include" -DBROTLIDEC_LIBRARIES="$P/lib/libbrotlidec.a;$P/lib/libbrotlicommon.a" \
     -DBROTLIENC_INCLUDE_DIRS="$P/include" -DBROTLIENC_LIBRARIES="$P/lib/libbrotlienc.a;$P/lib/libbrotlicommon.a"
   [ -f "$P/lib/libwoff2dec.a" ] || { echo "woff2: no libwoff2dec.a" >&2; exit 1; }
