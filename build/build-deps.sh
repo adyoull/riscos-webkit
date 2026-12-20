@@ -294,7 +294,10 @@ b_libpng () {
   # Linux's /proc/cpuinfo). Replaces the SDK's libpng16.a (kept as .sdk).
   d=$(unpack libpng1.6)
   [ -f "$P/lib/libpng16.a.sdk" ] || cp "$P/lib/libpng16.a" "$P/lib/libpng16.a.sdk"
-  RO_CFLAGS="$RO_CFLAGS -mfpu=neon" autotools "$d" --enable-arm-neon=on --enable-hardware-optimizations=yes
+  # Strada 0.0.0.268: its NEON code made safe where alignment is checked
+  # (the ARMX6), and built -mno-unaligned-access (build/patches/libpng-neon-a9.py)
+  python3 build/patches/libpng-neon-a9.py "$d" || exit 1
+  RO_CFLAGS="$RO_CFLAGS -mfpu=neon -mno-unaligned-access" autotools "$d" --enable-arm-neon=on --enable-hardware-optimizations=yes
   arm-riscos-gnueabihf-nm "$P/lib/libpng16.a" 2>/dev/null | grep -q png_read_filter_row_paeth4_neon \
     || { echo "libpng: no NEON routines in the library" >&2; exit 1; }
 }

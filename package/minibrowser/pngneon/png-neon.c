@@ -4,16 +4,16 @@
    (a row starts after its filter byte). The ARMX6 (Cortex-A9) runs with
    alignment checking on: UnixLib fixes up ordinary loads and stores, but a
    NEON store faults ("abort on data transfer" in
-   png_read_filter_row_sub3_neon: BBC's front page, 19 Dec 2026). Where
-   the CPU has no LPAE (as JSC_riscosRegExpAlignedLoads) libpng's C code is
-   used; MiniBrowser$PNGNeon on|off decides instead.
+   png_read_filter_row_sub3_neon: BBC's front page, 19 Dec 2026). Until
+   0.0.0.267 libpng's C code was used where the CPU has no LPAE; from
+   0.0.0.268 the NEON code itself is made safe (build/patches/
+   libpng-neon-a9.py) and used everywhere. MiniBrowser$PNGNeon off: C.
 
    Linked with --wrap (build/link-split.sh).
    Copyright (c) 2026 Andrew Youll. BSD-2-Clause.  */
 #include <stdlib.h>
 #include <strings.h>
 
-extern int _ZN3JSC16riscosCPUHasLPAEEv (void); /* JSC::riscosCPUHasLPAE() */
 
 struct png_struct_def;
 struct png_row_info_struct;
@@ -30,7 +30,8 @@ png_neon_ok (void)
       else if (v && !strcasecmp (v, "off"))
 	ok = 0;
       else
-	ok = _ZN3JSC16riscosCPUHasLPAEEv () != 0;
+	ok = 1; /* 0.0.0.268: libpng's NEON code is alignment-safe now
+		   (build/patches/libpng-neon-a9.py), so the A9 uses it too */
     }
   return ok;
 }
