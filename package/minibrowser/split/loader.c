@@ -115,6 +115,13 @@ adjust_words (const u8 *list, u32 count, u8 *base, u32 delta)
       u32 w;
 
       p += next (&list);
+      /* Most places are word aligned: one load and store (an unaligned
+         word is done a byte at a time, for strict alignment) */
+      if (((u32) p & 3) == 0)
+	{
+	  *(u32 *) p += delta;
+	  continue;
+	}
       w = p[0] | (p[1] << 8) | (p[2] << 16) | ((u32) p[3] << 24);
       w += delta;
       p[0] = w;
