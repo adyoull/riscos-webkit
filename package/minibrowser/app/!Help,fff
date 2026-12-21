@@ -12,22 +12,22 @@ content" and "WebKit network": they are parts of the browser and end with
 it.
 
 In this build:
- - JavaScript with WebKit's JIT (*Set MiniBrowser$NoJIT 1 turns it off).
+ - JavaScript with WebKit's JIT (*Set Strada$NoJIT 1 turns it off).
  - The GPU: with !RISC3D installed and a GPU driver in it, pages that move
    layers about, and a playing video, are put together by the GPU, so a
    video can go to the hardware overlay (smooth, 30 frames a second).
    Plain pages are painted by the processor, which is faster for them.
-   *Set MiniBrowser$GPU off before starting turns the GPU off (the old
-   default); *Set MiniBrowser$GPU always puts every page through it. The
+   *Set Strada$GPU off before starting turns the GPU off (the old
+   default); *Set Strada$GPU always puts every page through it. The
    Log's "GPU:" line says which. Test.gpu, from the test page, times it.
- - Tiles are painted by the processor. *Set MiniBrowser$GPUPaint on before
+ - Tiles are painted by the processor. *Set Strada$GPUPaint on before
    starting has the GPU paint them too (slower on a Pi 4 for now).
  - Multicore: with MWC loaded, the JavaScript compiler's and garbage
    collector's helper threads, painting and video decoding run on the
    other cores, and so do the pages' Web Workers and the garbage
-   collector's own thread. *Set MiniBrowser$JSWorkers off keeps the Web
+   collector's own thread. *Set Strada$JSWorkers off keeps the Web
    Workers and the collector on the first core (on: only the Web Workers).
-   *Set MiniBrowser$MWC off before starting keeps them all on the first
+   *Set Strada$MWC off before starting keeps them all on the first
    core.
  - The StradaIPC module (in !Strada, loaded by !Run): a video's frames go
    from the web task straight into the overlay, shown at the next vsync,
@@ -46,12 +46,12 @@ In this build:
    StreamManager and SharedSoundBuffer (John Duffell's; not included).
  - Cameras: a phone, over your network: run IP Webcam (or DroidCam) on
    it, start its server, then give its address, e.g.
-     *Set MiniBrowser$Camera http://192.168.1.20:8080/video
+     *Set Strada$Camera http://192.168.1.20:8080/video
    (put the line in !Boot's Choices to keep it). Also, under RISC OS for
    Linux running natively, Linux's webcams, and "RISC OS test pattern".
    No microphone yet ("Silence"). A page can share the screen ("RISC OS
    screen"). Strada asks first each time.
- - YouTube opens as its full (desktop) site. *Set MiniBrowser$YouTube
+ - YouTube opens as its full (desktop) site. *Set Strada$YouTube
    mobile before starting uses YouTube's lighter mobile site instead.
  - Menu anywhere on a page opens Strada's menu (the page's own items,
    then Bookmarks, History, Passwords, New tab, Find, Print, Choices).

@@ -1,5 +1,5 @@
 @ MiniBrowser's loader: an Absolute program (run at &8000) that loads
-@ the real program, <MiniBrowser$Dir>.Image, to &8000 and enters it.
+@ the real program, <Strada$Dir>.Image, to &8000 and enters it.
 @
 @ Why: on RISC OS on Linux, NativeSupport 0.21 and later scan a program
 @ FileSwitch runs or loads at &8000 and patch every word in it that looks
@@ -120,7 +120,7 @@ too_big:
 	swi	0x2B			@ OS_GenerateError
 
 image_name:
-	.asciz	"<MiniBrowser$Dir>.Image"
+	.asciz	"<Strada$Dir>.Image"
 	.align	2
 err_too_big:
 	.word	0

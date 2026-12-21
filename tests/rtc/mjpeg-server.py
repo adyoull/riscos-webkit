@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """riscos-webkit: a stand-in for a phone running IP Webcam, to test Strada's
-network camera (MiniBrowser$Camera). Serves /video as IP Webcam does: an
+network camera (Strada$Camera). Serves /video as IP Webcam does: an
 endless multipart/x-mixed-replace stream of JPEG pictures (each part with
 its Content-Type and Content-Length), here a moving picture with a clock.
 
   tests/rtc/mjpeg-server.py [port [fps]]     (default 8080, 15 pictures a second)
 
-Then on RISC OS: *Set MiniBrowser$Camera http://<this machine>:8080/video
+Then on RISC OS: *Set Strada$Camera http://<this machine>:8080/video
 (in the QEMU kit, http://10.0.2.2:8080/video). Needs Pillow.
 
 Copyright (c) 2026 Andrew Youll. BSD-2-Clause."""

@@ -1,14 +1,17 @@
 | !Run for !Strada, a web browser: WebKitGTK @WEBKIT_VERSION@ for RISC OS,
 | test build. GTK's MiniBrowser on riscos-gtk (MiniBrowser is still the
-| name inside: MiniBrowser$Dir, the program, the Choices and scrap folders). One program is all of WebKit's
+| name inside: the program, the Choices and scrap folders). One program is all of WebKit's
 | processes: the browser, and (each a Wimp task of its own, started by
 | the browser) the web content and network processes.
+Set Strada$Dir <Obey$Dir>
+| riscos-gtk finds the program's fonts.conf and share folder by the
+| program's name (MiniBrowser): internal, not a setting
 Set MiniBrowser$Dir <Obey$Dir>
 | WebKit finds its other processes, fonts and files here
 Set WebKit$Dir <Obey$Dir>
 | The build number, for the icon bar's Info box
 Set Strada$Version @VERSION@
-IconSprites <MiniBrowser$Dir>.!Sprites
+IconSprites <Strada$Dir>.!Sprites
 RMEnsure SharedUnixLibrary 1.16 IfThere System:Modules.SharedULib Then RMLoad System:Modules.SharedULib
 RMEnsure SharedUnixLibrary 1.16 Error Strada needs SharedUnixLibrary 1.16 or later. Install it with PackMan.
 | ARMEABISupport 1.08: 1.03 (on an i.MX6, 13 Dec) stopped the browser
@@ -16,25 +19,25 @@ RMEnsure SharedUnixLibrary 1.16 Error Strada needs SharedUnixLibrary 1.16 or lat
 RMEnsure ARMEABISupport 1.08 IfThere System:Modules.ARMEABISupport Then RMLoad System:Modules.ARMEABISupport
 RMEnsure ARMEABISupport 1.08 Error Strada needs ARMEABISupport 1.08 or later. Update it with PackMan, then restart the computer.
 | The thread ticker built with this program's UnixLib (interface 2)
-RMEnsure PThreadTicker 0.03 RMLoad <MiniBrowser$Dir>.PThrTicker
+RMEnsure PThreadTicker 0.03 RMLoad <Strada$Dir>.PThrTicker
 RMEnsure PThreadTicker 0.03 Error Strada needs PThreadTicker 0.03 or later.
 | riscos-mesa's !MesaLibs (EGL, OpenGL ES, OSMesa and the GPU library),
 | loaded by each task through SOManager (from 0.0.0.102): one copy in
 | memory for every program using them. Frames are drawn by the GPU where
 | RISC3D has one, in software otherwise. !MesaLibs's !Boot puts SOManager
 | into !SharedLibs.
-Set MiniBrowser$ML 0
-IfThere <MesaLibs$Dir>.lib.libEGL/so/1 Then Set MiniBrowser$ML 1
-If "<MiniBrowser$ML>" = "0" Then IfThere Boot:Resources.!MesaLibs.!Boot Then Run Boot:Resources.!MesaLibs.!Boot
-IfThere <MesaLibs$Dir>.lib.libEGL/so/1 Then Set MiniBrowser$ML 1
-If "<MiniBrowser$ML>" = "0" Then Error Strada needs !MesaLibs 20.3.5-26 or later in !Boot.Resources: riscos-mesa's release has it.
-Unset MiniBrowser$ML
+Set Strada$ML 0
+IfThere <MesaLibs$Dir>.lib.libEGL/so/1 Then Set Strada$ML 1
+If "<Strada$ML>" = "0" Then IfThere Boot:Resources.!MesaLibs.!Boot Then Run Boot:Resources.!MesaLibs.!Boot
+IfThere <MesaLibs$Dir>.lib.libEGL/so/1 Then Set Strada$ML 1
+If "<Strada$ML>" = "0" Then Error Strada needs !MesaLibs 20.3.5-26 or later in !Boot.Resources: riscos-mesa's release has it.
+Unset Strada$ML
 RMEnsure SOManager 3.04 IfThere <SharedLibs$Dir>.SOManager Then RMLoad <SharedLibs$Dir>.SOManager
 RMEnsure SOManager 3.04 IfThere <MesaLibs$Dir>.SharedLibs.SOManager Then RMLoad <MesaLibs$Dir>.SharedLibs.SOManager
 RMEnsure SOManager 3.04 Error Strada needs SOManager 3.04 or later (in !SharedLibs, or !MesaLibs 20.3.5-26).
 | Video frames from the web task straight into the overlay, and waking
 | (optional: without it frames go through the browser task as before)
-RMEnsure StradaIPC 0.02 X RMLoad <MiniBrowser$Dir>.StradaIPC
+RMEnsure StradaIPC 0.02 X RMLoad <Strada$Dir>.StradaIPC
 | Random numbers for libgcrypt (/dev/urandom)
 RMEnsure CryptRandom 0 IfThere System:Modules.CryptRand Then RMLoad System:Modules.CryptRand
 RMEnsure CryptRandom 0 Error Strada needs the CryptRandom module. Install it with PackMan.
@@ -46,14 +49,14 @@ RMEnsure SharedSound 1.07 IfThere System:Modules.SSound Then RMLoad System:Modul
 RMEnsure StreamManager 0.03 IfThere System:Modules.StreamMan Then RMLoad System:Modules.StreamMan
 | A playing video through a hardware overlay when there's one (optional)
 RMEnsure VideoOverlay 0 IfThere System:Modules.VideoOverlay Then RMLoad System:Modules.VideoOverlay
-Set MiniBrowser$SSB 1
-RMEnsure SharedSound 1.07 Set MiniBrowser$SSB 0
-RMEnsure StreamManager 0.03 Set MiniBrowser$SSB 0
-If "<MiniBrowser$SSB>" = "1" Then RMEnsure SharedSoundBuffer 0.07 IfThere System:Modules.SSBuffer Then RMLoad System:Modules.SSBuffer
-Unset MiniBrowser$SSB
+Set Strada$SSB 1
+RMEnsure SharedSound 1.07 Set Strada$SSB 0
+RMEnsure StreamManager 0.03 Set Strada$SSB 0
+If "<Strada$SSB>" = "1" Then RMEnsure SharedSoundBuffer 0.07 IfThere System:Modules.SSBuffer Then RMLoad System:Modules.SSBuffer
+Unset Strada$SSB
 | Secure (https) connections are made by Mbed TLS inside the program, with
 | RISC OS's certificate list (InetDBase:CertData). RISC OS's AcornSSL module
-| is loaded as well, for *Set MiniBrowser$TLS acornssl (the way up to
+| is loaded as well, for *Set Strada$TLS acornssl (the way up to
 | 0.0.0.17).
 RMEnsure AcornSSL 0 IfThere System:Modules.Network.URL.AcornSSL Then RMLoad System:Modules.Network.URL.AcornSSL
 | The Log, each process's output and the font cache go in the scrap directory
@@ -63,26 +66,29 @@ CDir <Wimp$ScrapDir>.MiniBrowser.fontcache
 | 0.30: those patch code a program has just written as if it were ARM
 | code, and the JIT's code is Thumb-2 (links did nothing, or the desktop
 | froze). NativeSupport 0.30 leaves JIT code alone; native RISC OS has no
-| NativeSupport. *Set MiniBrowser$NoJIT 1 before starting turns it off.
+| NativeSupport. *Set Strada$NoJIT 1 before starting turns it off (the
+| older MiniBrowser$NoJIT works too).
 | (An unset <variable> stays as its name, so the tests compare with
 | values the variables can only have when set.)
-Set MiniBrowser$JIT true
-If "<MiniBrowser$NoJIT>" = "1" Then Set MiniBrowser$JIT false
-Unset MiniBrowser$NS
-RMEnsure NativeSupport 0 Set MiniBrowser$NS none
-If "<MiniBrowser$NS>" <> "none" Then RMEnsure NativeSupport 0.30 Set MiniBrowser$JIT false
-Unset MiniBrowser$NS
-If "<MiniBrowser$JIT>" = "false" Then Set JSC_useJIT false Else Unset JSC_useJIT
+Set Strada$JIT true
+If "<Strada$NoJIT>" = "1" Then Set Strada$JIT false
+If "<MiniBrowser$NoJIT>" = "1" Then Set Strada$JIT false
+Unset Strada$NS
+RMEnsure NativeSupport 0 Set Strada$NS none
+If "<Strada$NS>" <> "none" Then RMEnsure NativeSupport 0.30 Set Strada$JIT false
+Unset Strada$NS
+If "<Strada$JIT>" = "false" Then Set JSC_useJIT false Else Unset JSC_useJIT
+Unset MiniBrowser$JIT
 @MIXED@| The hybrid build: GTK and the libraries under it are !GTKLibs' shared
 @MIXED@| libraries, loaded by !SharedLibs (SOManager and ld-riscos/so/2). Both
 @MIXED@| live in !Boot.Resources (riscos-gtk's GTKLibs zip installs them).
 @MIXED@If "<SharedLibs$Dir>" = "" Then IfThere Boot:Resources.!SharedLibs.!Boot Then Run Boot:Resources.!SharedLibs.!Boot
 @MIXED@If "<GTKLibs$Dir>" = "" Then IfThere Boot:Resources.!GTKLibs.!Boot Then Run Boot:Resources.!GTKLibs.!Boot
 @MIXED@If "<GTKLibs$Dir>" = "" Then Error Strada needs !GTKLibs (3.24.52-19 or later) in !Boot.Resources: it comes with riscos-gtk's programs.
-@MIXED@Unset MiniBrowser$SO2
-@MIXED@IfThere SharedLibs:lib.ld-riscos-eabihf/so Then Set MiniBrowser$SO2 1
-@MIXED@If "<MiniBrowser$SO2>" = "" Then Error The !SharedLibs booted has no ld-riscos/so/2: Strada needs a newer one in !Boot.Resources (!GTKLibs adds it).
-@MIXED@Unset MiniBrowser$SO2
+@MIXED@Unset Strada$SO2
+@MIXED@IfThere SharedLibs:lib.ld-riscos-eabihf/so Then Set Strada$SO2 1
+@MIXED@If "<Strada$SO2>" = "" Then Error The !SharedLibs booted has no ld-riscos/so/2: Strada needs a newer one in !Boot.Resources (!GTKLibs adds it).
+@MIXED@Unset Strada$SO2
 @MIXED@Set MiniBrowser$LD$Env "LD_LIBRARY_PATH=/GTKLibs:"
 | Web links from other programs: the Acorn URI handler (Starter answers its
 | messages for Strada)
@@ -93,4 +99,4 @@ RMEnsure AcornURI 0 IfThere System:Modules.Network.URI Then RMLoad System:Module
 | already Starter runs Start at once, and that hands the address over.
 Unset Strada$Ready
 WimpSlot -min 160K -max 160K
-BASIC -quit <MiniBrowser$Dir>.Starter %*0
+BASIC -quit <Strada$Dir>.Starter %*0

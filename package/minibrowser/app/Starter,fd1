@@ -40,7 +40,7 @@
 400 REM c% = "Run <dir>.Start <arguments>"; the arguments are what follows
 410 REM this file's name on BASIC's command line (they can be long: not a string)
 420 LOCAL p%,q%,d$
-430 d$=FNvar("MiniBrowser$Dir")
+430 d$=FNvar("Strada$Dir")
 440 $c%="Run "+d$+".Start "
 450 q%=c%+LEN($c%)
 460 p%=e%
@@ -95,8 +95,8 @@
 950 SYS "Wimp_CreateIcon",,b% TO icon%
 960 REM The picture, in a sprite area of this program's own
 970 area%=0
-980 SYS "XOS_File",17,FNvar("MiniBrowser$Dir")+".Splash" TO f%,,,,l%
-990 IF f%=1 THEN DIM area% l%+16:area%!0=l%+16:area%!4=0:area%!8=16:area%!12=16:SYS "OS_SpriteOp",&10A,area%,FNvar("MiniBrowser$Dir")+".Splash"
+980 SYS "XOS_File",17,FNvar("Strada$Dir")+".Splash" TO f%,,,,l%
+990 IF f%=1 THEN DIM area% l%+16:area%!0=l%+16:area%!4=0:area%!8=16:area%!12=16:SYS "OS_SpriteOp",&10A,area%,FNvar("Strada$Dir")+".Splash"
 1000 ww%=760:wh%=320
 1010 SYS "OS_ReadModeVariable",-1,11 TO ,,sx%
 1020 SYS "OS_ReadModeVariable",-1,12 TO ,,sy%
@@ -265,7 +265,7 @@
 2650 LOCAL ERROR
 2660 ON ERROR LOCAL PROCpreload_stop(1):ENDPROC
 2670 pl%=0:ph%=0
-2680 SYS "XOS_Find",&4F,FNvar("MiniBrowser$Dir")+".Code" TO ph%;v%
+2680 SYS "XOS_Find",&4F,FNvar("Strada$Dir")+".Code" TO ph%;v%
 2690 IF (v% AND 1) THEN ph%=0
 2700 IF ph%=0 THEN ENDPROC
 2710 SYS "XOS_GBPB",3,ph%,ch%,36,0 TO ;v%

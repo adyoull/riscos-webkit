@@ -1,4 +1,5 @@
 | !Boot for !Strada
+Set Strada$Dir <Obey$Dir>
 Set MiniBrowser$Dir <Obey$Dir>
 IconSprites <Obey$Dir>.!Sprites
 | Web links from other programs: Strada takes them when no other browser

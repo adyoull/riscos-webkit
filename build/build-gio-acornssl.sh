@@ -14,7 +14,7 @@ rm -rf "$O" && mkdir -p "$O"
 CFLAGS="$RO_CFLAGS -Wall -Wextra -Wno-unused-parameter -isystem $UL_INC $($PKG_CONFIG --cflags gio-2.0) -fmacro-prefix-map=$HERE/="
 # TLS itself is Mbed TLS inside the program (tls-mbed.c; the library is
 # build/build-webrtc-deps.sh mbedtls), with the AcornSSL module kept as
-# the other choice (MiniBrowser$TLS acornssl).
+# the other choice (Strada$TLS acornssl).
 [ -f "$P/lib/libmbedtls.a" ] || { echo "run build/build-webrtc-deps.sh mbedtls first" >&2; exit 1; }
 for f in gio-acornssl acornssl-swi tls-mbed; do
   arm-riscos-gnueabihf-gcc $CFLAGS -DGIO_TLS_MBED -I$P/include -c gio-acornssl/$f.c -o "$O/$f.o"

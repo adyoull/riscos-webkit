@@ -7,7 +7,7 @@
    png_read_filter_row_sub3_neon: BBC's front page, 19 Dec 2026). Until
    0.0.0.267 libpng's C code was used where the CPU has no LPAE; from
    0.0.0.268 the NEON code itself is made safe (build/patches/
-   libpng-neon-a9.py) and used everywhere. MiniBrowser$PNGNeon off: C.
+   libpng-neon-a9.py) and used everywhere. Strada$PNGNeon off: C.
 
    Linked with --wrap (build/link-split.sh).
    Copyright (c) 2026 Andrew Youll. BSD-2-Clause.  */
@@ -24,7 +24,9 @@ png_neon_ok (void)
   static int ok = -1;
   if (ok < 0)
     {
-      const char *v = getenv ("MiniBrowser$PNGNeon");
+      const char *v = getenv ("Strada$PNGNeon");
+      if (!v)
+	v = getenv ("MiniBrowser$PNGNeon"); /* the older name */
       if (v && !strcasecmp (v, "on"))
 	ok = 1;
       else if (v && !strcasecmp (v, "off"))

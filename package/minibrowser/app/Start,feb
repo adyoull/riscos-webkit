@@ -6,4 +6,4 @@ WimpSlot -min @SLOT@K -max @SLOT@K
 | Anything a task writes before its Wimp_Initialise makes the Wimp blank the
 | screen for a command window; the screen blanked for a moment as the
 | browser started (0.0.0.203: to see whether that was it, and what it wrote).
-Run <MiniBrowser$Dir>.MiniBrowser %*0 > <Wimp$ScrapDir>.MiniBrowser.Browser 2>&1
+Run <Strada$Dir>.MiniBrowser %*0 > <Wimp$ScrapDir>.MiniBrowser.Browser 2>&1

@@ -344,7 +344,7 @@ loader_main (void)
   struct area *area;
 
   /* This task's data */
-  data = os_open ("<MiniBrowser$Dir>.Data");
+  data = os_open ("<Strada$Dir>.Data");
   if (!data)
     fail ("Strada can't open its Data file", 0);
   open_data = data;
@@ -401,7 +401,7 @@ loader_main (void)
       u8 *at;
       int read_here = !area;
 
-      code = os_open ("<MiniBrowser$Dir>.Code");
+      code = os_open ("<Strada$Dir>.Code");
       if (!code)
 	fail ("Strada can't open its Code file", 0);
       open_code = code;

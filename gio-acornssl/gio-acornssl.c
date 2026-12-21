@@ -300,7 +300,7 @@ G_DEFINE_TYPE_WITH_CODE(GioAcornsslConnection, gio_acornssl_connection, G_TYPE_T
     G_IMPLEMENT_INTERFACE(G_TYPE_INITABLE, gio_acornssl_connection_initable_iface_init))
 
 /* Which TLS: Mbed TLS inside the program (tls-mbed.c) when built with
-   GIO_TLS_MBED, unless MiniBrowser$TLS is "acornssl"; otherwise the
+   GIO_TLS_MBED, unless Strada$TLS is "acornssl"; otherwise the
    AcornSSL module. The two have the same four calls. */
 #ifdef GIO_TLS_MBED
 #include "tls-mbed.h"
@@ -310,7 +310,9 @@ static gboolean use_mbed(void)
 {
     static int choice = -1;
     if (choice < 0) {
-        const char* which = getenv("MiniBrowser$TLS");
+        const char* which = getenv("Strada$TLS");
+        if (!which)
+            which = getenv("MiniBrowser$TLS"); /* the older name */
         choice = !(which && !strcmp(which, "acornssl"));
     }
     return choice;
