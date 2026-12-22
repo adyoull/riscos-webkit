@@ -1,0 +1,24 @@
+<!doctype html><meta charset=utf-8><title>JIT speed</title><body style="font:20px sans-serif;background:#fff;color:#000"><h2 id=h>Running...</h2><pre id=o style="font:18px monospace"></pre>
+<script>
+function objs(n){var a=[];for(var i=0;i<n;i++){var p=i%2?Object.prototype:{common:i},o=Object.create(p);for(var j=0;j<i%30;j++)o["f"+i+"_"+j]=j;o.name="n"+i;o.title="t"+i;o.val=i;o.next=null;a.push(o)}return a}
+var os=objs(64),ks=["title","val","next","common"];
+var str="";for(var i=0;i<4000;i++)str+=(i%7?"word":"caf\u00e9 \u4e2d")+(i%5?" ":" \u{1F600} ");
+var T={
+"get o.name (64 shapes)":function(){var t=0;for(var r=0;r<20000;r++)for(var i=0;i<64;i++)t+=os[i].val;return t},
+"get inherited/missing":function(){var t=0;for(var r=0;r<20000;r++)for(var i=0;i<64;i++)if(os[i].common)t++;return t},
+"get o[key]":function(){var t=0;for(var r=0;r<5000;r++)for(var i=0;i<64;i++)for(var k=0;k<4;k++)if(os[i][ks[k]])t++;return t},
+"'x' in o":function(){var t=0;for(var r=0;r<20000;r++)for(var i=0;i<64;i++)if("common" in os[i])t++;return t},
+"put o.val":function(){for(var r=0;r<20000;r++)for(var i=0;i<64;i++)os[i].val=r;return os[5].val},
+"get, one shape":function(){var o=os[3],t=0;for(var r=0;r<1280000;r++)t+=o.val;return t},
+"for..of Map":function(){var m=new Map();for(var i=0;i<200;i++)m.set(i,i);var t=0;for(var r=0;r<3000;r++)for(var [k,v] of m)t+=v;return t},
+"for..of Set":function(){var m=new Set();for(var i=0;i<200;i++)m.add(i);var t=0;for(var r=0;r<5000;r++)for(var v of m)t+=v;return t},
+"regexp /u count":function(){var t=0;for(var r=0;r<20;r++)t+=str.match(/[\u{1F600}-\u{1F64F}]/gu).length;return t},
+"regexp /u words":function(){var t=0;for(var r=0;r<20;r++)t+=str.match(/\S+/gu).length;return t},
+"regexp /iu replace":function(){var t=0;for(var r=0;r<20;r++)t+=str.replace(/caf\u00c9 ./giu,"x").length;return t}
+};
+var o=document.getElementById("o"),N=Object.keys(T),i=0,tot=0;
+function step(){if(i==N.length){document.getElementById("h").textContent="DONE "+Math.round(tot);return}
+var f=T[N[i]],best=1e9,v;for(var r=0;r<5;r++){var a=performance.now();v=f();best=Math.min(best,performance.now()-a)}
+tot+=best;o.textContent+=(N[i]+"                              ").slice(0,28)+("        "+best.toFixed(1)).slice(-9)+" ms   "+v+"\n";i++;setTimeout(step,30)}
+setTimeout(step,500);
+</script>

@@ -1,0 +1,16 @@
+<!doctype html><meta charset=utf-8><title>key speed</title><body style="font:20px sans-serif;background:#fff;color:#000"><h2 id=h>Running...</h2><pre id=o style="font:18px monospace"></pre>
+<script>
+function objs(n){var a=[];for(var i=0;i<n;i++){var p=i%2?Object.prototype:{common:i},o=Object.create(p);for(var j=0;j<i%30;j++)o["f"+i+"_"+j]=j;o.name="n"+i;o.title="t"+i;o.val=i;o.next=null;a.push(o)}return a}
+var os=objs(64),ks=["title","val","next","common"],kn=["name","val","next","common"],k1="val",N=300000;
+function rd(o,k){return o[k]} function rd2(o,k){return o[k]} function rd3(o,k){return o[k]} function rd4(o,k){return o[k]} function has(o,k){return k in o} function wr(o,k,v){o[k]=v} function id(o){return o.val}
+var T={
+"o.val":function(){var t=0;for(var r=0;r<N;r++)t+=id(os[r&63]);return t},
+"o[k], one key":function(){var t=0;for(var r=0;r<N;r++)t+=rd(os[r&63],k1);return t},
+"o[k], own keys":function(){var t=0;for(var r=0;r<N;r++)if(rd2(os[r&63],ks[(r>>6)%3]))t++;return t},
+"o[k], with name":function(){var t=0;for(var r=0;r<N;r++)if(rd4(os[r&63],kn[(r>>6)%3]))t++;return t},
+"o[k], with inherited":function(){var t=0;for(var r=0;r<N;r++)if(rd3(os[r&63],ks[(r>>6)&3]))t++;return t},
+"k in o":function(){var t=0;for(var r=0;r<N;r++)if(has(os[r&63],ks[(r>>6)&3]))t++;return t},
+"o[k]=v":function(){for(var r=0;r<N;r++)wr(os[r&63],ks[(r>>6)%3],r);return os[1].val}};
+var o=document.getElementById("o"),K=Object.keys(T),i=0;
+function step(){if(i==K.length){document.getElementById("h").textContent="DONE";return}var f=T[K[i]],a=[],v;for(var r=0;r<8;r++){var t=performance.now();v=f();a.push((performance.now()-t)*1e6/N|0)}o.textContent+=(K[i]+"                       ").slice(0,22)+a.join(" ")+" ns   "+v+"\n";i++;setTimeout(step,20)}
+setTimeout(step,300)</script>
