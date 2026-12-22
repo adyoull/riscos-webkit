@@ -21,6 +21,10 @@ described in `patches/webkitgtk-2.52.6-PORT-NOTES.md`, and the patch is now
 `patches/webkitgtk-2.52.6-riscos.diff` (refreshed with `diff -u` against
 `build/work/webkit252/stock`). The 2.44.0 patch is kept for reference.
 
+**Strada is built from WebKitGTK 2.54.3 now** (0.0.0.325, 22 Dec 2026):
+`patches/webkitgtk-2.54.3-riscos.diff` goes on the stock 2.54.3 source
+(`git apply`). The 2.44 and 2.52.6 patches beside it are the earlier ports.
+
 ## Several cores: Multicore's MWC and "stage 2" (0.0.0.152 to 0.0.0.203)
 
 On a Pi 4 with Multicore's MWC module, UnixLib (from riscos-unixlib rc30 or
