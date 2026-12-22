@@ -1,0 +1,242 @@
+<!doctype html><meta charset=utf-8><title>JIT check</title><body style="font:20px sans-serif;background:#fff;color:#000"><h2 id=h>Running...</h2><pre id=o style="font:15px monospace;white-space:pre-wrap"></pre>
+<script id=s>// Strada JIT self-check: each function's answers when cold (interpreted) against hot (compiled)
+function ser(v, d) {
+  d = d || 0;
+  if (typeof v === "number") return Object.is(v, -0) ? "-0" : String(v);
+  if (typeof v === "string") return JSON.stringify(v);
+  if (typeof v === "bigint") return v + "n";
+  if (typeof v === "symbol") return "sym";
+  if (typeof v === "function") return "fn";
+  if (v === null || typeof v !== "object") return String(v);
+  if (d > 3) return "...";
+  if (ArrayBuffer.isView(v) && !(v instanceof DataView)) return v.constructor.name + "[" + Array.from(v, x => ser(x, d + 1)) + "]";
+  if (Array.isArray(v)) { var a = []; for (var i = 0; i < v.length && i < 200; i++) a.push(i in v ? ser(v[i], d + 1) : "hole"); return "[" + a + "]" + v.length; }
+  if (v instanceof Map) return "Map" + ser(Array.from(v), d + 1);
+  if (v instanceof Set) return "Set" + ser(Array.from(v), d + 1);
+  if (v instanceof Error) return v.name;
+  return "{" + Object.keys(v).map(k => k + ":" + ser(v[k], d + 1)) + "}";
+}
+var NUM = [0, -0, 1, -1, 2, 3, 7, 10, 255, 256, 65535, 65536, 0x3fffffff, 0x40000000, 2147483647, -2147483648, 2147483648, 4294967295, 4294967296, 0.5, -0.5, 1.5, 2.5, -1.5, 1e10, -1e10, 1e300, NaN, Infinity, -Infinity, 5e-324, 9007199254740993, 123456.789];
+var INT = [0, 1, -1, 2, 5, -7, 13, 31, 32, 33, 100, -100, 65535, 0x3fffffff, 2147483647, -2147483648];
+var STR = ["", "a", "ab", "abc", "abcd", "abcde", "abcdef", "abcdefg", "abcdefgh", "abcdefghi", "hello world", "hello worle", "\u2019", "ab\u2019cd", "ab\u2019ce", "\u00e9t\u00e9", "0", "1", "10", "-1", "length", "toString", "0123456789abcdef0123456789abcdef"];
+function pairs(a, b) { var r = []; for (var i = 0; i < a.length; i++) for (var j = 0; j < b.length; j++) r.push([a[i], b[j]]); return r; }
+function ones(a) { return a.map(x => [x]); }
+var MIX = [1, -5, 1.5, "a", "7", null, undefined, true, false, {}, [], [3], -0, NaN, 2147483647];
+var T = [];
+function t(name, args, body, inputs, pre) { T.push({ name, args, body, inputs, pre: pre || "" }); }
+["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>", "<", "<=", ">", ">=", "==", "===", "!=", "**"].forEach(o => {
+  t("num " + o, "a,b", "return a " + o + " b;", pairs(NUM, NUM));
+  t("int " + o, "a,b", "return ((a|0) " + o + " (b|0));", pairs(INT, INT));
+  t("int|0 " + o, "a,b", "return ((a|0) " + o + " (b|0))|0;", pairs(INT, INT));
+  t("mix " + o, "a,b", "return a " + o + " b;", pairs(MIX, MIX));
+});
+["abs", "floor", "ceil", "round", "trunc", "sqrt", "fround", "clz32", "sign", "sin", "exp", "log", "cbrt"].forEach(f => t("Math." + f, "a", "return Math." + f + "(a);", ones(NUM.concat(["3", null]))));
+["min", "max", "pow", "imul", "atan2", "hypot"].forEach(f => t("Math." + f, "a,b", "return Math." + f + "(a,b);", pairs(NUM, NUM)));
+t("neg inc dec", "a", "var b=a; b++; var c=a; c--; return [-a,~a,b,c,+a,!a,typeof a];", ones(NUM.concat(MIX)));
+t("floor|0", "a", "return [Math.floor(a)|0, a>>>0, Math.round(a)|0, Math.ceil(a/3)];", ones(NUM));
+t("mod const", "a", "a=a|0; return [a%8, a%10, a%7, (a/8)|0, (a/3)|0, a%-3];", ones(INT));
+t("int loop", "n", "var s=0; n=n&1023; for (var i=0;i<n;i++) s=(s*31+i*i)|0; return s;", ones(INT));
+t("dbl loop", "n", "var s=0.5; n=n&255; for (var i=0;i<n;i++) s=s*1.0001+i/3; return s;", ones(INT));
+t("many doubles", "a", "var b=a+.1,c=a+.2,d=a+.3,e=a+.4,f=a+.5,g=a+.6,h=a+.7,i=a+.8,j=a+.9,k=a+1.1,l=a+1.2,m=a+1.3,n=a+1.4,o=a+1.5; var x=Math.sin(b); return b*c+d*e-f*g+h*i-j*k+l*m-n*o+x+b+c+d+e+f+g+h+i+j+k+l+m+n+o;", ones(NUM));
+// strings
+t("str ==", "a,b", "return [a===b, a==b, a!==b, a<b, a>=b];", pairs(STR, STR.map(s => (s + "x").slice(0, s.length))));
+t("str sub ==", "a,b", "return a.substring(1) === b.substring(1) ? 1 : a.slice(1,4) === 'bcd' ? 2 : 0;", pairs(STR, STR));
+t("str const ==", "a", "return [a.substring(0,4)==='abcd', a.slice(0,5)==='abcde', a.slice(0,7)==='abcdefg', a.slice(1,9)==='bcdefghi', a==='hello world', a==='hello worle', a==='ab\\u2019cd'];", ones(STR));
+t("str methods", "a,b", "return [a.indexOf(b), a.startsWith(b), a.endsWith(b), a.includes(b), a.lastIndexOf(b)];", pairs(STR, STR));
+t("str index", "a,i", "return [a.charCodeAt(i), a.charAt(i), a[i], a.at(i), a.codePointAt(i), a.length];", pairs(STR, [0, 1, 2, 5, -1, 100]));
+t("str slice", "a,i", "return [a.slice(i), a.substring(i), a.substr(i,2), a.slice(-2,i), a.substring(3,i), a.substr(-3,i)];", pairs(STR, [0, 1, 2, 5, -1, 100]));
+t("str concat", "a,b", "var c=a+b; var d=a+'-'+b+1; return [c, c.length, d, `${a}|${b}`, (a+b)[0], (a+b)===(a+b)];", pairs(STR, STR));
+t("str case", "a", "return [a.toUpperCase(), a.toLowerCase(), a.trim(), a.split(''), a.repeat(2), a.padStart(12,'z')];", ones(STR));
+t("str num", "a", "return [parseInt(a), parseFloat(a), +a, a*2, Number(a), String(+a)];", ones(STR.concat(["12px", "0x1f", " 42 ", "1e3"])));
+t("switch str", "a", "switch(a){case 'abc':return 1;case 'abcd':return 2;case 'hello world':return 3;case '\\u2019':return 4;case '10':return 5;case '':return 6;default:return 0;}", ones(STR));
+t("switch int", "a", "switch(a){case 0:return 'z';case 1:return 'o';case 2:case 3:return 't';case 7:return 's';case -1:return 'm';default:return 'd';}", ones(INT.concat(MIX)));
+t("switch chr", "a", "switch(a[0]){case 'a':return 1;case 'h':return 2;case '0':return 3;case '\\u2019':return 4;default:return 0;}", ones(STR));
+t("num2str", "a", "return [a+'', String(a), a.toString(16), (a|0).toString(), a.toFixed ? a.toFixed(2):0];", ones(NUM));
+// arrays
+t("arr sum", "a", "var s=0; for(var i=0;i<a.length;i++) s+=a[i]; return s;", [[[1, 2, 3]], [[1.5, 2.5]], [["a", 1]], [[1, , 3]], [[]], [[2147483647, 1]], [[{}, 1]]]);
+t("arr oob", "a,i", "return [a[i], a[i+1], i in a, a.at(i)];", pairs([[1, 2, 3], [1.5, , 2], ["x"], []], [0, 1, 2, 3, -1, 100]));
+t("arr push", "x", "var a=[]; for(var i=0;i<20;i++) a.push(i&1?x:i); var p=a.pop(); a.length=5; a[7]=x; return [a,p,a.length];", ones(MIX));
+t("arr push3", "x,y", "var a=[1]; a.push(x,y,2); return a;", pairs(MIX, MIX));
+t("arr shift", "x", "var a=[x,1,2.5,'s']; var s=a.shift(); a.unshift(9,x); a.splice(1,1); a.reverse(); return [a,s];", ones(MIX));
+t("arr find", "x", "var a=[1,-5,1.5,'a','7',null,undefined,true,NaN,'abcdefg']; return [a.indexOf(x),a.includes(x),a.lastIndexOf(x)];", ones(MIX.concat(STR)));
+t("arr find str", "x", "var a=['ab','abcde','abcdefg','hello worle','hello world','abcdefgh']; return [a.indexOf(x),a.includes(x),a.indexOf(x+''),a.includes(('_'+x).slice(1))];", ones(STR));
+t("arr find num", "x", "return [[1,2,3,-5].indexOf(x),[1.5,2.5,NaN,-0].indexOf(x),[1.5,2.5,NaN,-0].includes(x),[1,2,7].includes(x)];", ones(MIX.concat(NUM)));
+t("arr sort", "x", "var a=[3,x,1,undefined,10,2]; a.sort(function(p,q){return p-q}); var b=['b',x,'a',,undefined].sort(); return [a,b];", ones([5, 0, -1, 1.5, 100]));
+t("arr hof", "x", "return [1,2,x,4].map(function(v){return v*2}).filter(function(v){return v>2}).reduce(function(p,c){return p+c},0);", ones(NUM));
+t("spread", "x", "var a=[1,x,3]; var b=[...a,...'hi',...new Set([x,x,2])]; function f(...r){return r.length+':'+r[1]} return [b,f(...a),Math.max(...a)];", ones(MIX));
+t("varargs", "n", "var a=[]; n=n&15; for(var i=0;i<n;i++)a.push(i*1.5); function f(){return arguments.length+arguments[0]} function g(x,y,z){return [x,y,z]} return [f.apply(null,a),g.apply(null,a),Reflect.apply(g,null,a)];", ones(INT));
+t("arguments", "a,b", "function f(x,y){x=5;arguments[1]=9;return [arguments[0],y,arguments.length,arguments[2]]} return [f(a,b),f(a),f(a,b,3)];", pairs(MIX.slice(0, 6), MIX.slice(0, 6)));
+t("destruct", "a,b", "var [x,y=4,...z]=[a,undefined,b,1]; var {p,q:{r}={r:b},...s}={p:a,m:1,n:b}; return [x,y,z,p,r,s];", pairs(MIX.slice(0, 5), MIX.slice(0, 5)));
+["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float32Array", "Float64Array"].forEach(c => {
+  t(c, "x", "var a=new " + c + "(9); for(var i=0;i<9;i++) a[i]=i&1?x:i; a[9]=1; var s=0; for(i=0;i<9;i++) s+=a[i]; return [a,s,a[9],a[-1],a.length,a.byteOffset,a.subarray(2,4)];", ones(NUM));
+  t(c + " sub", "x", "var b=new ArrayBuffer(64); var a=new " + c + "(b,8,3); a[0]=x;a[2]=x+1; return [a[0],a[1],a[2],new Uint8Array(b).join()];", ones(NUM));
+});
+t("DataView", "x", "var d=new DataView(new ArrayBuffer(24)); d.setInt32(1,x);d.setFloat64(5,x,true);d.setUint16(13,x);d.setInt8(15,x);d.setFloat32(17,x); return [d.getInt32(1),d.getUint32(1,true),d.getFloat64(5,true),d.getUint16(13),d.getInt16(13,true),d.getInt8(15),d.getUint8(15),d.getFloat32(17)];", ones(NUM));
+// objects and caches
+t("obj shapes", "x,k", "var os=[{a:x},{b:1,a:x},{c:1,b:2,a:x},{d:1,a:x},{e:1,a:x},{f:1,a:x},{g:1,a:x},{h:1,a:x},{i:1,a:x},{j:1,a:x}]; var r=[]; for(var i=0;i<os.length;i++){var o=os[i]; r.push(o.a,o.zz); o.a=i; o.n=x; r.push(o.a,o.n,'a' in o,'q' in o);} return r;", pairs(MIX.slice(0, 5), [0]));
+t("get_by_val", "o,k", "return [o[k], k in o, Object.prototype.hasOwnProperty.call(o,k)];", pairs([{ a: 1, 5: 2, ab: 3 }, [1, 2.5, "x"], [1.5, 2.5], new Float64Array(3), new Uint8Array([9, 8])], ["a", "ab", 0, 1, 2, 5, "0", "1", "length", -1, 1.5]));
+t("put_by_val", "v,k", "var os=[[1,2,3],[1.5,2.5],['s'],{},new Int8Array(4),new Float32Array(4),new Uint32Array(4),new Uint8ClampedArray(4),[,1]]; for(var i=0;i<os.length;i++) os[i][k]=v; return os;", pairs(MIX.concat([300, -300, 3e9]), [0, 1, 3, "x", "1"]));
+t("put_by_val setter", "v,k", "var got=[]; var os=[{set a(z){got.push(z)}},{set a(z){got.push(1,z)},b:2},{a:0},Object.create({set a(z){got.push(2,z)}})]; for(var i=0;i<4;i++) os[i][k]=v; return [got,os[2]];", pairs(MIX, ["a", "b"]));
+t("getters", "v", "var os=[{get a(){return v}},{b:1,get a(){return this.b}},{a:v},Object.create({get a(){return 'p'}}),new (class{get a(){return v+'c'}})]; var r=[]; for(var i=0;i<5;i++){r.push(os[i].a); r.push(os[i]['a']);} return r;", ones(MIX.slice(0, 9)));
+t("proto miss", "v", "function A(){this.x=v} A.prototype.m=function(){return this.x}; class B extends A{m(){return [super.m(),2]}} var o=new A,b=new B; return [o.m(),b.m(),o instanceof A,o instanceof B,b instanceof A,v instanceof Object,o.constructor===A];", ones(MIX));
+t("transition", "v", "var o={}; for(var i=0;i<12;i++) o['k'+i]=i&1?v:i; delete o.k3; o.k3=1; return [o,Object.keys(o).length,JSON.stringify(o)];", ones(MIX.slice(0, 9)));
+t("for in", "v", "var o={a:1,b:v,2:3},p={},r=''; for(var k in o){p[k]=o[k]; r+=k; if(o.hasOwnProperty(k)) r+='.';} for(k in [5,,6]) r+=k; return [p,r];", ones(MIX.slice(0, 9)));
+t("delete", "v", "var o={a:v,b:2,c:3}; var d=[delete o.b, delete o.zz, 'b' in o]; var n='a'; d.push(delete o[n]); return [d,o];", ones(MIX.slice(0, 6)));
+t("private", "v", "class P{#x=v;static #c=0;get(){return this.#x}set(z){this.#x=z;P.#c++;return P.#c}has(o){return #x in o}#m(){return 7}call(){return this.#m()}} var p=new P; return [p.get(),p.set(3),p.get(),p.has(p),p.has({}),p.call()];", ones(MIX.slice(0, 9)));
+t("map set", "v", "var m=new Map([[1,v],['a',2],[v,3]]); m.set(1.5,v); m.delete('a'); var s=new Set([v,v,1]); var r=[]; for(var [k,x] of m) r.push(k,x); for(var y of s) r.push(y); m.forEach(function(x,k){r.push(k)}); return [r,m.get(v),m.get(1),m.has('a'),m.size,s.has(v),s.size,[...m.keys()],[...m.values()],[...s.entries()]];", ones(MIX.concat(NUM)));
+t("weakmap", "v", "var k={},w=new WeakMap([[k,v]]),s=new WeakSet([k]); return [w.get(k),w.has({}),s.has(k),w.delete(k),w.get(k)];", ones(MIX.slice(0, 9)));
+t("closure", "v", "var n=0; function f(){n++; return function(){n+=v; return n}} var g=f(); g(); return [g(),n];", ones(NUM));
+t("try", "v", "var r=[]; for(var i=0;i<3;i++){try{ if(i==1) throw v; if(i==2) null.x; r.push(i);}catch(e){r.push(e)}finally{r.push('f')}} return r;", ones(MIX.slice(0, 9)));
+t("generator", "v", "function* g(){var x=yield 1; yield x; yield* [v,2]} var i=g(); return [i.next(),i.next(v),i.next(),[...i]];", ones(MIX.slice(0, 9)));
+t("bigint", "a,b", "a=BigInt(a);b=BigInt(b); return [a+b,a*b,a-b,b?a/b:0n,b?a%b:0n,a<b,a==b,a&b,a|b,a^b,-a,BigInt.asIntN(32,a*b),BigInt.asUintN(64,a)];", pairs(INT, INT));
+t("optional", "v", "var o={a:{b:v}}; return [o?.a?.b,o.z?.b,v??'n',v||'o',v&&'x',o.a?.c?.()];", ones(MIX));
+t("isnan etc", "v", "return [isNaN(v),isFinite(v),Number.isInteger(v),Number.isSafeInteger(v),Array.isArray(v),Object.is(v,-0),Object.is(v,NaN),!!v,v?1:2,v==null,typeof v];", ones(MIX.concat(NUM)));
+t("json", "v", "return [JSON.stringify({a:[v,1,'x'],b:{c:v}}),JSON.parse('{\"a\":[1,2.5,\"x\"],\"b\":null}')];", ones([1, 1.5, "a", null, true, -0]));
+t("date", "v", "var d=new Date(v*86400000); return [d.getTime(),d.getUTCDay(),d.getUTCFullYear(),d.getUTCMonth()];", ones([0, 1, 365, -1, 20000, 1.5]));
+t("recursion", "n", "function f(n){return n<2?n:f(n-1)+f(n-2)} return f(n&15);", ones(INT));
+t("bound", "v", "var f=function(a,b){return [this.q,a,b]}.bind({q:v},1); return [f(v),f.length,new (function(x){this.x=x}).bind(null,v)()];".replace("new (function(x){this.x=x}).bind(null,v)()", "0"), ones(MIX.slice(0, 9)));
+t("symbol", "v", "var s=Symbol('q'),o={[s]:v,a:1}; o[Symbol.toPrimitive]=function(){return 5}; return [o[s],s in o,o+1,s.description];", ones(MIX.slice(0, 9)));
+t("regexp", "a", "return [/b(c)?d*/.exec(a),a.replace(/[a-c]/g,'<$&>'),a.split(/l+/),/^h.*d$/.test(a),a.match(/o/g),a.replace(/(l)(o)/,function(m,x,y){return y+x}),a.search(/w/)];", ones(STR));
+t("inline depth", "x", "function a(x){return b(x+1)*2} function b(x){return c(x)-1} function c(x){return x>5?x*1.5:x|0} return a(x);", ones(NUM));
+t("osr", "x", "var o={v:x},s=0; for(var i=0;i<300;i++){ if(i==200) o={w:1,v:x}; if(i==250) o={v:'7'}; s=s+o.v*1;} return s;", ones([1, 1.5, "2", -1, 2147483647]));
+t("poly add", "a,b", "function add(p,q){return p+q} return [add(a,b),add(1,2),add('x',a),add(1.5,b)];", pairs(MIX, MIX));
+t("uint32", "a", "var u=a>>>0; return [u+1,u/2,u%10,u>5,-u,u*u,u>>>1,u|0,u===4294967295];", ones(NUM));
+t("negzero", "a,b", "return [a*b,0*a,-a*b,a%b,Math.round(-a/3),a/b];", pairs([0, -0, 1, -1, 5, -5], [0, -0, 1, -1, 5, -5]));
+
+function runTests(hot) {
+  var bad = [], n = 0, checks = 0;
+  for (const x of T) {
+    n++;
+    var mk = () => new Function(x.args, x.body);
+    var call = f => x.inputs.map(i => { try { return ser(f.apply(null, x.clone ? i : i.map(copy))); } catch (e) { return "throws " + (e && e.name); } });
+    var cold = [];
+    for (var i = 0; i < x.inputs.length; i++) { var f0 = mk(); var a = x.inputs[i].map(copy); try { cold.push(ser(f0.apply(null, a))); } catch (e) { cold.push("throws " + (e && e.name)); } }
+    var f = mk(), rounds = Math.max(3, Math.ceil(hot / x.inputs.length)), wrong = null;
+    for (var r = 0; r < rounds && !wrong; r++) {
+      if (r % 16 && r != rounds - 1) { for (var q = 0; q < x.inputs.length; q++) { try { f.apply(null, x.inputs[q].map(copy)); } catch (e) { } } continue; }
+      var h = call(f);
+      for (var i = 0; i < h.length; i++) { checks++; if (h[i] !== cold[i]) { wrong = x.name + "(" + x.inputs[i].map(v => ser(v)).join(",") + ") round " + r + ": cold " + cold[i].slice(0, 90) + " hot " + h[i].slice(0, 90); break; } }
+    }
+    // again with one kind of input at a time (so the DFG speculates)
+    if (!wrong) for (var s = 0; s < x.inputs.length && !wrong; s += Math.max(1, x.inputs.length >> 3)) {
+      var g = mk(); for (var r = 0; r < hot >> 2; r++) { try { g.apply(null, x.inputs[s].map(copy)); } catch (e) { } }
+      var h = call(g);
+      for (var i = 0; i < h.length; i++) { checks++; if (h[i] !== cold[i]) { wrong = x.name + "(" + x.inputs[i].map(v => ser(v)).join(",") + ") after " + x.inputs[s].map(v => ser(v)).join(",") + ": cold " + cold[i].slice(0, 90) + " hot " + h[i].slice(0, 90); break; } }
+    }
+    if (wrong) bad.push(wrong);
+  }
+  return { bad, n, checks };
+}
+function copy(v) { return Array.isArray(v) ? v.slice() : ArrayBuffer.isView(v) ? v.slice() : (v && typeof v === "object") ? Object.assign({}, v) : v; }
+
+// RegExps: the same Latin-1 text held as 8-bit and as 16-bit must give the same answer
+function runRegExps(count, seed) {
+  function rnd(n) { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % n; }
+  var bad = [], hits = 0;
+  function atom() { var k = rnd(10); if (k < 7) return "abch"[rnd(4)]; if (k == 7) return "."; if (k == 8) return "[ab]"; return "(?:ab|ha)"; }
+  for (var i = 0; i < count; i++) {
+    var p = "", L = 2 + rnd(9); for (var j = 0; j < L; j++) { p += atom(); if (!rnd(12)) p += "+"; }
+    var s = ""; for (j = 0; j < 40; j++) s += "abch"[rnd(4)];
+    if (rnd(2)) { var lit = p.replace(/\(\?:ab\|ha\)/g, "ab").replace(/\[ab\]/g, "b").replace(/\./g, "c").replace(/\+/g, ""); s = s.slice(0, 11) + lit + s.slice(11); }
+    var fl = rnd(3) ? "" : "i", w = (s + "\u2019");
+    var a = new RegExp(p, fl).exec(s), b = new RegExp(p, fl).exec(w);
+    if (a) hits++;
+    // '.' never needs the quote here: a match that doesn't use the last character must agree
+    if ((a ? a.index + a[0] : "none") !== (b ? b.index + b[0] : "none") && !(b && b[0].indexOf("\u2019") >= 0)) bad.push("/" + p + "/" + fl + " on " + s + ": 8-bit " + (a ? a.index : "none") + " 16-bit " + (b ? b.index : "none"));
+  }
+  return { bad, count, hits };
+}
+// WebAssembly numeric and memory operations, each a function of its own
+var WOPS = (function () {
+  var I = 127, L = 126, F = 125, D = 124, r = [];
+  function rng(a, b, params, res, n) { for (var o = a; o <= b; o++) r.push({ name: n + "." + o.toString(16), params, res, code: [o] }); }
+  rng(0x45, 0x45, [I], I, "i32eqz"); rng(0x46, 0x4f, [I, I], I, "i32cmp"); rng(0x50, 0x50, [L], I, "i64eqz"); rng(0x51, 0x5a, [L, L], I, "i64cmp");
+  rng(0x5b, 0x60, [F, F], I, "f32cmp"); rng(0x61, 0x66, [D, D], I, "f64cmp"); rng(0x67, 0x69, [I], I, "i32un"); rng(0x6a, 0x78, [I, I], I, "i32bin");
+  rng(0x79, 0x7b, [L], L, "i64un"); rng(0x7c, 0x8a, [L, L], L, "i64bin"); rng(0x8b, 0x91, [F], F, "f32un"); rng(0x92, 0x98, [F, F], F, "f32bin");
+  rng(0x99, 0x9f, [D], D, "f64un"); rng(0xa0, 0xa6, [D, D], D, "f64bin"); rng(0xa7, 0xa7, [L], I, "wrap");
+  rng(0xa8, 0xa9, [F], I, "i32trf32"); rng(0xaa, 0xab, [D], I, "i32trf64"); rng(0xac, 0xad, [I], L, "i64ext"); rng(0xae, 0xaf, [F], L, "i64trf32"); rng(0xb0, 0xb1, [D], L, "i64trf64");
+  rng(0xb2, 0xb3, [I], F, "f32i32"); rng(0xb4, 0xb5, [L], F, "f32i64"); rng(0xb6, 0xb6, [D], F, "demote"); rng(0xb7, 0xb8, [I], D, "f64i32"); rng(0xb9, 0xba, [L], D, "f64i64"); rng(0xbb, 0xbb, [F], D, "promote");
+  rng(0xbc, 0xbc, [F], I, "rei32"); rng(0xbd, 0xbd, [D], L, "rei64"); rng(0xbe, 0xbe, [I], F, "ref32"); rng(0xbf, 0xbf, [L], D, "ref64"); rng(0xc0, 0xc1, [I], I, "i32sx"); rng(0xc2, 0xc4, [L], L, "i64sx");
+  for (var k = 0; k < 8; k++) r.push({ name: "sat" + k, params: [[F, F, D, D][k & 3]], res: k < 4 ? I : L, code: [0xfc, k] });
+  // store then load, at an odd address too
+  [[I, 0x36, 0x28], [L, 0x37, 0x29], [F, 0x38, 0x2a], [D, 0x39, 0x2b], [I, 0x3a, 0x2c], [I, 0x3a, 0x2d], [I, 0x3b, 0x2e], [I, 0x3b, 0x2f], [L, 0x3c, 0x30], [L, 0x3c, 0x31], [L, 0x3d, 0x32], [L, 0x3d, 0x33], [L, 0x3e, 0x34], [L, 0x3e, 0x35]].forEach(function (m) {
+    [0, 1, 7].forEach(function (off) { r.push({ name: "mem" + m[2].toString(16) + "+" + off, params: [m[0]], res: m[0], raw: [0x41, 16, 0x20, 0, m[1], 0, off, 0x41, 16, m[2], 0, off] }); });
+  });
+  [I, L, F, D].forEach(function (ty, n) { r.push({ name: "select" + n, params: [ty, ty], res: ty, raw: [0x20, 0, 0x20, 1, 0x20, 0, 0x20, 1, [0x4a, 0x55, 0x5e, 0x64][n], 0x1b] }); });
+  // a loop with a 64-bit sum: s = sum(i*a + b), 100 times; and a br_table
+  r.push({ name: "loop", params: [L, L], res: L, locals: [[1, L], [1, I]], raw: [3, 0x40, 0x20, 2, 0x20, 0, 0x20, 3, 0xac, 0x7e, 0x20, 1, 0x7c, 0x7c, 0x21, 2, 0x20, 3, 0x41, 1, 0x6a, 0x22, 3, 0x41, 0xe4, 0, 0x48, 0x0d, 0, 0x0b, 0x20, 2] });
+  r.push({ name: "brtable", params: [I], res: I, raw: [2, 0x40, 2, 0x40, 2, 0x40, 0x20, 0, 0x0e, 2, 0, 1, 2, 0x0b, 0x41, 10, 0x0f, 0x0b, 0x41, 20, 0x0f, 0x0b, 0x41, 30] });
+  r.push({ name: "grow", params: [I], res: I, raw: [0x20, 0, 0x41, 1, 0x71, 0x40, 0, 0x1a, 0x3f, 0, 0x41, 0, 0x4a] });
+  r.push({ name: "fillcopy", params: [I], res: I, raw: [0x41, 0xc0, 0, 0x20, 0, 0x41, 9, 0xfc, 11, 0, 0x41, 0xd1, 0, 0x41, 0xc3, 0, 0x41, 5, 0xfc, 10, 0, 0, 0x41, 0xd2, 0, 0x28, 0, 0] });
+  // 6 doubles and 4 i64s live across a call to itself-free arithmetic: spills
+  r.push({ name: "manyf64", params: [D, D], res: D, raw: (function () { var c = []; for (var i = 0; i < 18; i++) c.push(0x20, i & 1, 0x20, 0, 0xa0); for (i = 0; i < 17; i++) c.push([0xa0, 0xa1, 0xa2][i % 3]); return c })() });
+  r.push({ name: "manyi64", params: [L, L], res: L, raw: (function () { var c = []; for (var i = 0; i < 12; i++) c.push(0x20, i & 1, 0x20, 0, 0x7c); for (i = 0; i < 11; i++) c.push([0x7c, 0x7d, 0x7e, 0x85][i % 4]); return c })() });
+  // branches and values from an i64 compare with a constant on either side
+  function sl(n) { var a = [], b; n = BigInt(n); for (;;) { b = Number(n & 127n); n >>= 7n; if ((n === 0n && !(b & 64)) || (n === -1n && (b & 64))) { a.push(b); return a } a.push(b | 128) } }
+  [0n, 1n, -1n, 1n << 32n, -(1n << 63n)].forEach(function (k) {
+    for (var op = 0x51; op <= 0x5a; op++) [[0x20, 0, 0x42, ...sl(k), op], [0x42, ...sl(k), 0x20, 0, op]].forEach(function (c, side) {
+      r.push({ name: "if" + side + " " + op.toString(16) + " " + k, params: [L], res: I, raw: [...c, 4, I, 0x41, 1, 5, 0x41, 2, 0x0b] });
+      r.push({ name: "brif" + side + " " + op.toString(16) + " " + k, params: [L], res: I, raw: [2, 0x40, ...c, 0x0d, 0, 0x41, 1, 0x0f, 0x0b, 0x41, 2] });
+      r.push({ name: "val" + side + " " + op.toString(16) + " " + k, params: [L], res: I, raw: c });
+      r.push({ name: "sel" + side + " " + op.toString(16) + " " + k, params: [L, L], res: L, raw: [0x20, 0, 0x20, 1, ...c, 0x1b] });
+    });
+  });
+  // the same for i32, f32 and f64 against 0
+  for (var o2 = 0x46; o2 <= 0x4f; o2++) r.push({ name: "if32 " + o2.toString(16), params: [I], res: I, raw: [0x20, 0, 0x41, 0, o2, 4, I, 0x41, 1, 5, 0x41, 2, 0x0b] }, { name: "if32r " + o2.toString(16), params: [I], res: I, raw: [0x41, 0, 0x20, 0, o2, 4, I, 0x41, 1, 5, 0x41, 2, 0x0b] });
+  for (o2 = 0; o2 < 6; o2++) r.push({ name: "iff32 " + o2, params: [F, F], res: I, raw: [0x20, 0, 0x20, 1, 0x5b + o2, 4, I, 0x41, 1, 5, 0x41, 2, 0x0b] }, { name: "iff64 " + o2, params: [D, D], res: I, raw: [0x20, 0, 0x20, 1, 0x61 + o2, 4, I, 0x41, 1, 5, 0x41, 2, 0x0b] });
+  // select: a constant on one side or both, temporaries, and references
+  var big = [0x42, ...sl(0x123456789abcdefn)], neg = [0x42, ...sl(-5n)], add = [0x20, 0, 0x20, 1, 0x7c], sub = [0x20, 0, 0x20, 1, 0x7d], cond = [0x20, 0, 0x20, 1, 0x53];
+  [[big, [0x20, 1]], [[0x20, 0], big], [big, neg], [add, sub], [add, big], [neg, sub], [add, [0x20, 0]], [[0x20, 1], [0x20, 1]]].forEach(function (p, n) { r.push({ name: "seli64 " + n, params: [L, L], res: L, raw: [...p[0], ...p[1], ...cond, 0x1b, 0x20, 0, 0x85] }); });
+  var R = 0x6f;
+  r.push({ name: "selref null", params: [I, R], res: R, raw: [0x20, 1, 0xd0, R, 0x20, 0, 0x1c, 1, R] });
+  r.push({ name: "selref null2", params: [I, R], res: R, raw: [0xd0, R, 0x20, 1, 0x20, 0, 0x1c, 1, R] });
+  r.push({ name: "selref a", params: [R, R], res: R, raw: [0x20, 0, 0x20, 1, 0x20, 0, 0xd1, 0x1c, 1, R] });
+  r.push({ name: "selref b", params: [R, R], res: R, raw: [0x20, 0, 0x20, 1, 0x20, 0, 0xd1, 0x45, 0x1c, 1, R] });
+  // calls: 64-bit arguments and results, with 64-bit values alive across them
+  var at = {}; r.forEach(function (o, i) { at[o.name] = i; });
+  [["i64bin.7e", L], ["i64bin.7c", L], ["manyi64", L], ["loop", L]].forEach(function (c) { r.push({ name: "call " + c[0], params: [L, L], res: L, raw: [0x20, 0, 0x20, 1, 0x7d, 0x20, 0, 0x20, 1, 0x10, ...wleb(at[c[0]]), 0x20, 1, 0x20, 0, 0x10, ...wleb(at[c[0]]), 0x85, 0x7c] }); });
+  r.push({ name: "call f64", params: [D, D], res: D, raw: [0x20, 0, 0x20, 1, 0xa1, 0x20, 0, 0x20, 1, 0x10, ...wleb(at["manyf64"]), 0xa0] });
+  return r;
+})();
+function wleb(n) { var a = []; do { var b = n & 127; n >>>= 7; a.push(n ? b | 128 : b); } while (n); return a; }
+function wmodule() {
+  function sec(id, body) { return [id].concat(wleb(body.length), body); }
+  function vec(xs) { return wleb(xs.length).concat.apply(wleb(xs.length), xs); }
+  function str(s) { return wleb(s.length).concat(s.split("").map(c => c.charCodeAt(0))); }
+  var types = [], funcs = [], exps = [[...str("m"), 2, 0]], codes = [];
+  WOPS.forEach(function (o, i) {
+    types.push([0x60, ...wleb(o.params.length), ...o.params, 1, o.res]); funcs.push(wleb(i)); exps.push([...str("f" + i), 0, ...wleb(i)]);
+    var c = o.raw || [].concat.apply([], o.params.map((_, n) => [0x20, n])).concat(o.code), loc = (o.locals || []).map(l => l), b = [...vec(loc), ...c, 0x0b];
+    codes.push([...wleb(b.length), ...b]);
+  });
+  return new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, ...sec(1, vec(types)), ...sec(3, vec(funcs)), ...sec(5, [1, 1, 1, 64]), ...sec(7, vec(exps)), ...sec(10, vec(codes))]);
+}
+var WI = [0, 1, -1, 2, 3, 7, -7, 31, 32, 33, 255, -128, 65535, 0x7fffffff, -0x80000000, 0x12345678, -0x5a5a5a5b];
+var WL = WI.map(BigInt).concat([1n << 32n, -(1n << 32n), (1n << 63n) - 1n, -(1n << 63n), 0x123456789abcdefn, -0x123456789abcdefn, 63n, 64n, 0x80000000n, 0xffffffffn, 1n << 53n, (1n << 53n) + 1n, 10000000000n]);
+var WD = [0, -0, 1, -1, 0.5, -0.5, 1.5, 2.5, -2.5, 0.1, 1e10, -1e10, 1e20, 1e300, -1e300, 1e-300, NaN, Infinity, -Infinity, 2147483647, 2147483648, -2147483648, -2147483649, 4294967295, 4294967296, 9223372036854775807, -9223372036854775808, 18446744073709551615, 3.9999, -0.9999, 16777217];
+function wrun(f, o) {
+  var h = 0x811c9dc5, dom = o.params.map(p => p == 127 ? WI : p == 126 ? WL : WD), n = 0, detail = [];
+  function put(v) { var s = typeof v === "number" ? (Object.is(v, -0) ? "-0" : v !== v ? "nan" : String(v)) : String(v); for (var i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); h = Math.imul(h ^ 44, 16777619); n++; detail.push(s); }
+  for (var a of dom[0]) { if (dom[1]) for (var b of dom[1]) { try { put(f(a, b)) } catch (e) { put("trap") } } else { try { put(f(a)) } catch (e) { put("trap") } } }
+  return { h: h >>> 0, n, detail };
+}
+function runWasm(expected) {
+  var bad = [], checks = 0, x;
+  try { x = new WebAssembly.Instance(new WebAssembly.Module(wmodule())).exports; } catch (e) { return { bad: ["module: " + e], n: WOPS.length, checks: 0 }; }
+  WOPS.forEach(function (o, i) {
+    for (var round = 0; round < 3; round++) { var r = wrun(x["f" + i], o); checks += r.n; if (r.h !== expected[i]) { bad.push(o.name + " round " + round + ": " + r.detail.slice(0, 14).join(" ")); break; } }
+  });
+  return { bad, n: WOPS.length, checks };
+}
+var WEXP=[3687354768,2304684432,370512441,403504953,2453777513,2158159257,774829577,4056423408,344490432,561494000,1382929568,3878389220,1459210749,154747629,2919255260,2271232540,553548932,341508004,2112676212,4076095700,3930826924,3014880812,812529705,924925488,3439982800,3547919040,3851152688,1457374768,1962892025,1169229792,4033767785,2981221849,4282193065,1339615161,15969279,2268565790,4065892686,434711455,1146924643,2016010854,1314752441,3022150930,3221943695,3937156313,843479428,1377827564,3944283505,1989654981,3238087179,1152307991,1720907140,1661489853,833330422,4276807117,1772474480,1119221164,58307396,1074131316,943396083,3692246826,250752694,671864483,1070292775,1383052515,1995244899,3934892896,298666417,3786012401,3451339126,97043253,3521813827,2620066480,138855239,1565224591,1835267050,1994437961,2848966686,68813497,1462761223,1788338875,183993243,399490668,2271574126,3388160069,2137599516,498682557,273918211,2680756596,2657565121,112811530,3488511129,3793232943,2975497843,786030894,1116636547,3388814709,1133745505,1698391618,2416469238,4258786987,2621606918,907864544,3849461606,42872836,885012653,2466070199,3488208027,3442561039,3600640918,3314013421,3630351942,2381934847,1586120021,827661746,42872836,885012653,4037711815,3308089083,827661746,782336655,642615473,1131586793,739832854,1116905545,3973423080,3119494056,2215358004,2416469238,305260430,3473057317,4029935775,2978570204,1558021269,750429660,1815887737,894009533,42872836,42872836,42872836,2442101509,2442101509,2442101509,827661746,827661746,827661746,2819477017,2819477017,2819477017,1116905545,1116905545,1116905545,87266506,87266506,87266506,3973423080,3973423080,3973423080,2480942584,2480942584,2480942584,3119494056,3119494056,3119494056,3997605040,3997605040,3997605040,2215358004,2215358004,2215358004,1725914729,1725914729,1725914729,2416469238,2416469238,2416469238,1605209028,1605209028,1605209028,3388940672,4138106355,2008001118,4150138735,1989432322,3996535721,726871760,2038133188,4270126194,2391720062,1807216526,1727038006,3878389220,2444371141,1807216526,1727038006,3878389220,2444371141,1727038006,1807216526,1051604364,2093978657,1727038006,1807216526,1051604364,2093978657,1129305677,3317074773,844927325,1220891271,982475326,1741932806,3760321604,3598593083,3935870917,3128082141,4248483973,3436083013,1727038006,1807216526,1051604364,2093978657,982475326,1741932806,3760321604,3598593083,1129305677,3317074773,844927325,1220891271,1727038006,1807216526,1051604364,2093978657,3935870917,3128082141,4248483973,3436083013,1741932806,982475326,3168691212,1323293703,3317074773,1129305677,3652393445,3643379131,1807216526,1727038006,3878389220,2444371141,3128082141,3935870917,3128082141,1360523681,3317074773,1129305677,3652393445,3643379131,1741932806,982475326,3168691212,1323293703,3128082141,3935870917,3128082141,1360523681,1807216526,1727038006,3878389220,2444371141,3943867526,3888381886,3801141724,1389317341,3943867526,3888381886,3801141724,1389317341,3888381886,3943867526,1570200020,623110121,3888381886,3943867526,1570200020,623110121,1741932806,982475326,3168691212,1323293703,496562413,2566602293,4131948509,2564680451,1807216526,1727038006,3878389220,2444371141,3256988885,427839373,4226137109,2432752233,496562413,2566602293,4131948509,2564680451,1741932806,982475326,3168691212,1323293703,3256988885,427839373,4226137109,2432752233,1807216526,1727038006,3878389220,2444371141,2566602293,496562413,3931373861,1705221759,982475326,1741932806,3760321604,3598593083,427839373,3256988885,2075319245,1174686301,1727038006,1807216526,1051604364,2093978657,982475326,1741932806,3760321604,3598593083,2566602293,496562413,3931373861,1705221759,1727038006,1807216526,1051604364,2093978657,427839373,3256988885,2075319245,1174686301,4203266230,3844373422,1451514564,686830341,4203266230,3844373422,1451514564,686830341,3844373422,4203266230,3402673532,769999121,3844373422,4203266230,3402673532,769999121,1491254286,4005918358,1025409004,621580999,3317074773,1129305677,3652393445,3643379131,3844373422,4203266230,3402673532,769999121,3935870917,3128082141,4248483973,3436083013,3317074773,1129305677,3652393445,3643379131,1491254286,4005918358,1025409004,621580999,3935870917,3128082141,4248483973,3436083013,3844373422,4203266230,3402673532,769999121,1129305677,3317074773,844927325,1220891271,4005918358,1491254286,1803798388,3919764747,3128082141,3935870917,3128082141,1360523681,4203266230,3844373422,1451514564,686830341,4005918358,1491254286,1803798388,3919764747,1129305677,3317074773,844927325,1220891271,4203266230,3844373422,1451514564,686830341,3128082141,3935870917,3128082141,1360523681,2934195654,2390833534,944877020,1759483925,2934195654,2390833534,944877020,1759483925,2390833534,2934195654,1337597908,3045089901,2390833534,2934195654,1337597908,3045089901,559057397,2410505773,1380012181,2597341679,2224125822,2828926726,3764763156,1580785527,385811469,3187439509,2128557245,2606638325,4020770998,210964366,2953921820,582758589,2224125822,2828926726,3764763156,1580785527,559057397,2410505773,1380012181,2597341679,4020770998,210964366,2953921820,582758589,385811469,3187439509,2128557245,2606638325,2828926726,2224125822,2527418972,162221003,2410505773,559057397,801190925,771188423,210964366,4020770998,3177763444,2384412713,3187439509,385811469,3100032965,2257515029,2410505773,559057397,801190925,771188423,2828926726,2224125822,2527418972,162221003,3187439509,385811469,3100032965,2257515029,210964366,4020770998,3177763444,2384412713,1285856446,2293580230,4258354980,4227616077,1285856446,2293580230,4258354980,4227616077,2293580230,1285856446,747307884,3531092717,2293580230,1285856446,747307884,3531092717,3935870917,3128082141,4248483973,3436083013,2293580230,1285856446,747307884,3531092717,3317074773,1129305677,3652393445,3643379131,1345691798,835628078,2101924412,324227391,2293580230,1285856446,747307884,3531092717,3935870917,3128082141,4248483973,3436083013,1345691798,835628078,2101924412,324227391,3317074773,1129305677,3652393445,3643379131,1285856446,2293580230,4258354980,4227616077,3128082141,3935870917,3128082141,1360523681,835628078,1345691798,3505467348,590920967,1129305677,3317074773,844927325,1220891271,3128082141,3935870917,3128082141,1360523681,1285856446,2293580230,4258354980,4227616077,1129305677,3317074773,844927325,1220891271,835628078,1345691798,3505467348,590920967,3294395728,3294395728,885752699,885752699,3623667416,4058665304,3086657787,885752699,4058665304,3623667416,885752699,3086657787,1551055667,3927372467,3294395728,726871760,3927372467,1551055667,726871760,3294395728,4289390803,1930466691,3815705624,1501639720,2472396184,1514827595,620546088,3394790555,2223292064,56401635,3211551904,1708564179,2519446061,1608115823,223227275,3652726980,1803305929,1529574706,433086471,1995244899,606476090,995931273,791120409,1515854483,58307396,58307396,2918487316,1869910886,553906741];</script><script>
+var o=document.getElementById("o"),h=document.getElementById("h"),fails=0;
+function say(x){o.textContent+=x+"\n";console.log("JITCHECK "+x)}
+function show(w,r){fails+=r.bad.length; say(w+": "+(r.n?r.n+" functions, "+r.checks+" answers":r.count+" patterns, "+r.hits+" matching")+", "+r.bad.length+" wrong"); r.bad.slice(0,14).forEach(function(b){say("  "+b)})}
+say("/abab/ in 16-bit text: "+/abab/.test("xxabab\u2019")+", /there/: "+/there/.test("is there\u2019")+", /hehe/: "+/hehe/.test("hehe \u2019"));
+setTimeout(function(){var t0=Date.now(); show("RegExp",runRegExps(6000,7)); show("WebAssembly",runWasm(WEXP)); setTimeout(function(){
+ show("Page",runTests(1200)); say("page: "+(Date.now()-t0)+" ms");
+ var src=document.getElementById("s").textContent+"\nonmessage=function(){try{var a=runTests(1200),b=runWasm(WEXP);a.bad=a.bad.concat(b.bad);a.n+=b.n;a.checks+=b.checks;postMessage(a)}catch(e){postMessage({bad:['worker threw '+e],n:0,checks:0,count:0})}}";
+ var u=URL.createObjectURL(new Blob([src])),left=3;
+ for(let i=0;i<3;i++){var w=new Worker(u); w.onmessage=function(e){show("Worker "+i,e.data); if(!--left){h.textContent=fails?"DONE: "+fails+" WRONG":"DONE: all right"; say("done, "+(Date.now()-t0)+" ms, wrong "+fails)}}; w.onerror=function(e){say("worker "+i+" error "+e.message)}; w.postMessage(1)}
+},50)},300);
+</script>
