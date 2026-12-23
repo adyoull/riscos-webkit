@@ -35,8 +35,9 @@ thread that calls a SWI a worker can't do is moved to core 0 for it
 - **Normal start:** WebKit's own threads (the JIT compilers, the garbage
   collector's markers, the parsers, the network task's threads) run on the
   workers; each task's main thread stays on core 0 with the Wimp.
-- **Stage 2** (`*Set MiniBrowser$MainCore worker` before starting, from
-  0.0.0.152): the web content task's main thread, where the JavaScript
+- **Stage 2** (from 0.0.0.338 the default on CPUs without LPAE, such as the
+  ARMX6's, `*Set Strada$MainCore core0` for a normal start; elsewhere
+  `*Set Strada$MainCore worker` before starting, from 0.0.0.152): the web content task's main thread, where the JavaScript
   runs, moves to a worker. A "pump" thread stays on core 0 for the Wimp and
   for the work that must be there. Pieces that make it work:
   - the pump ends the task on core 0 (0.0.0.161); frame round trips
