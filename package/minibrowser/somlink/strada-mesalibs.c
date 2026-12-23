@@ -21,10 +21,31 @@ static const char *mesalibs[] = {
   "MesaLibs:libOSMesa/so/8",
 };
 
+/* When they can't be loaded, each stub calls this: EGL and the rest then
+   fail as they do with no display (the slots were left unset, and a call
+   through one returned rubbish). (0.0.0.330)  */
+extern void *somlink_slots[] __attribute__ ((weak));
+extern const unsigned somlink_nslots __attribute__ ((weak));
+
+static int
+no_library (void)
+{
+  return 0;
+}
+
+static char failed[252];
+
+/* Why they couldn't be loaded, for the browser's error box; NULL if they
+   were.  */
+const char *
+riscos_mesalibs_failed (void)
+{
+  return failed[0] ? failed : NULL;
+}
+
 void
 riscos_mesalibs_load (void)
 {
-  static _kernel_oserror e;
   char err[200];
 
   /* Strada$MesaLibs <path>: the three from another build, to try one
@@ -48,11 +69,11 @@ riscos_mesalibs_load (void)
 		    somlink_exports, somlink_nexports, err, sizeof (err))
       || somlink_bind_stubs (err, sizeof (err)))
     {
-      e.errnum = 0;
-      snprintf (e.errmess, sizeof (e.errmess),
-		"Strada needs !MesaLibs 20.3.5-26 or later and SOManager"
-		" (in !Boot.Resources): %s", err);
-      fprintf (stderr, "%s\n", e.errmess);
-      _swix (OS_GenerateError, _IN (0), &e);
+      snprintf (failed, sizeof (failed), "!MesaLibs 20.3.5-26 or later and"
+		" SOManager are needed in !Boot.Resources: %s", err);
+      fprintf (stderr, "Strada: %s\n", failed);
+      if (&somlink_nslots)
+	for (unsigned i = 0; i < somlink_nslots; i++)
+	  somlink_slots[i] = (void *) no_library;
     }
 }
