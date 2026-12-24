@@ -95,7 +95,12 @@
 950 SYS "Wimp_CreateIcon",,b% TO icon%
 960 REM The picture, in a sprite area of this program's own
 970 area%=0
+975 REM (tried a few times: once on a Pi the first try found no file)
+976 LOCAL n%
+977 FOR n%=1 TO 5
 980 SYS "XOS_File",17,FNvar("Strada$Dir")+".Splash" TO f%,,,,l%
+982 IF f%=1 THEN n%=5 ELSE SYS "OS_ReadMonotonicTime" TO x%:REPEAT SYS "OS_ReadMonotonicTime" TO y%:UNTIL y%-x%>5
+984 NEXT
 990 IF f%=1 THEN DIM area% l%+16:area%!0=l%+16:area%!4=0:area%!8=16:area%!12=16:SYS "OS_SpriteOp",&10A,area%,FNvar("Strada$Dir")+".Splash"
 995 REM The banner, the version centred under its "Strada" (0.0.0.358); without it, the icon and words
 1000 IF area%<>0 THEN ww%=1040:wh%=420:li%=2 ELSE ww%=760:wh%=320:li%=4

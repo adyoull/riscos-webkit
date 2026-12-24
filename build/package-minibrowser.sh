@@ -133,6 +133,8 @@ cp "$PTHTICKER" "$A/PThrTicker,ffa"
 # StradaIPC (module/stradaipc): the video overlay's frames and waking
 bash module/stradaipc/build.sh "$WORK/stradaipc" >/dev/null
 cp "$WORK/stradaipc/StradaIPC,ffa" "$A/StradaIPC,ffa"
+# HWVideoIPU 0.03 (riscos-reelhwaccel 0.2.58): the ARMX6's VPU interrupt
+cp module/hwvideoipu/HWVideoIPU,ffa "$A/HWVideoIPU,ffa"
 # ICU's data, which the program loads into a dynamic area its tasks share
 cp "$P/share/icudt${ICU_VERSION%%.*}l.dat" "$A/ICUData,ffd"
 

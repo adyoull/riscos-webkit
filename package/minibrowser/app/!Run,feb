@@ -47,6 +47,10 @@ RMEnsure CryptRandom 0 Error Strada needs the CryptRandom module. Install it wit
 | are John Duffell's and aren't included.
 RMEnsure SharedSound 1.07 IfThere System:Modules.SSound Then RMLoad System:Modules.SSound
 RMEnsure StreamManager 0.03 IfThere System:Modules.StreamMan Then RMLoad System:Modules.StreamMan
+| The ARMX6's video decoder starts its next picture by itself with this
+| (riscos-reelhwaccel's HWVideoIPU; it loads on no other machine, and
+| without it video plays as before, less smoothly) (0.0.0.359)
+X RMEnsure HWVideoIPU 0.03 RMLoad <Strada$Dir>.HWVideoIPU
 | A playing video through a hardware overlay when there's one (optional)
 RMEnsure VideoOverlay 0 IfThere System:Modules.VideoOverlay Then RMLoad System:Modules.VideoOverlay
 Set Strada$SSB 1
