@@ -805,6 +805,10 @@ work for the handshake. So from 0.0.0.18 the network task does TLS itself:
   arrives on the socket, not at the next 10 ms tick.
 - Not there yet: ALPN (so no HTTP/2 over it), and
   accepting a certificate by hand.
+- `*Set WEBKIT_TLS_TIMES 1` writes where TLS's time goes to the same log
+  (handshakes, decrypting, sending, and the socket calls inside them), every
+  five seconds of traffic. `tests/pi/tlsspeed.c` (TLSSpeed) measures the
+  calculations alone.
 - `*Set MiniBrowser$TLS acornssl` before starting goes back to AcornSSL.
   `*Set WEBKIT_TLS_LOG 1` writes each connection's protocol and suite to
   the network task's log (`<Wimp$ScrapDir>.WebKitNet<n>`).

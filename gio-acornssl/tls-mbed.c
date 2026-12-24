@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <mbedtls/ctr_drbg.h>
@@ -51,6 +52,7 @@ typedef struct {
     int shaken;
     int ended;        /* the server closed (close_notify or the socket) */
     int failed;       /* an error already reported */
+    long long shakeOwn, shakeIo; /* WEBKIT_TLS_TIMES: this handshake so far, ns */
     size_t have, at;  /* plain[at .. have) is waiting */
     unsigned char plain[PLAIN_SIZE];
 } Session;
@@ -64,6 +66,56 @@ static mbedtls_ssl_config s_config;
 static mbedtls_x509_crt s_authorities;
 static mbedtls_entropy_context s_entropy;
 static mbedtls_ctr_drbg_context s_random;
+
+/* WEBKIT_TLS_TIMES 1: where TLS's time goes. For each kind of work, Mbed
+   TLS's own time and the socket calls made inside it (system calls, which
+   MWC sends to core 0 whichever thread makes them), written to the log
+   every five seconds while there is any. It's elapsed time: the desktop's
+   turns (the yield thread) are in it, so `longest` can be another task's. */
+enum { T_FULL, T_RESUMED, T_READ_CHACHA, T_READ_AES, T_WRITE, T_READY, T_KINDS };
+static const char *const s_kindName[T_KINDS] = {
+    "full handshakes", "resumed handshakes", "decrypting ChaCha20", "decrypting AES", "sending", "authorities" };
+static struct { unsigned calls, records; long long bytes, own, io, longest; } s_times[T_KINDS];
+static int s_timing = -1;
+static long long s_io, s_timesFrom;
+
+static long long now(void)
+{
+    struct timespec t;
+    if (s_timing < 0)
+        s_timing = getenv("WEBKIT_TLS_TIMES") != NULL;
+    if (!s_timing)
+        return 0;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000000000LL + t.tv_nsec;
+}
+
+static void add_time(int kind, long long own, long long io, long long bytes)
+{
+    long long at;
+    if (s_timing <= 0)
+        return;
+    s_times[kind].calls++;
+    s_times[kind].own += own;
+    s_times[kind].io += io;
+    s_times[kind].bytes += bytes;
+    s_times[kind].records += bytes > 0;
+    if (own > s_times[kind].longest)
+        s_times[kind].longest = own;
+    at = now();
+    if (!s_timesFrom)
+        s_timesFrom = at;
+    if (at - s_timesFrom < 5000000000LL)
+        return;
+    fprintf(stderr, "TLS times, %.1f s:", (at - s_timesFrom) / 1e9);
+    for (int i = 0; i < T_KINDS; i++)
+        if (s_times[i].calls)
+            fprintf(stderr, " %s %u (%u with data, %lld KB) own %.1f ms, socket %.1f ms, longest %.1f ms;", s_kindName[i],
+                s_times[i].calls, s_times[i].records, s_times[i].bytes / 1024, s_times[i].own / 1e6, s_times[i].io / 1e6, s_times[i].longest / 1e6);
+    fprintf(stderr, "\n");
+    memset(s_times, 0, sizeof s_times);
+    s_timesFrom = at;
+}
 
 /* ChaCha20-Poly1305 first: in plain C on a Pi 4 (no AES instructions) it
    runs at 82 MB/s against AES-GCM's 11. The server still chooses. */
@@ -176,6 +228,7 @@ static int ready(char *message)
         return s_ready > 0;
     }
     s_ready = -1;
+    long long began = now();
     psa_crypto_init(); /* TLS 1.3 needs it */
     mbedtls_entropy_init(&s_entropy);
     mbedtls_ctr_drbg_init(&s_random);
@@ -207,13 +260,16 @@ static int ready(char *message)
     mbedtls_ssl_conf_tls13_enable_signal_new_session_tickets(&s_config, MBEDTLS_SSL_TLS1_3_SIGNAL_NEW_SESSION_TICKETS_ENABLED);
 #endif
     s_ready = 1;
+    add_time(T_READY, now() - began, 0, 0);
     return 1;
 }
 
 /* Mbed TLS's reading and writing: the socket is non-blocking (GIO's). */
 static int bio_send(void *ctx, const unsigned char *data, size_t size)
 {
+    long long began = now();
     int r = write(((Session *)ctx)->fd, data, size);
+    s_io += now() - began;
     if (r >= 0)
         return r;
     if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR || errno == ENOTCONN || errno == EINPROGRESS)
@@ -223,7 +279,9 @@ static int bio_send(void *ctx, const unsigned char *data, size_t size)
 
 static int bio_receive(void *ctx, unsigned char *data, size_t size)
 {
+    long long began = now();
     int r = read(((Session *)ctx)->fd, data, size);
+    s_io += now() - began;
     if (r >= 0)
         return r;
     if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR || errno == ENOTCONN || errno == EINPROGRESS)
@@ -283,9 +341,14 @@ static TlsMbedStatus shake(Session *s, char *message)
         return TLS_MBED_OK;
     if (s->failed)
         return TLS_MBED_FAILED;
+    long long began = now(), io = s_io;
     r = mbedtls_ssl_handshake(&s->ssl);
+    io = s_io - io;
+    s->shakeOwn += now() - began - io;
+    s->shakeIo += io;
     if (!r) {
         s->shaken = 1;
+        add_time(s->verified ? T_FULL : T_RESUMED, s->shakeOwn, s->shakeIo, 0);
         if (getenv("WEBKIT_TLS_LOG"))
             fprintf(stderr, "TLS: %s, %s, %s, %s\n", s->host, mbedtls_ssl_get_version(&s->ssl), mbedtls_ssl_get_ciphersuite(&s->ssl),
                 s->verified ? "certificates checked" : "resumed");
@@ -330,7 +393,13 @@ TlsMbedStatus tls_mbed_receive(int session, void *buffer, size_t size, int peek,
     if (status != TLS_MBED_OK)
         return status;
     while (s->at == s->have && !s->ended) {
+        long long began = now(), io = s_io;
         int r = mbedtls_ssl_read(&s->ssl, s->plain, sizeof s->plain);
+        if (s_timing > 0) {
+            const char *suite = mbedtls_ssl_get_ciphersuite(&s->ssl);
+            io = s_io - io;
+            add_time(suite && strstr(suite, "CHACHA") ? T_READ_CHACHA : T_READ_AES, now() - began - io, io, r > 0 ? r : 0);
+        }
         if (r > 0) {
             s->at = 0;
             s->have = r;
@@ -377,11 +446,14 @@ TlsMbedStatus tls_mbed_send(int session, const void *buffer, size_t size, size_t
     /* A TLS 1.3 server may send a session ticket at any time, also while
        Mbed TLS is writing (a resumed connection usually gets a new one
        straight after the handshake): keep it and write again. */
+    long long began = now(), io = s_io;
     do {
         r = mbedtls_ssl_write(&s->ssl, buffer, size);
         if (r == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET)
             keep_session(s);
     } while (r == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET);
+    io = s_io - io;
+    add_time(T_WRITE, now() - began - io, io, r > 0 ? r : 0);
     if (r >= 0) {
         *done = r;
         return TLS_MBED_OK;

@@ -6,6 +6,11 @@ O=$WORK/pi-tests; mkdir -p "$O"
 arm-riscos-gnueabihf-gcc $RO_CFLAGS -mthumb -Wall -isystem $UL_INC -I$P/include -Igio-acornssl \
   tests/pi/nettest.c gio-acornssl/acornssl-swi.c gio-acornssl/tls-mbed.c -o "$O/NetTest" -static \
   -L$UL_LIB -L$P/lib -lmbedtls -lmbedx509 -lmbedcrypto -lsqlite3 -lm -lpthread
+# TLSSpeed: Mbed TLS's calculations alone (tests/pi/tlsspeed.c)
+arm-riscos-gnueabihf-gcc $RO_CFLAGS -mthumb -O2 -Wall -isystem $UL_INC -I$P/include tests/pi/tlsspeed.c -o "$O/TLSSpeed.elf" -static \
+  -L$UL_LIB -L$P/lib -lmbedtls -lmbedx509 -lmbedcrypto -lpthread
+arm-riscos-gnueabihf-strip "$O/TLSSpeed.elf"
+"$UNIXLIB_WEB/tools/elf2aif/elf2aif" -e "$O/TLSSpeed.elf" "$O/TLSSpeed,ff8" > /dev/null
 # The application: the program stripped, as an Absolute (AIF)
 ELF2AIF=$UNIXLIB_WEB/tools/elf2aif/elf2aif
 [ -x "$ELF2AIF" ] || make -C "$UNIXLIB_WEB/tools/elf2aif" >/dev/null
