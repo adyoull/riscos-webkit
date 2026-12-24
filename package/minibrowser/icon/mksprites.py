@@ -9,8 +9,9 @@ is as big as the artwork itself, with no empty rows above and below it.
                           for the loading window)
 
 Each holds !strada (the application's icon) and sm!strada (its small icon),
-as 32 bits a pixel (&00BBGGRR words) with a 1-bit mask, as riscos-gtk's
-template's sprites are: !Sprites 40 and 20 pixels wide at 90 dpi,
+as 32 bits a pixel (&00BBGGRR words) with an 8-bit alpha mask (bit 31 of the
+mode word; RISC OS 5.2x and Select's SpriteExtend), so that the outline
+blends into whatever is behind it (0.0.0.351; a 1-bit mask left it jagged): !Sprites 40 and 20 pixels wide at 90 dpi,
 !Sprites11 80 and 40 at 180 dpi.
 
 Copyright (c) 2026 Andrew Youll. BSD-2-Clause."""
@@ -31,24 +32,23 @@ def sprite(name, width, mode, square=False):
         whole.paste(im, (0, (width - height) // 2))
         im, height = whole, width
     words = width  # 32 bits a pixel: a word each
-    mask_words = (width + 31) // 32
+    mask_bytes = (width + 3) & ~3  # 8 bits a pixel, each row a whole number of words
     image = bytearray()
     mask = bytearray()
     for y in range(height):
-        row = bytearray(mask_words * 4)
+        row = bytearray(mask_bytes)
         for x in range(width):
             r, g, b, a = im.getpixel((x, y))
-            if a < 128:
+            if not a:
                 r = g = b = 0
-            else:
-                row[x // 8] |= 1 << (x % 8)
+            row[x] = a
             image += struct.pack('<I', r | g << 8 | b << 16)
         mask += row
     header_size = 44
     total = header_size + len(image) + len(mask)
     header = struct.pack('<I12s7I', total, name.encode().ljust(12, b'\0'),
                          words - 1, height - 1, 0, 31,
-                         header_size, header_size + len(image), mode)
+                         header_size, header_size + len(image), mode | 1 << 31)
     return header + bytes(image) + bytes(mask)
 
 def area(sprites):
