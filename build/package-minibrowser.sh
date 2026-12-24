@@ -123,7 +123,7 @@ for f in package/minibrowser/app/*; do
 done
 # Strada's icons (!strada, sm!strada: the Filer shows an application's icon
 # by its directory's name), from package/minibrowser/icon/strada-1024.png:
-# a road ("strada", in Spanish "estrada") running to a globe, the web
+# a road ("strada", in Spanish "estrada") running through a globe, the web
 python3 package/minibrowser/icon/mksprites.py "$A"
 cp package/minibrowser/Test/* "$A/Test/"
 for f in "$A"/Test/*; do mv "$f" "$f,faf"; done
@@ -164,6 +164,9 @@ fi
   else cat; fi > "$A/fonts/fonts.conf"
 cp -r "$D/theme/gtk-3.0" "$A/share/themes/RISCOS/"
 cp -r "$D/icons" "$D/mime" "$A/share/"
+# Strada's logo, for its about: pages (main.c, riscosAboutLogo)
+mkdir -p "$A/share/strada"
+cp package/minibrowser/branding/strada-logo-page.png "$A/share/strada/logo.png"
 cp "$D/schemas/gschemas.compiled" "$A/share/glib-2.0/schemas/"
 # '@' can't be in a RISC OS file name: the theme's @2 (double-size)
 # pictures can't be unpacked there, and GTK only uses them at scale 2

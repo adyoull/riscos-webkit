@@ -26,6 +26,18 @@ TlsMbedStatus tls_mbed_open(int fd, const char* hostname, int* session, char* me
 TlsMbedStatus tls_mbed_receive(int session, void* buffer, size_t size, int peek, size_t* done, char* message);
 TlsMbedStatus tls_mbed_send(int session, const void* buffer, size_t size, size_t* done, char* message);
 void tls_mbed_close(int session);
+/* The handshake may be calculated on another thread (MWC's worker cores):
+   what that is doing. CALCULATED: the next step can be taken. */
+typedef enum { TLS_MBED_NOT_CALCULATING, TLS_MBED_CALCULATING, TLS_MBED_CALCULATED } TlsMbedStage;
+TlsMbedStage tls_mbed_stage(int session);
+/* If any handshake is being calculated and none is waiting to be taken
+   further: wait until one is, or this long. */
+void tls_mbed_wait(int milliseconds);
+/* Whether any handshake is waiting to be taken further. WebKit's main loop
+   asks (AuxiliaryProcessMain.cpp), and does that before the Wimp's turn. */
+int tls_mbed_results_waiting(void);
+/* Whether there are bytes to read that the socket won't announce */
+int tls_mbed_pending(int session);
 /* The cipher suite's name once the handshake is over, or NULL */
 const char* tls_mbed_cipher(int session);
 /* Once the handshake is over: the certificates the server sent (its own

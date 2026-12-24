@@ -1,5 +1,10 @@
 # riscos-webkit
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="package/minibrowser/branding/strada-logo-dark.jpg">
+  <img alt="Strada, web browser for RISC OS" src="package/minibrowser/branding/strada-logo-light.png" width="600">
+</picture>
+
 WebKit for RISC OS: a web browser port. WebKitGTK **2.52.6** on riscos-gtk
 (GTK 3), built with riscos-crossdev's GCC 16.2 toolchain (binutils 2.45.1,
 `arm-riscos-gnueabihf`, `GCC16=1 WEBKIT=2.52`) and riscos-unixlib-web, an
@@ -803,6 +808,16 @@ work for the handshake. So from 0.0.0.18 the network task does TLS itself:
   some (the BBC's) still pick AES-256-GCM. NEON AES and GHASH are to come.
 - From 0.0.0.19 a handshake's next step is taken when the server's answer
   arrives on the socket, not at the next 10 ms tick.
+- **Handshakes on MWC's worker cores (0.0.0.350).** They are four fifths of
+  what TLS costs, nearly all calculation. With MWC loaded up to three are
+  calculated at once on the workers; the socket calls stay on core 0
+  (`tls-mbed.c`, "The handshake"). `*Set Strada$TLSCore core0` keeps them on
+  core 0. A thread makes no system call to say it has finished (that waited
+  for this task's next turn at the Wimp); the main loop looks, and deals with
+  a finished one before the Wimp's turn (`AuxiliaryProcessMain.cpp`). Up to
+  0.0.0.346 a waiting handshake also asked its socket again and again, up to
+  40 ms at a time. Host test: `tests/host/gio-acornssl/run-mbed.sh` (thread
+  and address sanitisers).
 - Not there yet: ALPN (so no HTTP/2 over it), and
   accepting a certificate by hand.
 - `*Set WEBKIT_TLS_TIMES 1` writes where TLS's time goes to the same log

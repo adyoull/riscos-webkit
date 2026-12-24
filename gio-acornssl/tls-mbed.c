@@ -23,7 +23,12 @@
  */
 #include "tls-mbed.h"
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE /* pthread_attr_setmwc_np, pthread_setname_np */
+#endif
 #include <errno.h>
+#include <pthread.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,13 +43,20 @@
 #include <mbedtls/x509_crt.h>
 #include <psa/crypto.h>
 
+#ifdef __riscos__
+#include <kernel.h>
+#include <swis.h>
+#endif
+
 /* net_sockets.h's MBEDTLS_ERR_NET_CONN_RESET, for our own socket calls */
 #define MBEDTLS_ERR_NET_CONN_RESET_ (-0x0050)
 
 /* A connection. Mbed TLS has no "peek", and GIO asks "is there anything
    to read?" by peeking: decrypted data waits in `plain`. */
 #define PLAIN_SIZE 16384 /* a TLS record's most */
-typedef struct {
+#define ARRIVED_SIZE 16384
+enum { IDLE, QUEUED, RUNNING, DONE };
+typedef struct Session {
     mbedtls_ssl_context ssl;
     int fd;
     char host[256];   /* for resuming: the name the session is kept under */
@@ -52,14 +64,34 @@ typedef struct {
     int shaken;
     int ended;        /* the server closed (close_notify or the socket) */
     int failed;       /* an error already reported */
-    long long shakeOwn, shakeIo; /* WEBKIT_TLS_TIMES: this handshake so far, ns */
+    long long io;     /* WEBKIT_TLS_TIMES: socket calls, ns */
+    long long shakeOwn, shakeTurn, submitted; /* and this handshake so far: calculating, waiting for a turn */
+    long long shakeStart, startedAt; /* of shakeTurn, waiting for a thread */
+
+    /* The handshake, which may be calculated on another thread (see "The
+       handshake" below): what it reads and writes goes through these. */
+    int buffered;     /* Mbed TLS reads `arrived` and writes `leaving`, not the socket */
+    int setUp;        /* mbedtls_ssl_setup done */
+    int started;
+    int result;       /* mbedtls_ssl_handshake's last */
+    unsigned char *arrived, *leaving;
+    size_t arrivedAt, arrivedHave, leavingAt, leavingHave, leavingSize;
+    int serverEnded;
+    char why[TLS_MBED_MESSAGE_SIZE]; /* a failure before Mbed TLS had anything to say */
+    /* under s_lock: */
+    int stage;        /* (read without it too: tls_mbed_stage) */
+    int abandoned;    /* closed while RUNNING: the thread frees it */
+    struct Session *next;
     size_t have, at;  /* plain[at .. have) is waiting */
     unsigned char plain[PLAIN_SIZE];
 } Session;
 
+#define NOT_READY 1 /* a Session's result: `why` says it (Mbed TLS's are negative) */
+
 #define MAX_SESSIONS 256
 static Session *s_sessions[MAX_SESSIONS];
 
+static int s_logging; /* WEBKIT_POLL_STATS (read once: UnixLib's getenv is not for threads) */
 static int s_ready; /* 0 not tried, 1 ready, -1 failed (s_why) */
 static char s_why[160];
 static mbedtls_ssl_config s_config;
@@ -75,9 +107,11 @@ static mbedtls_ctr_drbg_context s_random;
 enum { T_FULL, T_RESUMED, T_READ_CHACHA, T_READ_AES, T_WRITE, T_READY, T_KINDS };
 static const char *const s_kindName[T_KINDS] = {
     "full handshakes", "resumed handshakes", "decrypting ChaCha20", "decrypting AES", "sending", "authorities" };
-static struct { unsigned calls, records; long long bytes, own, io, longest; } s_times[T_KINDS];
+static struct { unsigned calls, records; long long bytes, own, io, longest, turn; } s_times[T_KINDS];
+static pthread_mutex_t s_timesLock = PTHREAD_MUTEX_INITIALIZER;
 static int s_timing = -1;
-static long long s_io, s_timesFrom;
+static long long s_timesFrom;
+static int s_threads; /* that calculate handshakes; 0: this one does */
 
 static long long now(void)
 {
@@ -90,31 +124,36 @@ static long long now(void)
     return t.tv_sec * 1000000000LL + t.tv_nsec;
 }
 
-static void add_time(int kind, long long own, long long io, long long bytes)
+static void add_time(int kind, long long own, long long io, long long bytes, long long turn)
 {
     long long at;
     if (s_timing <= 0)
         return;
+    pthread_mutex_lock(&s_timesLock);
     s_times[kind].calls++;
     s_times[kind].own += own;
     s_times[kind].io += io;
     s_times[kind].bytes += bytes;
+    s_times[kind].turn += turn;
     s_times[kind].records += bytes > 0;
     if (own > s_times[kind].longest)
         s_times[kind].longest = own;
     at = now();
     if (!s_timesFrom)
         s_timesFrom = at;
-    if (at - s_timesFrom < 5000000000LL)
+    if (at - s_timesFrom < 5000000000LL) {
+        pthread_mutex_unlock(&s_timesLock);
         return;
-    fprintf(stderr, "TLS times, %.1f s:", (at - s_timesFrom) / 1e9);
+    }
+    fprintf(stderr, "TLS times, %.1f s (handshakes on %d threads):", (at - s_timesFrom) / 1e9, s_threads);
     for (int i = 0; i < T_KINDS; i++)
         if (s_times[i].calls)
-            fprintf(stderr, " %s %u (%u with data, %lld KB) own %.1f ms, socket %.1f ms, longest %.1f ms;", s_kindName[i],
-                s_times[i].calls, s_times[i].records, s_times[i].bytes / 1024, s_times[i].own / 1e6, s_times[i].io / 1e6, s_times[i].longest / 1e6);
+            fprintf(stderr, " %s %u (%u with data, %lld KB) own %.1f ms, socket %.1f ms, longest %.1f ms, turns %.1f ms;", s_kindName[i],
+                s_times[i].calls, s_times[i].records, s_times[i].bytes / 1024, s_times[i].own / 1e6, s_times[i].io / 1e6, s_times[i].longest / 1e6, s_times[i].turn / 1e6);
     fprintf(stderr, "\n");
     memset(s_times, 0, sizeof s_times);
     s_timesFrom = at;
+    pthread_mutex_unlock(&s_timesLock);
 }
 
 /* ChaCha20-Poly1305 first: in plain C on a Pi 4 (no AES instructions) it
@@ -149,12 +188,14 @@ typedef struct {
 } Resumable;
 static Resumable s_resumable[MAX_RESUMABLE];
 static unsigned s_resumeClock;
+static pthread_mutex_t s_resumeLock = PTHREAD_MUTEX_INITIALIZER;
 
 static void keep_session(Session *s)
 {
     Resumable *slot = NULL;
     if (!s->host[0])
         return;
+    pthread_mutex_lock(&s_resumeLock);
     for (int i = 0; i < MAX_RESUMABLE; i++)
         if (s_resumable[i].used && !strcmp(s_resumable[i].host, s->host)) {
             slot = &s_resumable[i];
@@ -172,18 +213,24 @@ static void keep_session(Session *s)
     slot->used = 0;
     if (mbedtls_ssl_get_session(&s->ssl, &slot->session)) {
         mbedtls_ssl_session_free(&slot->session);
-        return;
+    } else {
+        snprintf(slot->host, sizeof slot->host, "%s", s->host);
+        slot->used = ++s_resumeClock;
     }
-    snprintf(slot->host, sizeof slot->host, "%s", s->host);
-    slot->used = ++s_resumeClock;
+    pthread_mutex_unlock(&s_resumeLock);
 }
 
-static const mbedtls_ssl_session *kept_session(const char *host)
+/* Offers the session kept for its host, if there is one (a server that
+   won't resume does a full handshake). Mbed TLS copies it. */
+static void offer_kept_session(Session *s)
 {
+    pthread_mutex_lock(&s_resumeLock);
     for (int i = 0; i < MAX_RESUMABLE; i++)
-        if (s_resumable[i].used && !strcmp(s_resumable[i].host, host))
-            return &s_resumable[i].session;
-    return NULL;
+        if (s_resumable[i].used && !strcmp(s_resumable[i].host, s->host)) {
+            mbedtls_ssl_set_session(&s->ssl, &s_resumable[i].session);
+            break;
+        }
+    pthread_mutex_unlock(&s_resumeLock);
 }
 
 /* Counts the certificates Mbed TLS checks (it does the checking): none in
@@ -213,8 +260,9 @@ static int count(const mbedtls_x509_crt *list)
 }
 
 /* Once: random numbers, the authorities, the settings every connection
-   shares (about 70 ms on a Pi 4, nearly all reading the two lists). */
-static int ready(char *message)
+   shares (a quarter of a second on a Pi 4 with both lists). The first
+   handshake does it, on its thread; others wait for it. */
+static int make_ready(char *message)
 {
     static const char *const lists[] = {
         "InetDBase:CertData",
@@ -246,7 +294,7 @@ static int ready(char *message)
         if (message) snprintf(message, TLS_MBED_MESSAGE_SIZE, "%s", s_why);
         return 0;
     }
-    if (getenv("WEBKIT_POLL_STATS"))
+    if (s_logging)
         fprintf(stderr, "TLS: Mbed TLS %s inside the program, %d certificate authorities\n", MBEDTLS_VERSION_STRING, count(&s_authorities));
     mbedtls_ssl_config_init(&s_config);
     mbedtls_ssl_config_defaults(&s_config, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
@@ -260,16 +308,25 @@ static int ready(char *message)
     mbedtls_ssl_conf_tls13_enable_signal_new_session_tickets(&s_config, MBEDTLS_SSL_TLS1_3_SIGNAL_NEW_SESSION_TICKETS_ENABLED);
 #endif
     s_ready = 1;
-    add_time(T_READY, now() - began, 0, 0);
+    add_time(T_READY, now() - began, 0, 0, 0);
     return 1;
 }
 
-/* Mbed TLS's reading and writing: the socket is non-blocking (GIO's). */
-static int bio_send(void *ctx, const unsigned char *data, size_t size)
+static int ready(char *message)
+{
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&lock);
+    int r = make_ready(message);
+    pthread_mutex_unlock(&lock);
+    return r;
+}
+
+/* The socket, which is non-blocking (GIO's). */
+static int socket_send(Session *s, const unsigned char *data, size_t size)
 {
     long long began = now();
-    int r = write(((Session *)ctx)->fd, data, size);
-    s_io += now() - began;
+    int r = write(s->fd, data, size);
+    s->io += now() - began;
     if (r >= 0)
         return r;
     if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR || errno == ENOTCONN || errno == EINPROGRESS)
@@ -277,11 +334,11 @@ static int bio_send(void *ctx, const unsigned char *data, size_t size)
     return errno == EPIPE || errno == ECONNRESET ? MBEDTLS_ERR_NET_CONN_RESET_ : MBEDTLS_ERR_SSL_INTERNAL_ERROR;
 }
 
-static int bio_receive(void *ctx, unsigned char *data, size_t size)
+static int socket_receive(Session *s, unsigned char *data, size_t size)
 {
     long long began = now();
-    int r = read(((Session *)ctx)->fd, data, size);
-    s_io += now() - began;
+    int r = read(s->fd, data, size);
+    s->io += now() - began;
     if (r >= 0)
         return r;
     if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR || errno == ENOTCONN || errno == EINPROGRESS)
@@ -289,81 +346,325 @@ static int bio_receive(void *ctx, unsigned char *data, size_t size)
     return errno == EPIPE || errno == ECONNRESET ? MBEDTLS_ERR_NET_CONN_RESET_ : MBEDTLS_ERR_SSL_INTERNAL_ERROR;
 }
 
+/* Mbed TLS's reading and writing: the socket, or during the handshake the
+   Session's buffers (so that no system call is made while calculating). */
+static int bio_send(void *ctx, const unsigned char *data, size_t size)
+{
+    Session *s = ctx;
+    if (!s->buffered)
+        return socket_send(s, data, size);
+    if (s->leavingHave + size > s->leavingSize) {
+        size_t bigger = s->leavingHave + size + 1024;
+        unsigned char *p = realloc(s->leaving, bigger);
+        if (!p)
+            return MBEDTLS_ERR_SSL_ALLOC_FAILED;
+        s->leaving = p;
+        s->leavingSize = bigger;
+    }
+    memcpy(s->leaving + s->leavingHave, data, size);
+    s->leavingHave += size;
+    return size;
+}
+
+static int bio_receive(void *ctx, unsigned char *data, size_t size)
+{
+    Session *s = ctx;
+    if (s->arrivedAt < s->arrivedHave) { /* also what came with the handshake's end */
+        if (size > s->arrivedHave - s->arrivedAt)
+            size = s->arrivedHave - s->arrivedAt;
+        memcpy(data, s->arrived + s->arrivedAt, size);
+        s->arrivedAt += size;
+        return size;
+    }
+    if (s->buffered)
+        return s->serverEnded ? 0 : MBEDTLS_ERR_SSL_WANT_READ;
+    if (s->arrived) {
+        free(s->arrived);
+        s->arrived = NULL;
+    }
+    return socket_receive(s, data, size);
+}
+
 static Session *session_of(int session)
 {
     return session > 0 && session <= MAX_SESSIONS ? s_sessions[session - 1] : NULL;
 }
 
+/* ---- The handshake ----
+
+   Nearly all of a handshake is calculation (keys, the server's signatures:
+   10 to 30 ms on a Pi 4, three times that on an ARMX6), and a page opens
+   dozens of connections: four fifths of what TLS cost the network task, on
+   core 0. Mbed TLS works on different connections from different threads
+   (MBEDTLS_THREADING_C), so with MWC loaded each step is calculated on one
+   of a few threads on the worker cores:
+
+     - the caller (the network task's main loop, core 0) reads what has
+       arrived from the socket into `arrived` and queues the session;
+     - a thread runs mbedtls_ssl_handshake as far as that takes it, its
+       answer going into `leaving`, and sets the stage to DONE;
+     - the caller, which looks at the stage in its main loop
+       (tls_mbed_stage), sends `leaving`, and reads again.
+
+   The thread doesn't wake the caller: that is a system call, which MWC has
+   core 0 carry out in this task's next turn at the Wimp, tens of ms away on
+   a busy page, with the thread (and, had it the lock, the others) stopped
+   until then. The first version did, and bbc.co.uk/news took 6 s to load
+   instead of 4. For the few ms of a calculation the caller keeps looking,
+   and keeps its turn (tls_mbed_wait): given away, it comes back 20 to 40 ms
+   later on a busy page, twice a connection. Up to MAX_THREADS connections
+   are calculated in that time, where core 0 alone does one.
+
+   A session belongs to the thread while its stage is QUEUED or RUNNING
+   and to the caller otherwise. Without MWC, or with Strada$TLSCore core0,
+   the caller calculates it there and then. */
+
+#define MAX_THREADS 3
+#define THREAD_STACK (256 * 1024)
+
+static pthread_mutex_t s_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t s_queued = PTHREAD_COND_INITIALIZER;
+static Session *s_first, *s_last;
+static int s_calculating, s_calculated; /* sessions QUEUED or RUNNING, and DONE (atomic) */
+
+static void free_session(Session *s)
+{
+    mbedtls_ssl_free(&s->ssl);
+    free(s->arrived);
+    free(s->leaving);
+    free(s);
+}
+
+static int set_up(Session *s)
+{
+    int r = mbedtls_ssl_setup(&s->ssl, &s_config);
+    if (!r)
+        r = mbedtls_ssl_set_hostname(&s->ssl, s->host[0] ? s->host : NULL); /* SNI, and the name the certificate must be for */
+    if (r)
+        return r;
+    if (s->host[0])
+        offer_kept_session(s);
+    mbedtls_ssl_set_verify(&s->ssl, note_verify, s);
+    mbedtls_ssl_set_bio(&s->ssl, s, bio_send, bio_receive, NULL);
+    s->setUp = 1;
+    return 0;
+}
+
+/* The handshake as far as `arrived` takes it. Any thread. */
+static void calculate(Session *s)
+{
+    long long began;
+    int r = 0;
+
+    s->startedAt = now();
+
+    if (!s->setUp && !ready(s->why)) {
+        s->result = NOT_READY;
+        return;
+    }
+    began = now();
+    if (!s->setUp)
+        r = set_up(s);
+    if (!r) {
+        do {
+            r = mbedtls_ssl_handshake(&s->ssl);
+            if (r == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET)
+                keep_session(s); /* not expected before the end, but harmless */
+        } while (r == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET);
+    }
+    s->result = r;
+    s->shakeOwn += now() - began;
+}
+
+static void *thread_main(void *unused)
+{
+    (void)unused;
+    pthread_mutex_lock(&s_lock);
+    for (;;) {
+        Session *s = s_first;
+        if (!s) {
+            pthread_cond_wait(&s_queued, &s_lock);
+            continue;
+        }
+        s_first = s->next;
+        if (!s_first)
+            s_last = NULL;
+        s->next = NULL;
+        __atomic_store_n(&s->stage, RUNNING, __ATOMIC_RELAXED);
+        pthread_mutex_unlock(&s_lock);
+        calculate(s);
+        pthread_mutex_lock(&s_lock);
+        __atomic_sub_fetch(&s_calculating, 1, __ATOMIC_RELAXED);
+        if (s->abandoned) {
+            pthread_mutex_unlock(&s_lock);
+            free_session(s);
+            pthread_mutex_lock(&s_lock);
+            continue;
+        }
+        __atomic_store_n(&s->stage, DONE, __ATOMIC_RELEASE);
+        __atomic_add_fetch(&s_calculated, 1, __ATOMIC_RELEASE);
+    }
+    return NULL;
+}
+
+/* MWC's worker cores, as UnixLib and WebKit (NumberOfCores.cpp) ask */
+static int worker_cores(void)
+{
+#ifdef __riscos__
+    _kernel_swi_regs regs;
+    const char *setting = getenv("Strada$MWC");
+    if (!setting)
+        setting = getenv("MiniBrowser$MWC");
+    if (setting && !strncmp(setting, "off", 3))
+        return 0;
+    setting = getenv("Strada$TLSCore");
+    if (setting && !strncmp(setting, "core0", 5))
+        return 0;
+    memset(&regs, 0, sizeof regs);
+    regs.r[1] = (int)"MWC_Info";
+    if (_kernel_swi(OS_SWINumberFromString, &regs, &regs))
+        return 0;
+    int number = regs.r[0];
+    memset(&regs, 0, sizeof regs);
+    if (_kernel_swi(number, &regs, &regs) || regs.r[0] < 2 || regs.r[8] < 1 || (regs.r[6] != 0 && regs.r[6] != 1) || regs.r[1] < 1)
+        return 0;
+    return regs.r[1];
+#else
+    const char *setting = getenv("TLS_TEST_THREADS"); /* the host test */
+    return setting ? atoi(setting) : 0;
+#endif
+}
+
+/* Once, from the first connection (the caller's thread) */
+static void start_threads(void)
+{
+    static int started;
+    pthread_attr_t attr;
+    int cores;
+
+    if (started)
+        return;
+    started = 1;
+    now(); /* reads WEBKIT_TLS_TIMES here rather than on a thread */
+    s_logging = getenv("WEBKIT_POLL_STATS") != NULL;
+    cores = worker_cores();
+    if (cores > MAX_THREADS)
+        cores = MAX_THREADS;
+    if (cores < 1)
+        return;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, THREAD_STACK);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+#ifdef __riscos__
+    pthread_attr_setmwc_np(&attr, 1);
+#endif
+    for (int i = 0; i < cores; i++) {
+        pthread_t thread;
+        if (pthread_create(&thread, &attr, thread_main, NULL))
+            break;
+#ifdef __riscos__
+        pthread_setname_np(thread, "TLS handshake");
+#endif
+        s_threads++;
+    }
+    pthread_attr_destroy(&attr);
+    if (s_logging)
+        fprintf(stderr, "TLS: handshakes on %d worker threads\n", s_threads);
+}
+
+static void submit(Session *s)
+{
+    s->started = 1;
+    s->submitted = now();
+    if (!s_threads) {
+        calculate(s);
+        s->stage = DONE;
+        return;
+    }
+    pthread_mutex_lock(&s_lock);
+    __atomic_store_n(&s->stage, QUEUED, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&s_calculating, 1, __ATOMIC_RELAXED);
+    s->next = NULL;
+    if (s_last)
+        s_last->next = s;
+    else
+        s_first = s;
+    s_last = s;
+    pthread_cond_signal(&s_queued);
+    pthread_mutex_unlock(&s_lock);
+}
+
+TlsMbedStage tls_mbed_stage(int session)
+{
+    Session *s = session_of(session);
+    switch (s ? __atomic_load_n(&s->stage, __ATOMIC_ACQUIRE) : IDLE) {
+    case QUEUED: case RUNNING: return TLS_MBED_CALCULATING;
+    case DONE: return TLS_MBED_CALCULATED;
+    default: return TLS_MBED_NOT_CALCULATING;
+    }
+}
+
+void tls_mbed_wait(int milliseconds)
+{
+    static long long expired; /* when a wait last ended with nothing */
+    struct timespec t;
+    long long until = 0, at;
+    while (__atomic_load_n(&s_calculating, __ATOMIC_RELAXED) > 0 && __atomic_load_n(&s_calculated, __ATOMIC_ACQUIRE) <= 0) {
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        at = t.tv_sec * 1000000000LL + t.tv_nsec;
+        if (!until) {
+            if (at - expired < 3000000) /* the same time round, for another connection */
+                return;
+            until = at + milliseconds * 1000000LL;
+        } else if (at >= until) {
+            expired = at;
+            return;
+        }
+        sched_yield(); /* (also where a thread's system call is carried out) */
+    }
+}
+
+int tls_mbed_results_waiting(void)
+{
+    return __atomic_load_n(&s_calculated, __ATOMIC_ACQUIRE) > 0;
+}
+
+int tls_mbed_pending(int session)
+{
+    Session *s = session_of(session);
+    return s && s->shaken && (s->at < s->have || s->arrivedAt < s->arrivedHave || mbedtls_ssl_check_pending(&s->ssl));
+}
+
 TlsMbedStatus tls_mbed_open(int fd, const char *hostname, int *session, char *message)
 {
     Session *s;
-    int slot, r;
+    int slot;
 
     *session = 0;
-    if (!ready(message))
-        return TLS_MBED_FAILED;
+    start_threads();
     for (slot = 0; slot < MAX_SESSIONS && s_sessions[slot]; slot++)
         ;
-    if (slot == MAX_SESSIONS || !(s = calloc(1, sizeof *s))) {
+    if (slot == MAX_SESSIONS || (hostname && strlen(hostname) >= sizeof s->host) || !(s = calloc(1, sizeof *s))) {
         if (message) snprintf(message, TLS_MBED_MESSAGE_SIZE, "TLS: too many connections, or no memory");
         return TLS_MBED_FAILED;
     }
     s->fd = fd;
-    mbedtls_ssl_init(&s->ssl);
-    r = mbedtls_ssl_setup(&s->ssl, &s_config);
-    if (!r)
-        r = mbedtls_ssl_set_hostname(&s->ssl, hostname); /* SNI, and the name the certificate must be for */
-    if (!r && hostname && *hostname) {
-        const mbedtls_ssl_session *kept = kept_session(hostname);
+    s->buffered = 1;
+    if (hostname)
         snprintf(s->host, sizeof s->host, "%s", hostname);
-        if (kept)
-            mbedtls_ssl_set_session(&s->ssl, kept); /* (a server that won't resume does a full handshake) */
-    }
-    if (!r)
-        mbedtls_ssl_set_verify(&s->ssl, note_verify, s);
-    if (r) {
-        reason(message, "TLS", r);
-        mbedtls_ssl_free(&s->ssl);
-        free(s);
-        return TLS_MBED_FAILED;
-    }
-    mbedtls_ssl_set_bio(&s->ssl, s, bio_send, bio_receive, NULL);
+    mbedtls_ssl_init(&s->ssl);
     s_sessions[slot] = s;
     *session = slot + 1;
     return TLS_MBED_OK;
 }
 
-/* The handshake, as far as it goes without waiting. */
-static TlsMbedStatus shake(Session *s, char *message)
+static TlsMbedStatus shake_failed(Session *s, int r, char *message)
 {
-    int r;
-    if (s->shaken)
-        return TLS_MBED_OK;
-    if (s->failed)
-        return TLS_MBED_FAILED;
-    long long began = now(), io = s_io;
-    r = mbedtls_ssl_handshake(&s->ssl);
-    io = s_io - io;
-    s->shakeOwn += now() - began - io;
-    s->shakeIo += io;
-    if (!r) {
-        s->shaken = 1;
-        add_time(s->verified ? T_FULL : T_RESUMED, s->shakeOwn, s->shakeIo, 0);
-        if (getenv("WEBKIT_TLS_LOG"))
-            fprintf(stderr, "TLS: %s, %s, %s, %s\n", s->host, mbedtls_ssl_get_version(&s->ssl), mbedtls_ssl_get_ciphersuite(&s->ssl),
-                s->verified ? "certificates checked" : "resumed");
-        /* TLS 1.2: the session can be kept now (TLS 1.3: when its ticket comes) */
-        if (mbedtls_ssl_get_version_number(&s->ssl) == MBEDTLS_SSL_VERSION_TLS1_2)
-            keep_session(s);
-        return TLS_MBED_OK;
-    }
-    if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE)
-        return TLS_MBED_HANDSHAKING;
-    if (r == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) {
-        keep_session(s); /* not expected before the end, but harmless */
-        return TLS_MBED_HANDSHAKING;
-    }
     s->failed = 1;
+    if (r == NOT_READY) {
+        if (message) snprintf(message, TLS_MBED_MESSAGE_SIZE, "%s", s->why);
+        return TLS_MBED_FAILED;
+    }
     if (r == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED) {
         /* why, in Mbed TLS's words ("The certificate has expired", ...) */
         char why[TLS_MBED_MESSAGE_SIZE - 48];
@@ -377,6 +678,81 @@ static TlsMbedStatus shake(Session *s, char *message)
     }
     reason(message, "TLS handshake", r);
     return r == MBEDTLS_ERR_NET_CONN_RESET_ || r == MBEDTLS_ERR_SSL_CONN_EOF ? TLS_MBED_CLOSED : TLS_MBED_FAILED;
+}
+
+/* The handshake, as far as it goes without waiting. HANDSHAKING: waiting
+   for a thread's answer (tls_mbed_stage), or for the socket. */
+static TlsMbedStatus shake(Session *s, char *message)
+{
+    if (s->shaken)
+        return TLS_MBED_OK;
+    if (s->failed)
+        return TLS_MBED_FAILED;
+    for (;;) {
+        int r, stage;
+        pthread_mutex_lock(&s_lock);
+        stage = s->stage;
+        if (stage == DONE) {
+            s->stage = IDLE;
+            if (s_threads)
+                __atomic_sub_fetch(&s_calculated, 1, __ATOMIC_RELAXED);
+        }
+        pthread_mutex_unlock(&s_lock);
+        if (stage == QUEUED || stage == RUNNING)
+            return TLS_MBED_HANDSHAKING;
+        if (stage == DONE) {
+            s->shakeTurn += now() - s->submitted;
+            s->shakeStart += s->startedAt - s->submitted;
+        }
+        /* its answer first, whatever happened (it may be an alert saying
+           what's wrong) */
+        while (s->leavingAt < s->leavingHave) {
+            r = socket_send(s, s->leaving + s->leavingAt, s->leavingHave - s->leavingAt);
+            if (r == MBEDTLS_ERR_SSL_WANT_WRITE)
+                return TLS_MBED_HANDSHAKING;
+            if (r <= 0) {
+                if (s->result == MBEDTLS_ERR_SSL_WANT_READ || !s->result)
+                    s->result = r ? r : MBEDTLS_ERR_NET_CONN_RESET_;
+                break;
+            }
+            s->leavingAt += r;
+        }
+        s->leavingAt = s->leavingHave = 0;
+        if (!s->started) {
+            submit(s);
+            continue;
+        }
+        r = s->result;
+        if (!r)
+            break;
+        if (r != MBEDTLS_ERR_SSL_WANT_READ)
+            return shake_failed(s, r, message);
+        if (!s->arrived && !(s->arrived = malloc(ARRIVED_SIZE)))
+            return shake_failed(s, MBEDTLS_ERR_SSL_ALLOC_FAILED, message);
+        /* (Mbed TLS wants more, so it has had all there was) */
+        r = socket_receive(s, s->arrived, ARRIVED_SIZE);
+        if (r == MBEDTLS_ERR_SSL_WANT_READ)
+            return TLS_MBED_HANDSHAKING;
+        if (r < 0)
+            return shake_failed(s, r, message);
+        s->arrivedAt = 0;
+        s->arrivedHave = r;
+        s->serverEnded = !r;
+        submit(s);
+    }
+    s->shaken = 1;
+    s->buffered = 0;
+    free(s->leaving);
+    s->leaving = NULL;
+    s->leavingSize = 0;
+    add_time(s->verified ? T_FULL : T_RESUMED, s->shakeOwn, s->io, 0, s->shakeTurn - s->shakeOwn);
+    if (getenv("WEBKIT_TLS_LOG"))
+        fprintf(stderr, "TLS: %s, %s, %s, %s (%.1f ms: for a thread %.1f, calculating %.1f)\n", s->host, mbedtls_ssl_get_version(&s->ssl), mbedtls_ssl_get_ciphersuite(&s->ssl),
+            s->verified ? "certificates checked" : "resumed", s->shakeTurn / 1e6, s->shakeStart / 1e6, s->shakeOwn / 1e6);
+    /* TLS 1.2: the session can be kept now (TLS 1.3: when its ticket comes) */
+    if (mbedtls_ssl_get_version_number(&s->ssl) == MBEDTLS_SSL_VERSION_TLS1_2)
+        keep_session(s);
+    return TLS_MBED_OK;
 }
 
 TlsMbedStatus tls_mbed_receive(int session, void *buffer, size_t size, int peek, size_t *done, char *message)
@@ -393,12 +769,12 @@ TlsMbedStatus tls_mbed_receive(int session, void *buffer, size_t size, int peek,
     if (status != TLS_MBED_OK)
         return status;
     while (s->at == s->have && !s->ended) {
-        long long began = now(), io = s_io;
+        long long began = now(), io = s->io;
         int r = mbedtls_ssl_read(&s->ssl, s->plain, sizeof s->plain);
         if (s_timing > 0) {
             const char *suite = mbedtls_ssl_get_ciphersuite(&s->ssl);
-            io = s_io - io;
-            add_time(suite && strstr(suite, "CHACHA") ? T_READ_CHACHA : T_READ_AES, now() - began - io, io, r > 0 ? r : 0);
+            io = s->io - io;
+            add_time(suite && strstr(suite, "CHACHA") ? T_READ_CHACHA : T_READ_AES, now() - began - io, io, r > 0 ? r : 0, 0);
         }
         if (r > 0) {
             s->at = 0;
@@ -446,14 +822,14 @@ TlsMbedStatus tls_mbed_send(int session, const void *buffer, size_t size, size_t
     /* A TLS 1.3 server may send a session ticket at any time, also while
        Mbed TLS is writing (a resumed connection usually gets a new one
        straight after the handshake): keep it and write again. */
-    long long began = now(), io = s_io;
+    long long began = now(), io = s->io;
     do {
         r = mbedtls_ssl_write(&s->ssl, buffer, size);
         if (r == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET)
             keep_session(s);
     } while (r == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET);
-    io = s_io - io;
-    add_time(T_WRITE, now() - began - io, io, r > 0 ? r : 0);
+    io = s->io - io;
+    add_time(T_WRITE, now() - began - io, io, r > 0 ? r : 0, 0);
     if (r >= 0) {
         *done = r;
         return TLS_MBED_OK;
@@ -469,11 +845,30 @@ void tls_mbed_close(int session)
     Session *s = session_of(session);
     if (!s)
         return;
+    s_sessions[session - 1] = NULL;
+    pthread_mutex_lock(&s_lock);
+    if (s->stage == RUNNING) {
+        s->abandoned = 1; /* its thread frees it (and never touches the socket) */
+        pthread_mutex_unlock(&s_lock);
+        return;
+    }
+    if (s->stage == DONE && s_threads)
+        __atomic_sub_fetch(&s_calculated, 1, __ATOMIC_RELAXED);
+    if (s->stage == QUEUED) {
+        __atomic_sub_fetch(&s_calculating, 1, __ATOMIC_RELAXED);
+        Session **p = &s_first, *before = NULL;
+        while (*p != s) {
+            before = *p;
+            p = &before->next;
+        }
+        *p = s->next;
+        if (s_last == s)
+            s_last = before;
+    }
+    pthread_mutex_unlock(&s_lock);
     if (s->shaken && !s->failed)
         mbedtls_ssl_close_notify(&s->ssl); /* if it goes without waiting */
-    mbedtls_ssl_free(&s->ssl);
-    free(s);
-    s_sessions[session - 1] = NULL;
+    free_session(s);
 }
 
 const char *tls_mbed_cipher(int session)

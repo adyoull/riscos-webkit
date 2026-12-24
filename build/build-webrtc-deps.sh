@@ -58,6 +58,9 @@ b_mbedtls () {
   $c set MBEDTLS_NO_PLATFORM_ENTROPY
   $c set MBEDTLS_ENTROPY_HARDWARE_ALT
   $c set MBEDTLS_PLATFORM_MS_TIME_ALT
+  # (the self-tests' counters are shared: handshakes on several cores
+  # would pass one memory line to and fro for every multiplication)
+  $c unset MBEDTLS_SELF_TEST
   $c unset MBEDTLS_NET_C
   $c unset MBEDTLS_TIMING_C
   $c unset MBEDTLS_PSA_ITS_FILE_C

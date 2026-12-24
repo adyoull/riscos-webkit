@@ -50,6 +50,15 @@
    on bbc.co.uk (emulated, on RISC OS on Linux), longer than its servers
    wait; as many stages as fit in this time take it a turn or two. */
 #define HANDSHAKE_BURST_MS 40
+/* With Mbed TLS one go takes the handshake as far as it can go; then the
+   server's answer or a finished calculation says when to go on, and this
+   is only a fallback. (Up to 0.0.0.346 it had AcornSSL's bursts too, and
+   asked the socket again and again for up to 40 ms in every 50 while it
+   waited for the server.) */
+#define HANDSHAKE_FALLBACK_MS 100
+/* and how long the main loop waits at a time for one (longer than most
+   take on an ARMX6; the desktop has its turn in between) */
+#define CALCULATION_WAIT_MS 20
 
 /* ===================================================================== */
 /* Certificates                                                           */
@@ -501,6 +510,8 @@ static gboolean handshake_step(GioAcornsslConnection* self, gboolean* finished, 
    over, or failed). */
 static gboolean handshake_burst(GioAcornsslConnection* self, gboolean* finished, GError** error)
 {
+    if (use_mbed())
+        return handshake_step(self, finished, error);
     gint64 end = g_get_monotonic_time() + HANDSHAKE_BURST_MS * 1000;
     do {
         if (!handshake_step(self, finished, error))
@@ -547,20 +558,75 @@ typedef struct {
        connection; a page opens dozens). The timer stays as the fallback
        (a step that wants to write, or one that used its 40 ms). */
     GSource* readable;
+    /* A step calculated on another thread (tls-mbed.c): ready when it's
+       over. `readable` isn't there meanwhile: what has arrived can't be
+       used yet, and would wake us for nothing. */
+    GSource* calculated;
 } HandshakeData;
 
-static void handshake_data_stop(HandshakeData* data)
+typedef struct {
+    GSource source;
+    GioAcornsslConnection* connection; /* the task holds it, and this source the task */
+} CalculatedSource;
+
+/* (see tls-mbed.c on why the thread doesn't wake the main loop, and why
+   that waits here, once each time round, rather than in the Wimp) */
+static gboolean calculated_prepare(GSource* source, int* timeout)
 {
-    if (data->timer) {
-        g_source_destroy(data->timer);
-        g_source_unref(data->timer);
-        data->timer = NULL;
+    *timeout = -1;
+#ifdef GIO_TLS_MBED
+    switch (tls_mbed_stage(((CalculatedSource*)source)->connection->session)) {
+    case TLS_MBED_CALCULATED: *timeout = 0; return TRUE;
+    case TLS_MBED_CALCULATING:
+        tls_mbed_wait(CALCULATION_WAIT_MS);
+        if (tls_mbed_stage(((CalculatedSource*)source)->connection->session) == TLS_MBED_CALCULATED) {
+            *timeout = 0;
+            return TRUE;
+        }
+        *timeout = 1;
+        break;
+    default: break;
     }
+#endif
+    return FALSE;
+}
+
+static gboolean calculated_check(GSource* source)
+{
+#ifdef GIO_TLS_MBED
+    return tls_mbed_stage(((CalculatedSource*)source)->connection->session) == TLS_MBED_CALCULATED;
+#else
+    return FALSE;
+#endif
+}
+
+static gboolean calculated_dispatch(GSource* source, GSourceFunc callback, gpointer userData)
+{
+    return callback(userData);
+}
+
+static void handshake_unwatch(HandshakeData* data)
+{
     if (data->readable) {
         g_source_destroy(data->readable);
         g_source_unref(data->readable);
         data->readable = NULL;
     }
+}
+
+static void handshake_data_stop(HandshakeData* data)
+{
+    if (data->calculated) {
+        g_source_destroy(data->calculated);
+        g_source_unref(data->calculated);
+        data->calculated = NULL;
+    }
+    if (data->timer) {
+        g_source_destroy(data->timer);
+        g_source_unref(data->timer);
+        data->timer = NULL;
+    }
+    handshake_unwatch(data);
 }
 
 static void handshake_data_free(HandshakeData* data)
@@ -593,23 +659,59 @@ static gboolean handshake_async_step(GTask* task)
     return G_SOURCE_CONTINUE;
 }
 
+#ifdef GIO_TLS_MBED
+static gboolean handshake_readable(GSocket* socket, GIOCondition condition, gpointer userData);
+#endif
+
+/* After a step that didn't finish: wait for the calculation, or for the
+   server. */
+static void handshake_watch(GTask* task)
+{
+#ifdef GIO_TLS_MBED
+    GioAcornsslConnection* self = GIO_ACORNSSL_CONNECTION(g_task_get_source_object(task));
+    HandshakeData* data = g_task_get_task_data(task);
+    if (!use_mbed() || !data->calculated)
+        return;
+    if (tls_mbed_stage(self->session) != TLS_MBED_NOT_CALCULATING) {
+        handshake_unwatch(data);
+        return;
+    }
+    GSocket* socket = connection_socket(self);
+    if (data->readable || !socket)
+        return;
+    data->readable = g_socket_create_source(socket, G_IO_IN, g_task_get_cancellable(task));
+    g_source_set_priority(data->readable, g_task_get_priority(task));
+    g_source_set_callback(data->readable, G_SOURCE_FUNC(handshake_readable), g_object_ref(task), g_object_unref);
+    g_source_attach(data->readable, g_task_get_context(task));
+#endif
+}
+
 /* Both sources hold the task; when the handshake is over (either way) both
    go, from whichever one saw it. */
 static gboolean handshake_timer(gpointer userData)
 {
     GTask* task = G_TASK(g_object_ref(userData));
     HandshakeData* data = g_task_get_task_data(task);
+    if (g_task_get_completed(task)) { /* another source saw the end */
+        g_object_unref(task);
+        return G_SOURCE_REMOVE;
+    }
     gboolean again = handshake_async_step(task);
     if (again == G_SOURCE_REMOVE)
         handshake_data_stop(data);
+    else
+        handshake_watch(task);
     g_object_unref(task);
     return again;
 }
 
+#ifdef GIO_TLS_MBED
+/* (its source may have been taken away by the step) */
 static gboolean handshake_readable(GSocket* socket, GIOCondition condition, gpointer userData)
 {
     return handshake_timer(userData);
 }
+#endif
 
 static void connection_handshake_async(GTlsConnection* connection, int priority, GCancellable* cancellable,
     GAsyncReadyCallback callback, gpointer userData)
@@ -620,20 +722,19 @@ static void connection_handshake_async(GTlsConnection* connection, int priority,
 
     HandshakeData* data = g_new0(HandshakeData, 1);
     data->deadline = g_get_monotonic_time() + (gint64)HANDSHAKE_TIMEOUT_SECONDS * G_USEC_PER_SEC;
-    data->timer = g_timeout_source_new(HANDSHAKE_STEP_MS);
+    data->timer = g_timeout_source_new(use_mbed() ? HANDSHAKE_FALLBACK_MS : HANDSHAKE_STEP_MS);
     g_source_set_priority(data->timer, priority);
     /* the task (and so the connection) lives until the timer is gone */
     g_source_set_callback(data->timer, handshake_timer, g_object_ref(task), g_object_unref);
     g_task_set_task_data(task, data, (GDestroyNotify)handshake_data_free);
     g_source_attach(data->timer, g_task_get_context(task));
     if (use_mbed()) {
-        GSocket* socket = connection_socket(GIO_ACORNSSL_CONNECTION(connection));
-        if (socket) {
-            data->readable = g_socket_create_source(socket, G_IO_IN, cancellable);
-            g_source_set_priority(data->readable, priority);
-            g_source_set_callback(data->readable, G_SOURCE_FUNC(handshake_readable), g_object_ref(task), g_object_unref);
-            g_source_attach(data->readable, g_task_get_context(task));
-        }
+        static GSourceFuncs functions = { .prepare = calculated_prepare, .check = calculated_check, .dispatch = calculated_dispatch };
+        data->calculated = g_source_new(&functions, sizeof(CalculatedSource));
+        ((CalculatedSource*)data->calculated)->connection = GIO_ACORNSSL_CONNECTION(connection);
+        g_source_set_priority(data->calculated, priority);
+        g_source_set_callback(data->calculated, handshake_timer, g_object_ref(task), g_object_unref);
+        g_source_attach(data->calculated, g_task_get_context(task));
     }
     /* Start at once rather than at the first tick: the server is waiting,
        and this task may not get another turn for a while. */
@@ -791,6 +892,11 @@ static GSource* input_stream_create_source(GPollableInputStream* stream, GCancel
     GioAcornsslInputStream* self = GIO_ACORNSSL_INPUT_STREAM(stream);
     GioAcornsslConnection* connection = g_weak_ref_get(&self->connection);
     GSource* child;
+#ifdef GIO_TLS_MBED
+    if (connection && connection->handshakeDone && use_mbed() && tls_mbed_pending(connection->session))
+        child = g_timeout_source_new(0); /* bytes already taken from the socket */
+    else
+#endif
     if (connection && connection->handshakeDone && connection_socket(connection))
         child = g_socket_create_source(connection_socket(connection), G_IO_IN, NULL);
     else
