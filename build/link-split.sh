@@ -165,3 +165,11 @@ wait
 for base in 0x40000000 0x50000000 0x62340000; do [ -f "$O/MiniBrowser-$base" ] || { echo "link at $base failed" >&2; exit 1; }; done
 python3 tools/mksplit.py "$O/MiniBrowser-0x40000000" "$O/MiniBrowser-0x50000000" "$O/MiniBrowser-0x62340000" "$O/Code" "$O/Data"
 ls -l "$O/Code" "$O/Data"
+# How far the code area is from RISC OS 5's usual 128 MB limit (DALimit in the
+# boot sequence). Only for the record: from 0.0.0.345 the loader lifts the
+# limit while it makes the area.
+python3 -c "
+import struct,sys
+n=struct.unpack('<9I',open(sys.argv[1],'rb').read(36))[4]
+area=(4096+0x10000+n+0xfff)&~0xfff
+print('code area: %d bytes, %.1f MB of 128; %s' % (area, area/1048576, '%.1f MB left' % ((0x8000000-area)/1048576) if area<=0x8000000 else 'over RISC OS 5\'s usual limit'))" "$O/Code"

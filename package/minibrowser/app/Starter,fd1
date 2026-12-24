@@ -261,7 +261,7 @@
 2610 REM then: the desktop stopped for about 6 s on the Pi. The loader
 2620 REM (split/loader.c) finds the area ready to adjust (+8 = 2) and only
 2630 REM adjusts it for the area's address. Anything wrong leaves it to the loader.
-2640 LOCAL v%,n%,nm%,a$,total%,low%,ab%,k%
+2640 LOCAL v%,n%,nm%,a$,total%,low%,ab%,k%,c%
 2650 LOCAL ERROR
 2660 ON ERROR LOCAL PROCpreload_stop(1):ENDPROC
 2670 pl%=0:ph%=0
@@ -285,7 +285,13 @@
 2820 REM plus the low half of where it was linked
 2830 total%=(4096+&10000+ch%!16+&FFF) AND NOT &FFF
 2840 $pn%=a$
+2841 REM RISC OS 5's limit on a new area (128 MB, set by DALimit in the boot
+2842 REM sequence) lifted for this one call where the area needs more, and put
+2843 REM back (0.0.0.345); the loader's create_area does the same
+2844 c%=0:SYS "XOS_DynamicArea",8,0,0,0 TO ,,c%;v%:IF v% AND 1 THEN c%=0
+2845 IF c%>0 AND c%<total% THEN SYS "XOS_DynamicArea",8,0,-1,0 ELSE c%=0
 2850 SYS "XOS_DynamicArea",0,-1,total%,-1,&80,total%,0,0,pn% TO ,pa%,,pb%;v%
+2855 IF c%>0 THEN SYS "XOS_DynamicArea",8,0,c%,0
 2860 IF v% AND 1 THEN PROCpreload_stop(0):ENDPROC
 2870 pl%=1
 2880 pb%!0=&43525453:pb%!4=ch%!8:pb%!8=0:pb%!16=0:pb%!20=pa%:pb%!24=ch%!16:SYS "OS_ReadMonotonicTime" TO tm%:pb%!28=tm%

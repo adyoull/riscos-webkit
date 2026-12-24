@@ -582,7 +582,10 @@ with the new GTK too).
     task's 2 cs sleep in the Wimp comes back after 21 ms (48), timer 12 ms
     (27), fetch one at a time 67 ms (439), 100 at once 13 ms (34),
     animation frame 195 ms (585), JavaScript loop 2.0 s (3.2).
-  - The area is 97 MB: RISC OS 5 limits a new dynamic area to 128 MB.
+  - The area was 97 MB (125 MB in 0.0.0.344). RISC OS 5's boot sequence
+    (DALimit) limits a new dynamic area to 128 MB. From 0.0.0.345 the
+    loader lifts that while it makes this area, if it needs to, and puts
+    it back (`create_area` in `loader.c`).
 - **Screen updates and messages between the tasks** (0.0.0.10; the
   figures are the emulator's, split image, `!Strada.Test.frames` and
   `.speed`). `*Set WEBKIT_POLL_STATS 1` logs, in each task: "Frame stats"

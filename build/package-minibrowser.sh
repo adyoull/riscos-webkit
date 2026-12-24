@@ -70,6 +70,7 @@ if [ "${SPLIT:-0}" = 1 ]; then
   "$TC/bin/arm-riscos-gnueabihf-as" -o "$T/head.o" "$L/head.s"
   "$TC/bin/arm-riscos-gnueabihf-ld" -T "$L/loader.ld" -o "$T/loader.elf" "$T/head.o" "$T/loader.o"
   "$TC/bin/arm-riscos-gnueabihf-objcopy" -O binary -j .text "$T/loader.elf" "$A/MiniBrowser,ff8"
+  [ -s "$A/MiniBrowser,ff8" ] || { echo "the split image's loader wasn't made: no package" >&2; exit 1; }
   # In the slot: the loader's 64K, the data (Data's header: where it
   # loads, +16, and its size in memory, +24)
   size=$(python3 -c "import struct,sys; w=struct.unpack('<10I',open(sys.argv[1],'rb').read(40)); print(w[4]+w[6]-0x8000)" "$A/Data,ffd")

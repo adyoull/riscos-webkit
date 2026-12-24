@@ -337,6 +337,35 @@ remove_area (u32 number)
   os_dynamic_area (r);
 }
 
+/* 2026 (0.0.0.345): creates a dynamic area (r as OS_DynamicArea 0's).  RISC
+   OS 5's boot sequence (DALimit) sets a limit of 128 MB on the areas that
+   give their maximum size, and Strada's code comes to 125 MB.  Where the
+   limit in force is less than this area needs, it is lifted for this one
+   call and put back, so nothing else sees it change (no other task runs
+   between).  A kernel without reason code 8 has no such limit.  */
+static const void *
+create_area (u32 r[9])
+{
+  u32 c[9], was = 0;		/* (set word by word: there's no memset here) */
+  const void *e;
+  int lifted = 0;
+
+  c[0] = 8, c[1] = 0, c[2] = 0, c[3] = 0;	/* 0: read only */
+  if (!os_dynamic_area (c) && c[2] != 0 && c[2] < r[5])
+    {
+      was = c[2];
+      c[0] = 8, c[1] = 0, c[2] = (u32) -1, c[3] = 0;
+      lifted = !os_dynamic_area (c);
+    }
+  e = os_dynamic_area (r);
+  if (lifted)
+    {
+      c[0] = 8, c[1] = 0, c[2] = was, c[3] = 0;
+      os_dynamic_area (c);
+    }
+  return e;
+}
+
 /* Loads the program; returns where to enter it.  */
 u32
 loader_main (void)
@@ -432,6 +461,9 @@ loader_main (void)
       if (read_here)
 	{
 	  total = (HEADER_PAGE + 0x10000 + ch[4] + 0xfff) & ~0xfffu;
+#ifdef TEST_AREA_EXTRA		/* a test: an area over the limit */
+	  total += TEST_AREA_EXTRA;
+#endif
 	  r[0] = 0;			/* create */
 	  r[1] = (u32) -1;
 	  r[2] = total;
@@ -441,7 +473,21 @@ loader_main (void)
 	  r[6] = 0;
 	  r[7] = 0;
 	  r[8] = (u32) area_name;
-	  if ((e = os_dynamic_area (r)) != 0)
+#ifdef TEST_AREA_EXTRA		/* the limit as DALimit sets it, for this one call */
+	  u32 k[9], before;
+
+	  k[0] = 8, k[1] = 0, k[2] = 0x8000000, k[3] = 0;
+	  if (os_dynamic_area (k))
+	    fail ("test: the limit couldn't be set", 0);
+	  before = k[2];
+	  e = create_area (r);
+	  k[0] = 8, k[1] = 0, k[2] = before, k[3] = 0;
+	  if (os_dynamic_area (k) || k[2] != 0x8000000)
+	    fail ("test: the limit wasn't put back", 0);
+	  if (e != 0)
+#else
+	  if ((e = create_area (r)) != 0)
+#endif
 	    {
 	      open_code = 0;
 	      os_close (code);
