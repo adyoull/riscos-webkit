@@ -26,7 +26,7 @@ described in `patches/webkitgtk-2.52.6-PORT-NOTES.md`, and the patch is now
 `patches/webkitgtk-2.52.6-riscos.diff` (refreshed with `diff -u` against
 `build/work/webkit252/stock`). The 2.44.0 patch is kept for reference.
 
-**Strada is built from WebKitGTK 2.54.3 now** (0.0.0.327, 22 Dec 2026):
+**Strada is built from WebKitGTK 2.54.3 now** (0.0.0.365, 24 Dec 2026):
 `patches/webkitgtk-2.54.3-riscos.diff` goes on the stock 2.54.3 source
 (`git apply`). The 2.44 and 2.52.6 patches beside it are the earlier ports.
 
