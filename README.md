@@ -469,8 +469,8 @@ same reelcore:
   `video/mp4` and `audio/mp4` with avc1/avc3 and mp4a.40, up to
   1920x1088 and 60 fps. VP9, AV1 and WebM are refused, so YouTube sends
   H.264 and AAC. On a processor without LPAE (the ARMX6's Cortex-A9) the
-  biggest picture offered is 540 lines unless set (from 0.0.0.356): 480p
-  from YouTube, up to 960x540 from iPlayer.
+  biggest picture offered is 480 lines unless set (from 0.0.0.357): 480p
+  from YouTube, 704x396 from iPlayer.
   `*Set Strada$VideoMax 720` before starting (360, 480, 720, 1080) sets it
   on any machine. `WEBKIT_MSE_LOG` (or `WEBKIT_POLL_STATS`) logs what the
   page asks for and each open, seek and flush ("MSE: ..."), and every
@@ -969,8 +969,9 @@ as 0. Now:
 `!Run` ends by running `Starter`, a small BASIC Wimp task ("Strada
 links" in the Task Manager), not the browser:
 
-- **At once:** an icon bar icon and a loading window (the icon, the name,
-  the build number, "Loading..."; `Splash` is its sprite). Then it starts
+- **At once:** an icon bar icon and a loading window (the logo banner,
+  the version under it, "Loading..."; `Splash` is its sprite, made from
+  `branding/strada-logo-light.png` by `icon/mksprites.py`). Then it starts
   the browser (`Start`: the WimpSlot and `Run MiniBrowser`) with
   Wimp_StartTask, which returns when the browser first polls the Wimp:
   by then the browser's own icon is on the icon bar and Starter's goes.

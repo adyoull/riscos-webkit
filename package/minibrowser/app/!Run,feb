@@ -98,5 +98,5 @@ RMEnsure AcornURI 0 IfThere System:Modules.Network.URI Then RMLoad System:Module
 | stays to pass web links from other programs to it. If a copy is running
 | already Starter runs Start at once, and that hands the address over.
 Unset Strada$Ready
-WimpSlot -min 160K -max 160K
+WimpSlot -min 512K -max 512K
 BASIC -quit <Strada$Dir>.Starter %*0

@@ -4,7 +4,7 @@
 40 REM Copyright (c) 2026 Andrew Youll. BSD-2-Clause.
 50 ON ERROR PROCfail
 60 DIM b% 1024, c% 2048, t% 256, w% 512, rm%(15), ch% 40, pn% 32
-70 task%=0:child%=0:win%=0:icon%=-1:pl%=0:ph%=0:ld%=0
+70 task%=0:child%=0:win%=0:li%=4:icon%=-1:pl%=0:ph%=0:ld%=0
 80 SYS "OS_GetEnv" TO env%
 90 PROCcommand(env%)
 100 IF FNrunning THEN SYS "OS_CLI",c%:END
@@ -88,7 +88,7 @@
 880 ENDPROC
 890 :
 900 DEF PROCsplash
-910 LOCAL sx%,sy%,ex%,ey%,ww%,wh%,x%,y%,f%,l%,i%
+910 LOCAL sx%,sy%,ex%,ey%,ww%,wh%,x%,y%,f%,l%,i%,a$
 920 REM The icon bar icon (the browser's own takes its place)
 930 b%!0=-1:b%!4=0:b%!8=0:b%!12=68:b%!16=68:b%!20=&3002
 940 $(b%+24)="!strada"
@@ -97,7 +97,8 @@
 970 area%=0
 980 SYS "XOS_File",17,FNvar("Strada$Dir")+".Splash" TO f%,,,,l%
 990 IF f%=1 THEN DIM area% l%+16:area%!0=l%+16:area%!4=0:area%!8=16:area%!12=16:SYS "OS_SpriteOp",&10A,area%,FNvar("Strada$Dir")+".Splash"
-1000 ww%=760:wh%=320
+995 REM The banner with the version under it (0.0.0.357); without it, the icon and words
+1000 IF area%<>0 THEN ww%=1040:wh%=484:li%=2 ELSE ww%=760:wh%=320:li%=4
 1010 SYS "OS_ReadModeVariable",-1,11 TO ,,sx%
 1020 SYS "OS_ReadModeVariable",-1,12 TO ,,sy%
 1030 SYS "OS_ReadModeVariable",-1,4 TO ,,ex%
@@ -112,28 +113,31 @@
 1120 IF area%<>0 THEN w%!64=area% ELSE w%!64=1
 1130 w%!68=0
 1140 w%!72=0:w%!76=0:w%!80=0
-1150 w%!84=5
+1150 w%!84=li%+1
 1160 i%=w%+88
 1170 REM the picture
-1180 i%!0=32:i%!4=-288:i%!8=288:i%!12=-32:i%!16=&0700001A
+1180 IF area%<>0 THEN i%!0=40:i%!4=-352:i%!8=1000:i%!12=-32 ELSE i%!0=32:i%!4=-288:i%!8=288:i%!12=-32
+1185 i%!16=&0700001A
 1190 IF area%<>0 THEN $(i%+20)="splash" ELSE $(i%+20)="!strada"
 1200 i%+=32
-1210 PROCtext(i%,320,-116,"Strada"):i%+=32
-1220 PROCtext(i%,320,-164,"Web browser for RISC OS"):i%+=32
-1230 PROCtext(i%,320,-212,"Version "+FNvar("Strada$Version")):i%+=32
-1240 PROCtext(i%,320,-284,"Loading..."):ld%=i%!20
+1205 a$="Version "+FNvar("Strada$Version")
+1210 IF area%=0 THEN PROCtext(i%,320,-116,744,&07000111,"Strada"):i%+=32:PROCtext(i%,320,-164,744,&07000111,"Web browser for RISC OS"):i%+=32
+1230 IF area%=0 THEN PROCtext(i%,320,-212,744,&07000111,a$) ELSE PROCtext(i%,40,-404,1000,&07000119,a$)
+1235 i%+=32
+1240 IF area%=0 THEN PROCtext(i%,320,-284,744,&07000111,"Loading...") ELSE PROCtext(i%,40,-460,1000,&07000119,"Loading...")
+1245 ld%=i%!20
 1250 SYS "Wimp_CreateWindow",,w% TO win%
 1260 b%!0=win%
 1270 b%!4=x%:b%!8=y%:b%!12=x%+ww%:b%!16=y%+wh%:b%!20=0:b%!24=0:b%!28=-1
 1280 SYS "Wimp_OpenWindow",,b%
 1290 ENDPROC
 1300 :
-1310 DEF PROCtext(i%,x%,y%,a$)
+1310 DEF PROCtext(i%,x%,y%,r%,f%,a$)
 1320 LOCAL s%
 1330 DIM s% 32
 1340 $s%=a$
-1350 i%!0=x%:i%!4=y%:i%!8=744:i%!12=y%+44
-1360 i%!16=&07000111
+1350 i%!0=x%:i%!4=y%:i%!8=r%:i%!12=y%+44
+1360 i%!16=f%
 1370 i%!20=s%:i%!24=-1:i%!28=32
 1380 ENDPROC
 1390 :
@@ -309,8 +313,8 @@
 3000 SYS "XOS_GBPB",3,ph%,pc%+pd%,n%,36+pd% TO ;v%
 3010 IF v% AND 1 THEN PROCpreload_stop(1):ENDPROC
 3020 pd%+=n%:SYS "OS_ReadMonotonicTime" TO tm%:pb%!28=tm%
-3030 IF ld%<>0 THEN $ld%="Loading... "+STR$(pd% DIV (ch%!16 DIV 100+1))+"%":SYS "XWimp_SetIconState",,FNicon(4)
-3040 IF pd%>=ch%!16 THEN pb%!8=2:PROCpreload_stop(0):IF ld%<>0 THEN $ld%="Starting...":SYS "XWimp_SetIconState",,FNicon(4)
+3030 IF ld%<>0 THEN $ld%="Loading... "+STR$(pd% DIV (ch%!16 DIV 100+1))+"%":SYS "XWimp_SetIconState",,FNicon(li%)
+3040 IF pd%>=ch%!16 THEN pb%!8=2:PROCpreload_stop(0):IF ld%<>0 THEN $ld%="Starting...":SYS "XWimp_SetIconState",,FNicon(li%)
 3050 ENDPROC
 3060 :
 3070 DEF FNicon(i%)
