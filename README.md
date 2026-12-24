@@ -970,7 +970,7 @@ as 0. Now:
 links" in the Task Manager), not the browser:
 
 - **At once:** an icon bar icon and a loading window (the logo banner,
-  the version under it, "Loading..."; `Splash` is its sprite, made from
+  the version under its "Strada", "Loading..."; `Splash` is its sprite, made from
   `branding/strada-logo-light.png` by `icon/mksprites.py`). Then it starts
   the browser (`Start`: the WimpSlot and `Run MiniBrowser`) with
   Wimp_StartTask, which returns when the browser first polls the Wimp:

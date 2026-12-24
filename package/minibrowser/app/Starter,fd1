@@ -97,8 +97,8 @@
 970 area%=0
 980 SYS "XOS_File",17,FNvar("Strada$Dir")+".Splash" TO f%,,,,l%
 990 IF f%=1 THEN DIM area% l%+16:area%!0=l%+16:area%!4=0:area%!8=16:area%!12=16:SYS "OS_SpriteOp",&10A,area%,FNvar("Strada$Dir")+".Splash"
-995 REM The banner with the version under it (0.0.0.357); without it, the icon and words
-1000 IF area%<>0 THEN ww%=1040:wh%=484:li%=2 ELSE ww%=760:wh%=320:li%=4
+995 REM The banner, the version centred under its "Strada" (0.0.0.358); without it, the icon and words
+1000 IF area%<>0 THEN ww%=1040:wh%=420:li%=2 ELSE ww%=760:wh%=320:li%=4
 1010 SYS "OS_ReadModeVariable",-1,11 TO ,,sx%
 1020 SYS "OS_ReadModeVariable",-1,12 TO ,,sy%
 1030 SYS "OS_ReadModeVariable",-1,4 TO ,,ex%
@@ -122,9 +122,9 @@
 1200 i%+=32
 1205 a$="Version "+FNvar("Strada$Version")
 1210 IF area%=0 THEN PROCtext(i%,320,-116,744,&07000111,"Strada"):i%+=32:PROCtext(i%,320,-164,744,&07000111,"Web browser for RISC OS"):i%+=32
-1230 IF area%=0 THEN PROCtext(i%,320,-212,744,&07000111,a$) ELSE PROCtext(i%,40,-404,1000,&07000119,a$)
+1230 IF area%=0 THEN PROCtext(i%,320,-212,744,&07000111,a$) ELSE PROCtext(i%,476,-342,1000,&07000119,a$)
 1235 i%+=32
-1240 IF area%=0 THEN PROCtext(i%,320,-284,744,&07000111,"Loading...") ELSE PROCtext(i%,40,-460,1000,&07000119,"Loading...")
+1240 IF area%=0 THEN PROCtext(i%,320,-284,744,&07000111,"Loading...") ELSE PROCtext(i%,476,-398,1000,&07000119,"Loading...")
 1245 ld%=i%!20
 1250 SYS "Wimp_CreateWindow",,w% TO win%
 1260 b%!0=win%
