@@ -134,7 +134,7 @@ def engine(t):
     return d
 
 def screen(t):
-    d = D(1120, 482, "From a web address to the screen", "Seven steps from fetching to presenting, and the GPU path on each machine.", t)
+    d = D(1120, 582, "From a web address to the screen", "Seven steps from fetching to presenting, and the GPU path on each machine.", t)
     st = [("Fetch", "Network task. The blocker drops adverts and trackers", "blue"), ("Parse", "HTML becomes the page's tree, the DOM", "orange"),
           ("Style", "CSS rules matched by the selector JIT", "orange"), ("Layout", "Where every box and line of text goes", "orange"),
           ("Paint", "Skia draws tiles, on the worker cores", "orange"), ("Composite", "Skia puts the layers together on the GPU", "orange"),
@@ -153,7 +153,13 @@ def screen(t):
             X = 190 + i * 184
             d.box(X, y + 6, 160, 42, "road" if i == 4 else "teal" if i in (0, 1) else "off", v, hs=14)
             if i: d.arrow([(X - 24, y + 27), (X, y + 27)])
-    d.para(28, 456, 1060, "Simple pages that move no layers about are painted and copied by the processor alone, which is quicker for them. Without a GPU driver, every page is.", 14, False, "soft")
+    d.text(28, 482, "RISC OS on Linux", 16, True)
+    for i, (v, c) in enumerate((("Skia, OpenGL ES", "teal"), ("Mesa (!MesaLibs)", "teal"), ("RISC3D", "off"), ("Linux3D", "off"), ("rol-3d", "blue"), ("Mesa on Linux", "blue"), ("Linux's driver", "road"))):
+        X = 190 + i * 130.33
+        d.box(round(X), 446, 114, 58, c, v, hs=13)
+        if i: d.arrow([(round(X) - 16, 475), (round(X), 475)])
+    d.para(28, 534, 1060, "rol-3d is a Linux program: it replays the RISC OS Mesa's commands through Linux's own Mesa.", 14, False, "soft")
+    d.para(28, 556, 1060, "Simple pages that move no layers about are painted and copied by the processor alone, which is quicker for them. Without a GPU driver, every page is.", 14, False, "soft")
     return d
 
 def video(t):
@@ -173,7 +179,7 @@ def video(t):
             x += w + 30
     d.arrow([(413, 208), (413, 250)])
     lane(290, "ARMX6", [("VPU", "The i.MX6's decoder unpacks H.264. HWVideoIPU takes its interrupts", "orange"), ("Shared memory", "The web content task passes each picture to Strada's task", "orange"),
-        ("Captions", "Captions and controls over the video are blended into the picture", "teal"), ("GC320", "The 2D chip scales it into the window, at the screen's refresh", "teal"), ("Screen", "Page and video together", "road")])
+        ("Captions", "Captions and controls over the video are blended into the picture", "teal"), ("GC320", "The 2D chip scales it into the window, at the screen's refresh", "teal"), ("Screen", "Page and video together, shown by the i.MX6's IPU", "road")])
     lane(472, "Raspberry Pi 4", [("VideoCore or HEVC block", "H.264 by the VideoCore, H.265 by the Pi 4's own decoder", "orange"), ("StradaIPC", "Puts the picture into the overlay from the web content task, at the refresh", "orange"),
         ("Overlay", "The display hardware scales it and lays it over the window", "road"), ("Screen", "No copying by the processor", "road")])
     d.para(28, 636, 1060, "Other formats are decoded by FFmpeg on the processor. When something on the page covers or fades a video in a way its path can't show, the GPU draws the video as part of the page.", 14, False, "soft")

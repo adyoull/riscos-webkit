@@ -139,6 +139,10 @@ reason to move. What makes the next move easier:
 
 `*Set Strada$GPU off` puts every page together on the processor.
 
+On RISC OS on Linux, RISC3D's driver is Linux3D. It passes the RISC OS Mesa's commands
+to `rol-3d`, a Linux helper that replays them through Linux's own Mesa and driver.
+Otherwise Strada behaves there as it does on native RISC OS.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/screen-dark.svg">
   <img alt="Fetch, parse, style, layout, paint, composite and present, and the graphics drivers on each machine" src="diagrams/screen.svg">
@@ -147,6 +151,10 @@ reason to move. What makes the next move easier:
 ## Video
 
 Each machine has its own way round the page. On the ARMX6 Strada asks sites for 540 lines at most, so that it keeps up; `Strada$VideoMax` changes that.
+
+The ARMX6 has two graphics cores, and EtnaRender drives both: the GC2000 draws pages,
+and the GC320, for 2D, puts video in the window.
+
 Hidden tabs give back their part of the graphics memory after 5 seconds, or at once if it runs short. If there is no room for a page's next frame, it is asked for again, up to 120 times.
 
 <picture>

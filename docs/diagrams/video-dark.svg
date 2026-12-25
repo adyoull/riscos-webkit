@@ -49,7 +49,8 @@
 <path d="M870 375L900 375" fill="none" stroke="#9fb0c1" stroke-width="2.5" marker-end="url(#a)"/>
 <rect x="900" y="306" width="188" height="122" rx="8" fill="#2f3b4b" stroke="#2f3b4b" stroke-width="2"/>
 <text x="914" y="334" font-size="17" fill="#ffffff" text-anchor="start" font-weight="700">Screen</text>
-<text x="914" y="357" font-size="13" fill="#ffffff" text-anchor="start">Page and video together</text>
+<text x="914" y="357" font-size="13" fill="#ffffff" text-anchor="start">Page and video together,</text>
+<text x="914" y="375" font-size="13" fill="#ffffff" text-anchor="start">shown by the i.MX6's IPU</text>
 <text x="28" y="472" font-size="18" fill="#eef4fa" text-anchor="start" font-weight="700">Raspberry Pi 4</text>
 <rect x="28" y="488" width="243" height="122" rx="8" fill="#4a3411" stroke="#ffb547" stroke-width="2"/>
 <text x="42" y="516" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">VideoCore or HEVC</text>

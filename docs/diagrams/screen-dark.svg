@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 482" width="1120" height="482" role="img" aria-labelledby="t d" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 582" width="1120" height="582" role="img" aria-labelledby="t d" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">
 <title id="t">From a web address to the screen</title><desc id="d">Seven steps from fetching to presenting, and the GPU path on each machine.</desc>
 <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4.6" markerHeight="4.6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#9fb0c1"/></marker></defs>
-<rect width="1120" height="482" fill="#0d1826"/>
+<rect width="1120" height="582" fill="#0d1826"/>
 <text x="28" y="42" font-size="26" fill="#eef4fa" text-anchor="start" font-weight="700">From a web address to the screen</text>
 <rect x="28" y="72" width="132" height="122" rx="8" fill="#1b2c5c" stroke="#86a4ff" stroke-width="2"/>
 <text x="42" y="100" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">Fetch</text>
@@ -78,5 +78,31 @@
 <rect x="926" y="380" width="160" height="42" rx="8" fill="#2f3b4b" stroke="#2f3b4b" stroke-width="2"/>
 <text x="940" y="405" font-size="14" fill="#ffffff" text-anchor="start" font-weight="700">Vivante GC2000</text>
 <path d="M902 401L926 401" fill="none" stroke="#9fb0c1" stroke-width="2.5" marker-end="url(#a)"/>
-<text x="28" y="456" font-size="14" fill="#b4c2d0" text-anchor="start">Simple pages that move no layers about are painted and copied by the processor alone, which is quicker for them. Without a GPU driver, every page is.</text>
+<text x="28" y="482" font-size="16" fill="#eef4fa" text-anchor="start" font-weight="700">RISC OS on Linux</text>
+<rect x="190" y="446" width="114" height="58" rx="8" fill="#123b42" stroke="#39c6c0" stroke-width="2"/>
+<text x="204" y="470" font-size="13" fill="#eef4fa" text-anchor="start" font-weight="700">Skia,</text>
+<text x="204" y="488" font-size="13" fill="#eef4fa" text-anchor="start" font-weight="700">OpenGL ES</text>
+<rect x="320" y="446" width="114" height="58" rx="8" fill="#123b42" stroke="#39c6c0" stroke-width="2"/>
+<text x="334" y="470" font-size="13" fill="#eef4fa" text-anchor="start" font-weight="700">Mesa</text>
+<text x="334" y="488" font-size="13" fill="#eef4fa" text-anchor="start" font-weight="700">(!MesaLibs)</text>
+<path d="M304 475L320 475" fill="none" stroke="#9fb0c1" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="451" y="446" width="114" height="58" rx="8" fill="#1d2836" stroke="#5d6c7c" stroke-width="2"/>
+<text x="465" y="470" font-size="13" fill="#eef4fa" text-anchor="start" font-weight="700">RISC3D</text>
+<path d="M435 475L451 475" fill="none" stroke="#9fb0c1" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="581" y="446" width="114" height="58" rx="8" fill="#1d2836" stroke="#5d6c7c" stroke-width="2"/>
+<text x="595" y="470" font-size="13" fill="#eef4fa" text-anchor="start" font-weight="700">Linux3D</text>
+<path d="M565 475L581 475" fill="none" stroke="#9fb0c1" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="711" y="446" width="114" height="58" rx="8" fill="#1b2c5c" stroke="#86a4ff" stroke-width="2"/>
+<text x="725" y="470" font-size="13" fill="#eef4fa" text-anchor="start" font-weight="700">rol-3d</text>
+<path d="M695 475L711 475" fill="none" stroke="#9fb0c1" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="842" y="446" width="114" height="58" rx="8" fill="#1b2c5c" stroke="#86a4ff" stroke-width="2"/>
+<text x="856" y="470" font-size="13" fill="#eef4fa" text-anchor="start" font-weight="700">Mesa on</text>
+<text x="856" y="488" font-size="13" fill="#eef4fa" text-anchor="start" font-weight="700">Linux</text>
+<path d="M826 475L842 475" fill="none" stroke="#9fb0c1" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="972" y="446" width="114" height="58" rx="8" fill="#2f3b4b" stroke="#2f3b4b" stroke-width="2"/>
+<text x="986" y="470" font-size="13" fill="#ffffff" text-anchor="start" font-weight="700">Linux's</text>
+<text x="986" y="488" font-size="13" fill="#ffffff" text-anchor="start" font-weight="700">driver</text>
+<path d="M956 475L972 475" fill="none" stroke="#9fb0c1" stroke-width="2.5" marker-end="url(#a)"/>
+<text x="28" y="534" font-size="14" fill="#b4c2d0" text-anchor="start">rol-3d is a Linux program: it replays the RISC OS Mesa's commands through Linux's own Mesa.</text>
+<text x="28" y="556" font-size="14" fill="#b4c2d0" text-anchor="start">Simple pages that move no layers about are painted and copied by the processor alone, which is quicker for them. Without a GPU driver, every page is.</text>
 </svg>
