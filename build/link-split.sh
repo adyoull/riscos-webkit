@@ -127,7 +127,7 @@ PY2
   # What the link leaves undefined without Mesa (warnings, not errors)
   (cd "$B" && "$TC/bin/arm-riscos-gnueabihf-g++" -mthumb -mrestrict-it -O3 \
     -L"$UL_LIB" -L"$P/lib" "$P/lib/icudata-stub.o" \
-    -Wl,--gc-sections -Wl,--wrap=_kernel_swi $WRAPS -Wl,-u,WebKitResourcesGResourceBundle_get_resource -Wl,-u,InspectorGResourceBundle_get_resource \
+    -Wl,--gc-sections -Wl,--wrap=_kernel_swi $WRAPS -Wl,-u,WebKitResourcesGResourceBundle_get_resource -Wl,-u,InspectorGResourceBundle_get_resource -Wl,-u,ModernMediaControlsGResourceBundle_get_resource \
     ${SPLIT_LDFLAGS:-} -Wl,--disable-new-dtags -Wl,--warn-unresolved-symbols \
     @"$O/MiniBrowser.rsp" "$O/somlink/somlink.o" "$O/somlink/strada-mesalibs.o" -o "$O/probe") > "$O/probe.log" 2>&1 || true
   [ -f "$O/probe" ] || { tail -20 "$O/probe.log" >&2; echo "SOMLINK: the first link failed" >&2; exit 1; }
@@ -159,7 +159,7 @@ for base in 0x40000000 0x50000000 0x62340000; do
   # PGO=generate: libgcov too (riscos_webkit_process_main writes the counts)
   (cd "$B" && "$TC/bin/arm-riscos-gnueabihf-g++" -mthumb -mrestrict-it -O3 $([ "${PGO:-}" = generate ] && echo -fprofile-generate) \
     -L"$UL_LIB" -L"$P/lib" "$P/lib/icudata-stub.o" \
-    -Wl,--gc-sections $MESA_U -Wl,--wrap=_kernel_swi $WRAPS -Wl,-u,WebKitResourcesGResourceBundle_get_resource -Wl,-u,InspectorGResourceBundle_get_resource \
+    -Wl,--gc-sections $MESA_U -Wl,--wrap=_kernel_swi $WRAPS -Wl,-u,WebKitResourcesGResourceBundle_get_resource -Wl,-u,InspectorGResourceBundle_get_resource -Wl,-u,ModernMediaControlsGResourceBundle_get_resource \
     ${SPLIT_LDFLAGS:-} -Wl,--disable-new-dtags -Wl,-T,"$O/split-$base.ld" @"$O/MiniBrowser.rsp" $SOM_OBJS -o "$O/MiniBrowser-$base") &
   # SPLIT_LDFLAGS: more linker options (the PGO training build needs
   # -Wl,--no-keep-memory -Wl,--reduce-memory-overheads to fit in 6 GB)
