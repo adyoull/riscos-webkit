@@ -40985,7 +40985,7 @@ index 221de221..6c5a9b48 100644
  
  class RemoteWorkerLibWebRTCProvider final : public RemoteWorkerLibWebRTCProviderBase {
 diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
-index 9220be1e..9f237426 100644
+index 9220be1e..39ac3fd7 100644
 --- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
 +++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
 @@ -24,6 +24,7 @@
@@ -41070,7 +41070,19 @@ index 9220be1e..9f237426 100644
  
  WTF_MAKE_TZONE_ALLOCATED_IMPL(AcceleratedSurface::RenderTarget);
  
-@@ -223,6 +273,10 @@ void AcceleratedSurface::RenderTargetShareableBuffer::initializeColorBuffer(EGLI
+@@ -147,7 +197,11 @@ AcceleratedSurface::RenderTarget::~RenderTarget() = default;
+ void AcceleratedSurface::RenderTarget::createSkiaSurfaceForFramebuffer(unsigned fbo)
+ {
+     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
++#if OS(RISCOS)
++        WTFLogAlways("Page %llu: the GPU can't draw into this frame's buffer (framebuffer status &%x)", static_cast<unsigned long long>(m_surface->surfaceID()), glCheckFramebufferStatus(GL_FRAMEBUFFER));
++#else
+         LOG_ERROR("AcceleratedSurface was unable to construct a complete framebuffer for the Skia render target");
++#endif
+         return;
+     }
+ 
+@@ -223,6 +277,10 @@ void AcceleratedSurface::RenderTargetShareableBuffer::initializeColorBuffer(EGLI
  void AcceleratedSurface::RenderTargetShareableBuffer::sendFrame(Vector<WebCore::IntRect, 1>&& damageRects)
  {
      WebProcess::singleton().parentProcessConnection()->send(Messages::AcceleratedBackingStore::Frame(m_id, WTF::move(damageRects), WTF::move(m_renderingFenceFD)), m_surface->surfaceID());
@@ -41081,7 +41093,7 @@ index 9220be1e..9f237426 100644
  }
  
  void AcceleratedSurface::RenderTargetShareableBuffer::willRenderFrame()
-@@ -404,9 +458,90 @@ AcceleratedSurface::RenderTargetEGLImage::~RenderTargetEGLImage()
+@@ -404,11 +462,107 @@ AcceleratedSurface::RenderTargetEGLImage::~RenderTargetEGLImage()
  }
  #endif // USE(GBM) || OS(ANDROID)
  
@@ -41165,14 +41177,31 @@ index 9220be1e..9f237426 100644
 +        // into, whose last row starts with the trailer (riscosWriteTrailer)
 +        memorySize.setHeight(memorySize.height() + 4);
 +    }
-+    RefPtr buffer = ShareableBitmap::create(ShareableBitmapConfiguration(memorySize, std::nullopt, Headroom::None, false, 8, 4, rowBytes));
++    // For tests (0.0.0.392): *Set Strada$TestNoBuffer <after> <count> refuses
++    // <count> buffers once <after> have been made
++    static int testAfter = 0, testCount = 0;
++    static std::once_flag testOnce;
++    std::call_once(testOnce, [] {
++        if (const char* value = strada_variable("TestNoBuffer"))
++            sscanf(value, "%d %d", &testAfter, &testCount);
++    });
++    bool refuse = testCount > 0 && testAfter-- <= 0 && testCount-- > 0;
++    RefPtr<ShareableBitmap> buffer;
++    if (!refuse)
++        buffer = ShareableBitmap::create(ShareableBitmapConfiguration(memorySize, std::nullopt, Headroom::None, false, 8, 4, rowBytes));
 +#else
      RefPtr buffer = ShareableBitmap::create({ size });
 +#endif
      if (!buffer) {
++#if OS(RISCOS)
++        WTFLogAlways("Page %llu: failed to allocate shared memory buffer of size %dx%d%s", static_cast<unsigned long long>(surface.surfaceID()), size.width(), size.height(), refuse ? " (a test)" : "");
++#else
          WTFLogAlways("Failed to allocate shared memory buffer of size %dx%d", size.width(), size.height());
++#endif
          return nullptr;
-@@ -425,18 +560,342 @@ AcceleratedSurface::RenderTargetSHMImage::RenderTargetSHMImage(AcceleratedSurfac
+     }
+ 
+@@ -425,18 +579,342 @@ AcceleratedSurface::RenderTargetSHMImage::RenderTargetSHMImage(AcceleratedSurfac
      : RenderTargetShareableBuffer(surface, size)
      , m_bitmap(WTF::move(bitmap))
  {
@@ -41515,7 +41544,7 @@ index 9220be1e..9f237426 100644
      if (m_surface->useSkia()) {
          if (!m_skiaSurface)
              return;
-@@ -832,6 +1291,12 @@ void AcceleratedSurface::SwapChain::releaseTarget(RendererBufferIdentifier targe
+@@ -832,6 +1310,12 @@ void AcceleratedSurface::SwapChain::releaseTarget(RendererBufferIdentifier targe
      });
      if (index != notFound) {
          m_lockedTargets[index]->setReleaseFenceFD(WTF::move(releaseFence));
@@ -41528,7 +41557,7 @@ index 9220be1e..9f237426 100644
          m_freeTargets.insert(0, WTF::move(m_lockedTargets[index]));
          m_lockedTargets.removeAt(index);
      }
-@@ -905,6 +1370,14 @@ Vector<IntRect, 1> AcceleratedSurface::SwapChainDamageTracker::takeFrameDamageRe
+@@ -905,6 +1389,14 @@ Vector<IntRect, 1> AcceleratedSurface::SwapChainDamageTracker::takeFrameDamageRe
  
  void AcceleratedSurface::SwapChainDamageTracker::didPresent(RenderTarget& target, TargetContents targetContents)
  {
@@ -41543,7 +41572,7 @@ index 9220be1e..9f237426 100644
      if (targetContents == TargetContents::Invalid) {
          // Nothing was drawn, so drop the record and let the target's next use repaint it fully.
          target.setDamage(std::nullopt);
-@@ -1141,6 +1614,18 @@ void AcceleratedSurface::clear(const OptionSet<WebCore::CompositionReason>& reas
+@@ -1141,6 +1633,18 @@ void AcceleratedSurface::clear(const OptionSet<WebCore::CompositionReason>& reas
      }
  }
  
@@ -41562,7 +41591,7 @@ index 9220be1e..9f237426 100644
  void AcceleratedSurface::didRenderFrame(TargetContents targetContents)
  {
  #if PLATFORM(GTK) || PLATFORM(WPE)
-@@ -1166,13 +1651,14 @@ void AcceleratedSurface::didRenderFrame(TargetContents targetContents)
+@@ -1166,13 +1670,14 @@ void AcceleratedSurface::didRenderFrame(TargetContents targetContents)
      m_target = nullptr;
  }
  
@@ -41579,7 +41608,7 @@ index 9220be1e..9f237426 100644
  }
  
  #if ENABLE(DAMAGE_TRACKING)
-@@ -1193,6 +1679,28 @@ void AcceleratedSurface::releaseBuffer(RendererBufferIdentifier targetID, UnixFi
+@@ -1193,6 +1698,28 @@ void AcceleratedSurface::releaseBuffer(RendererBufferIdentifier targetID, UnixFi
  }
  #endif
  
@@ -42211,7 +42240,7 @@ index 4096303f..3a17daaf 100644
      const Ref<CoordinatedSceneState> m_sceneState;
      WebCore::GraphicsLayer* m_rootCompositingLayer { nullptr };
 diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
-index 48944dc4..6e481462 100644
+index 48944dc4..2f2437bf 100644
 --- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
 +++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
 @@ -24,8 +24,12 @@
@@ -42405,7 +42434,7 @@ index 48944dc4..6e481462 100644
 +{
 +    ASSERT(!RunLoop::isMain());
 +    if (!m_riscosMemoryTries++)
-+        fprintf(stderr, "Compositor: the GPU's memory was full for part of a frame: drawing it again\n");
++        fprintf(stderr, "Compositor: page %llu: no room for a frame, or for part of it: drawing it again\n", static_cast<unsigned long long>(m_surface->surfaceID()));
 +    if (m_riscosMemoryTries == 1 || !(m_riscosMemoryTries % 10)) {
 +        RunLoop::mainSingleton().dispatch([] {
 +            LayerTreeHost::riscosReleaseHiddenTilesNow();
@@ -42418,7 +42447,7 @@ index 48944dc4..6e481462 100644
 +            protectedThis->requestComposition(CompositionReason::Animation);
 +        });
 +    } else {
-+        fprintf(stderr, "Compositor: still no room on the GPU: part of the page may be missing\n");
++        fprintf(stderr, "Compositor: page %llu: still no room after %u tries: part of the page may be missing\n", static_cast<unsigned long long>(m_surface->surfaceID()), m_riscosMemoryTries);
 +        m_riscosMemoryTries = 0;
 +    }
 +}
@@ -42476,7 +42505,7 @@ index 48944dc4..6e481462 100644
  
  #if ASSERT_ENABLED
      {
-@@ -446,11 +627,37 @@ static void drawDamageOverlay(SkCanvas& canvas, const Damage& damage, const IntS
+@@ -446,11 +627,39 @@ static void drawDamageOverlay(SkCanvas& canvas, const Damage& damage, const IntS
  }
  #endif
  
@@ -42507,6 +42536,8 @@ index 48944dc4..6e481462 100644
 +    if (!canvas) {
 +#if OS(RISCOS)
 +        // (0.0.0.387) no room for a frame's buffer: not the end of it
++        // (0.0.0.392) nor is a buffer the GPU can't draw into used again
++        m_surface->riscosTargetSpoiled();
 +        riscosMemoryWasShort();
 +        SkiaBackingStore::riscosFrameDone(false);
 +#endif
@@ -42515,7 +42546,7 @@ index 48944dc4..6e481462 100644
  
      auto& rootLayer = m_sceneState->rootLayer().ensureSkiaTarget();
      rootLayer.setTransform(matrix);
-@@ -476,9 +683,37 @@ TargetContents ThreadedCompositor::paintToSkiaCanvas(const TransformationMatrix&
+@@ -476,9 +685,37 @@ TargetContents ThreadedCompositor::paintToSkiaCanvas(const TransformationMatrix&
          priorTargetDamage = m_surface->renderTargetDamage();
  #endif
  
@@ -42553,7 +42584,7 @@ index 48944dc4..6e481462 100644
  
  #if ENABLE(DAMAGE_TRACKING)
      // Record into every target, so each one repaints this frame's damage the next time it is used.
-@@ -504,11 +739,55 @@ TargetContents ThreadedCompositor::paintToSkiaCanvas(const TransformationMatrix&
+@@ -504,11 +741,55 @@ TargetContents ThreadedCompositor::paintToSkiaCanvas(const TransformationMatrix&
      if (m_fpsCounter.drawsFPS)
          drawFPSCounter(*canvas);
  
@@ -42602,14 +42633,14 @@ index 48944dc4..6e481462 100644
 +        }
 +        SkiaBackingStore::riscosFrameDone(true);
 +        if (m_riscosMemoryTries)
-+            fprintf(stderr, "Compositor: the frame is whole after %u tries\n", m_riscosMemoryTries);
++            fprintf(stderr, "Compositor: page %llu: the frame is whole after %u tries\n", static_cast<unsigned long long>(m_surface->surfaceID()), m_riscosMemoryTries);
 +        m_riscosMemoryTries = 0;
 +    }
 +#endif
  
      return TargetContents::Valid;
  }
-@@ -526,6 +805,33 @@ static String reasonsToString(const OptionSet<CompositionReason>& reasons)
+@@ -526,6 +807,33 @@ static String reasonsToString(const OptionSet<CompositionReason>& reasons)
  }
  #endif
  
@@ -42643,7 +42674,7 @@ index 48944dc4..6e481462 100644
  void ThreadedCompositor::renderLayerTree()
  {
      ASSERT(m_sceneState);
-@@ -537,11 +843,20 @@ void ThreadedCompositor::renderLayerTree()
+@@ -537,11 +845,20 @@ void ThreadedCompositor::renderLayerTree()
      if (m_suspendedCount > 0)
          return;
  
@@ -42664,7 +42695,7 @@ index 48944dc4..6e481462 100644
          if (m_state.state == State::Invalidated)
              return;
  
-@@ -562,6 +877,13 @@ void ThreadedCompositor::renderLayerTree()
+@@ -562,6 +879,13 @@ void ThreadedCompositor::renderLayerTree()
          ASSERT(m_state.state == State::Scheduled);
          m_state.state = State::InProgress;
      }
@@ -42678,7 +42709,7 @@ index 48944dc4..6e481462 100644
  
      if (!m_useSkia && (!m_context || !m_context->makeContextCurrent()))
          return;
-@@ -591,10 +913,18 @@ void ThreadedCompositor::renderLayerTree()
+@@ -591,10 +915,18 @@ void ThreadedCompositor::renderLayerTree()
      WTFBeginSignpost(this, FlushCompositingState);
      flushCompositingState(reasons);
      WTFEndSignpost(this, FlushCompositingState);
@@ -42697,7 +42728,7 @@ index 48944dc4..6e481462 100644
  
      updateFPSCounter();
  
-@@ -607,9 +937,95 @@ void ThreadedCompositor::renderLayerTree()
+@@ -607,9 +939,104 @@ void ThreadedCompositor::renderLayerTree()
          m_context->swapBuffers();
      else
          PlatformDisplay::sharedDisplay().skiaGLContext()->swapBuffers();
@@ -42710,6 +42741,15 @@ index 48944dc4..6e481462 100644
 +#if OS(RISCOS)
 +    if (m_surface->sendFrame())
 +        riscosAfterFrameSent();
++    else {
++        // riscos (0.0.0.392): no buffer for this frame, so nothing went to
++        // the browser task and no FrameDone will answer it. The state stayed
++        // ScheduledWhileInProgress, no frame was ever drawn again, and the
++        // tab stayed blank: the frame is over now, and the next can start
++        // (riscosMemoryWasShort has asked for it).
++        Locker locker { m_state.lock };
++        frameCompleteLocked();
++    }
 +#else
      m_surface->sendFrame();
 +#endif
@@ -42793,7 +42833,7 @@ index 48944dc4..6e481462 100644
  
      RunLoop::mainSingleton().dispatch([this, protectedThis = Ref { *this }] {
          if (m_layerTreeHost)
-@@ -624,8 +1040,13 @@ void ThreadedCompositor::requestCompositionForRenderingUpdate(Function<void()>&&
+@@ -624,8 +1051,13 @@ void ThreadedCompositor::requestCompositionForRenderingUpdate(Function<void()>&&
      m_state.reasons.add(CompositionReason::RenderingUpdate);
      ASSERT(!m_state.didCompositeRenderingUpdateFunction);
      m_state.didCompositeRenderingUpdateFunction = WTF::move(didCompositeFunction);
@@ -42808,7 +42848,7 @@ index 48944dc4..6e481462 100644
      scheduleUpdateLocked();
  }
  
-@@ -661,10 +1082,18 @@ void ThreadedCompositor::scheduleUpdateLocked()
+@@ -661,10 +1093,18 @@ void ThreadedCompositor::scheduleUpdateLocked()
      switch (m_state.state) {
      case State::Idle:
          m_state.state = State::Scheduled;
@@ -42827,7 +42867,7 @@ index 48944dc4..6e481462 100644
          if (!m_state.isRenderTimerActive && !m_suspendedCount.load())
              startRenderTimer();
          break;
-@@ -677,11 +1106,58 @@ void ThreadedCompositor::scheduleUpdateLocked()
+@@ -677,11 +1117,58 @@ void ThreadedCompositor::scheduleUpdateLocked()
      }
  }
  
@@ -42886,7 +42926,7 @@ index 48944dc4..6e481462 100644
      WTFEmitSignpost(this, FrameComplete, "reasons: %s, state: %s, waiting for tiles: %s", reasonsToString(m_state.reasons).ascii().data(), stateToString(m_state.state).characters(), m_state.isWaitingForTiles ? "yes" : "no");
  
      switch (m_state.state) {
-@@ -697,6 +1173,10 @@ void ThreadedCompositor::frameComplete()
+@@ -697,6 +1184,10 @@ void ThreadedCompositor::frameComplete()
          break;
      case State::ScheduledWhileInProgress:
          m_state.state = State::Scheduled;
@@ -43100,7 +43140,7 @@ index 85bc7f23..9adbed70 100644
  
  void WebProcess::platformSetWebsiteDataStoreParameters(WebProcessDataStoreParameters&&)
 diff --git a/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp b/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
-index abac72c8..638de336 100644
+index abac72c8..9af41040 100644
 --- a/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
 +++ b/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
 @@ -25,9 +25,19 @@
@@ -43809,7 +43849,7 @@ index abac72c8..638de336 100644
          bindtextdomain(GETTEXT_PACKAGE, LOCALEDIR);
          bind_textdomain_codeset(GETTEXT_PACKAGE, "UTF-8");
  
-@@ -93,8 +758,159 @@ public:
+@@ -93,8 +758,166 @@ public:
      }
  };
  
@@ -43929,15 +43969,22 @@ index abac72c8..638de336 100644
 +    // answer, so JSC's start-up there asks nothing. On a worker each call
 +    // waited for core 0 (about 0.2 s each, 0.0.0.196 on MWC 0.46b: the
 +    // longest wait, called from riscosCPUHasLPAE).
-+    // And always (0.0.0.390), not only then: the SDIV and VRINT probes put a
-+    // SIGILL handler in for the whole program and jump through one buffer, so
-+    // they mustn't be asked first by a Web Worker or a compiler thread while
-+    // another thread asks.
++    if (riscosMainOnWorker()) {
++        JSC::riscosCPUHasLPAE();
++        JSC::isARMv7IDIVSupportedAtRunTime();
++        JSC::isARMv8VRINTSupportedAtRunTime();
++    }
++    riscosStartTask("Web", "WebKit web content", argc, argv);
++    // And always, once the task has started (0.0.0.391): the SDIV and VRINT
++    // probes put a SIGILL handler in for the whole program and jump through
++    // one buffer, so they mustn't be asked first by a Web Worker or a
++    // compiler thread while another thread asks. Not before Wimp_Initialise:
++    // 0.0.0.390 did that, and on the ARMX6, where the unaligned loads fault,
++    // the web task ended in riscosStartTask and took the desktop with it.
 +    JSC::riscosCPUHasLPAE();
 +    JSC::isARMv7IDIVSupportedAtRunTime();
 +    JSC::isARMv8VRINTSupportedAtRunTime();
 +    JSC::riscosUnalignedLoadsTrap();
-+    riscosStartTask("Web", "WebKit web content", argc, argv);
 +    if (riscosExtraSecurity)
 +        fprintf(stderr, "Extra security: this web task runs without the JIT and WebAssembly\n");
 +    if (riscosMainOnWorker()) {

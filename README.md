@@ -8,7 +8,7 @@
 Strada is a web browser for RISC OS: WebKit, the engine Safari uses, ported to
 32-bit ARM RISC OS 5 with its JavaScript compilers.
 
-**Strada is built from WebKitGTK 2.54.3 now** (0.0.0.390, 25 Dec 2026).
+**Strada is built from WebKitGTK 2.54.3 now** (0.0.0.392, 25 Dec 2026).
 
 **Work in progress.** There has been no release yet, and this repository is
 private. AI (Anthropic's Claude) has been used as a coding assistant on this
