@@ -2,9 +2,10 @@ JSCTest (riscos-webkit)
 =======================
 
 JavaScriptCore, WebKit's JavaScript engine, on its own: the "jsc" shell
-from WebKitGTK 2.44, built for RISC OS with riscos-unixlib-web.  This is
-the interpreter only (no JIT yet), so it is slow; the point is to see
-that the engine works on RISC OS before the rest of WebKit is built.
+from WebKitGTK, built for RISC OS with riscos-unixlib-web.  It was made
+for the first port (2.44, November 2026), as the interpreter only, to see
+that the engine works on RISC OS before the rest of WebKit was built.
+Strada itself has the JITs: tests/jitcheck checks those.
 
 Double-click each Obey file, one at a time, in this order.  Each prints
 PASS/FAIL lines on the screen and adds them to the end of the file

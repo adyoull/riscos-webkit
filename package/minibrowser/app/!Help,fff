@@ -116,8 +116,8 @@ In this build:
    Also Ctrl-L, Ctrl-S, Ctrl-F, Ctrl-R, Ctrl-D, Ctrl-P, Ctrl-W as other
    browsers have them. Back and forward are the arrow buttons (Menu on
    them lists the pages).
- - Each of the three tasks loads the whole program, so it needs a few
-   hundred MB of free memory.
+ - The three tasks share one copy of the program's code (132 MB), and each
+   has memory of its own: allow a few hundred MB of free memory.
 
 If it goes wrong, these files say what happened (please send them):
  <Wimp$ScrapDir>.MiniBrowser.Log    the browser

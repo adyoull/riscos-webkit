@@ -1,5 +1,6 @@
 #!/bin/sh -e
-# WebKitGTK 2.44 (GTK 3) for RISC OS, on the riscos-gtk SDK, with a small
+# WebKitGTK (GTK 3) for RISC OS (WEBKIT=2.54 GCC16=1 for the version Strada
+# is built from, 2.52 or unset for the older ports), on the riscos-gtk SDK, with a small
 # feature set to start: no media (video, audio, WebRTC; see MEDIA and
 # WEBRTC below), no WebGL, no
 # sandbox, no spell-check. JavaScript through WebKit's JIT (baseline and
@@ -81,13 +82,13 @@ case "${WASM:-}" in
   1) B=$B-wasm ;;
 esac
 SRC=$S/webkitgtk-$WEBKIT_VERSION
-# WebKitGTK 2.52 (WEBKIT=2.52 GCC16=1): Skia draws pages (Cairo is gone
+# WebKitGTK 2.52 and 2.54 (GCC16=1): Skia draws pages (Cairo is gone
 # from WebKit); it is in WebKit's own source tree. Media stays Reelcore's
 # (USE_REEL replaces GStreamer as in 2.44).
 V252=
-if [ "$WEBKIT_VERSION" = 2.52.6 ]; then
-  V252="-DUSE_SKIA=ON -DUSE_SYSPROF_CAPTURE=OFF -DUSE_FLITE=OFF -DENABLE_WEBXR=OFF"
-fi
+case "$WEBKIT_VERSION" in 2.5?.*)
+  V252="-DUSE_SKIA=ON -DUSE_SYSPROF_CAPTURE=OFF -DUSE_FLITE=OFF -DENABLE_WEBXR=OFF" ;;
+esac
 step=${1:-all}
 [ -f "$P/lib/libsoup-3.0.a" ] || { echo "run build/build-deps.sh first" >&2; exit 1; }
 [ -f "$P/lib/libgio-acornssl.a" ] || { echo "run build/build-gio-acornssl.sh first" >&2; exit 1; }

@@ -76,7 +76,7 @@ def tasks(t):
     d.para(28, 70, 1060, "One program, started three times. The Task Manager shows all three; quitting Strada ends the other two.", 15, False, "soft")
     d.box(28, 110, 300, 236, "teal", "Strada", ["The browser itself", "- Window, tabs, toolbar, menus", "- Icon bar, Choices", "- Bookmarks, history, passwords", "- Advert and tracker blocker's rules", "- Save boxes and dragging", "- Has the GPU copy the page into the window"])
     d.box(770, 110, 322, 270, "orange", "WebKit web content", ["The page", "- Runs its scripts (JavaScriptCore)", "- Styles and layout (WebCore)", "- Paints and composites (Skia)", "- Decodes video and sound (reelcore)", "- Guarded: no opening of your files, no network of its own (calls and network cameras apart), no starting of programs"])
-    d.box(400, 340, 300, 192, "blue", "WebKit network", ["All fetching", "- http and https (libsoup, HTTP/2)", "- TLS 1.2 and 1.3 (Mbed TLS)", "- Cookies, cache, site storage", "- Checks which site may read what"])
+    d.box(400, 340, 300, 192, "blue", "WebKit network", ["All fetching", "- http and https (libsoup, HTTP/1.1)", "- TLS 1.2 and 1.3 (Mbed TLS)", "- Cookies, cache, site storage", "- Checks which site may read what"])
     d.arrow([(328, 160), (770, 160)], "pages to open, clicks, keys", 549, 150, lw=380)
     d.arrow([(770, 215), (328, 215)], "finished pictures of the page and video", 549, 205, lw=420)
     d.text(549, 240, "(shared memory and GPU buffers)", 13, False, "soft", "middle")
