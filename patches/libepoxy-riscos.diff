@@ -1,7 +1,7 @@
 diff -ruN a/src/dispatch_common.c b/src/dispatch_common.c
 --- a/src/dispatch_common.c	2022-02-17 12:56:12.000000000 +0000
-+++ b/src/dispatch_common.c	2026-10-22 22:08:02.561794895 +0100
-@@ -164,11 +164,60 @@
++++ b/src/dispatch_common.c	2026-12-25 13:41:55.351969023 +0000
+@@ -164,11 +164,65 @@
  #include <windows.h>
  #else
  #include <dlfcn.h>
@@ -16,6 +16,7 @@ diff -ruN a/src/dispatch_common.c b/src/dispatch_common.c
  #include <string.h>
  #include <ctype.h>
 +
++#ifdef __riscos__
 +/* riscos-gtk: there's no dynamic loading on RISC OS. GL comes from
 +   riscos-mesa's EGL and OSMesa, linked into the program, and every GL
 +   function is found with its eglGetProcAddress (it implements
@@ -37,7 +38,7 @@ diff -ruN a/src/dispatch_common.c b/src/dispatch_common.c
 +    X(eglCreateWindowSurface) X(eglDestroyContext) X(eglDestroySurface) \
 +    X(eglGetConfigAttrib) X(eglGetConfigs) X(eglGetCurrentContext) \
 +    X(eglGetCurrentDisplay) X(eglGetCurrentSurface) X(eglGetDisplay) \
-+    X(eglGetError) X(eglInitialize) X(eglMakeCurrent) X(eglQueryAPI) \
++    X(eglGetError) X(eglGetProcAddress) X(eglInitialize) X(eglMakeCurrent) X(eglQueryAPI) \
 +    X(eglQueryContext) X(eglQueryString) X(eglQuerySurface) \
 +    X(eglReleaseTexImage) X(eglReleaseThread) X(eglSurfaceAttrib) \
 +    X(eglSwapBuffers) X(eglSwapInterval) X(eglTerminate) X(eglWaitClient) \
@@ -49,6 +50,9 @@ diff -ruN a/src/dispatch_common.c b/src/dispatch_common.c
 +    RISCOS_EGL_CORE(RISCOS_EGL_ENTRY)
 +};
 +
++/* What do_dlopen leaves in *handle: "the GL library is in the program" */
++static char riscos_gl_handle;
++
 +static void *
 +riscos_gl_proc(const char *name)
 +{
@@ -59,34 +63,40 @@ diff -ruN a/src/dispatch_common.c b/src/dispatch_common.c
 +            return riscos_egl_core[i].address;
 +    return eglGetProcAddress ? eglGetProcAddress(name) : NULL;
 +}
++#endif /* __riscos__ */
  #include <stdio.h>
  
  #include "dispatch_common.h"
-@@ -295,6 +344,12 @@
+@@ -295,6 +349,14 @@
      if (*handle)
          return true;
  
++#ifdef __riscos__
 +    if (eglGetProcAddress) {
 +        /* riscos-gtk: the GL library is in the program */
-+        *handle = (void *) riscos_gl_proc;
++        *handle = &riscos_gl_handle;
 +        return true;
 +    }
++#endif
 +
      if (!library_initialized) {
          fputs("Attempting to dlopen() while in the dynamic linker.\n", stderr);
          abort();
-@@ -334,9 +389,15 @@
+@@ -334,9 +396,18 @@
  #ifdef _WIN32
      result = GetProcAddress(*handle, name);
  #else
 -    result = dlsym(*handle, name);
 -    if (!result)
 -        error = dlerror();
-+    if (*handle == (void *) riscos_gl_proc) {
++#ifdef __riscos__
++    if (*handle == &riscos_gl_handle) {
 +        result = riscos_gl_proc(name);
 +        if (!result)
 +            error = "not in riscos-mesa's EGL";
-+    } else {
++    } else
++#endif
++    {
 +        result = dlsym(*handle, name);
 +        if (!result)
 +            error = dlerror();
@@ -94,12 +104,14 @@ diff -ruN a/src/dispatch_common.c b/src/dispatch_common.c
  #endif
      if (!result && exit_on_fail) {
          fprintf(stderr, "%s() not found: %s\n", name, error);
-@@ -847,6 +908,9 @@
+@@ -847,6 +918,11 @@
  void *
  epoxy_get_proc_address(const char *name)
  {
++#ifdef __riscos__
 +    if (eglGetProcAddress)
 +        return riscos_gl_proc(name);    /* riscos-gtk */
++#endif
 +
  #if PLATFORM_HAS_EGL
      GLenum egl_api = EGL_NONE;

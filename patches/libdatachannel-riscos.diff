@@ -1,24 +1,34 @@
 --- a/deps/libjuice/src/random.c
 +++ b/deps/libjuice/src/random.c
-@@ -49,6 +49,23 @@
+@@ -49,6 +49,33 @@
  	return !status ? 0 : -1;
  }
  
 +#elif defined(__riscos__)
 +
-+#include <stdio.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <unistd.h>
 +
 +// RISC OS: the CryptRandom module, through UnixLib's /dev/urandom
 +static int random_bytes(void *buf, size_t size) {
-+	FILE *f = fopen("/dev/urandom", "rb");
-+	if (!f) {
-+		JLOG_WARN("Opening /dev/urandom failed");
++	int fd = open("/dev/urandom", O_RDONLY);
++	if (fd < 0) {
++		JLOG_WARN("Opening /dev/urandom failed, errno=%d", errno);
 +		return -1;
 +	}
-+	setbuf(f, NULL);
-+	size_t n = fread(buf, 1, size, f);
-+	fclose(f);
-+	return n == size ? 0 : -1;
++	char *p = buf;
++	while (size > 0) {
++		ssize_t n = read(fd, p, size);
++		if (n < 0 && errno == EINTR)
++			continue;
++		if (n <= 0)
++			break;
++		p += n;
++		size -= (size_t)n;
++	}
++	close(fd);
++	return size == 0 ? 0 : -1;
 +}
 +
  #else
@@ -41,7 +51,7 @@
  #endif
 --- a/deps/libjuice/src/udp.c
 +++ b/deps/libjuice/src/udp.c
-@@ -546,6 +546,63 @@
+@@ -546,6 +546,72 @@
  
  	freeifaddrs(ifas);
  
@@ -56,22 +66,31 @@
 +	ifc.ifc_buf = buf;
 +	if (ioctlsocket(sock, _IOWR('i', 36, struct ifconf), &ifc) == 0 ||
 +	    (ifc.ifc_len = sizeof(buf), ioctlsocket(sock, SIOCGIFCONF, &ifc) == 0)) {
-+		char *p = buf, *e = buf + ifc.ifc_len;
-+		while (p + IFNAMSIZ + sizeof(struct sockaddr) <= e) {
-+			struct sockaddr *sa = (struct sockaddr *)(p + IFNAMSIZ);
-+			size_t salen = sa->sa_len > sizeof(struct sockaddr) ? sa->sa_len : sizeof(struct sockaddr);
-+			socklen_t len;
-+			if (sa->sa_family == AF_INET && !addr_is_local(sa) && (len = addr_get_len(sa)) > 0 &&
++		int left = ifc.ifc_len; // signed, and the module's word for it
++		if (left < 0)
++			left = 0;
++		else if (left > (int)sizeof(buf))
++			left = (int)sizeof(buf);
++		const char *p = buf;
++		while (left >= (int)(IFNAMSIZ + sizeof(struct sockaddr_in))) {
++			// A copy: after a record whose length isn't a multiple of 4 the next
++			// address isn't aligned, and the ARMX6 traps a word load from it
++			struct sockaddr_in sin;
++			memcpy(&sin, p + IFNAMSIZ, sizeof(sin));
++			struct sockaddr *sa = (struct sockaddr *)&sin;
++			int salen = sin.sin_len > sizeof(struct sockaddr) ? sin.sin_len : (int)sizeof(struct sockaddr);
++			if (sin.sin_family == AF_INET && !addr_is_local(sa) &&
 +			    !has_duplicate_addr(sa, records, current - records)) {
 +				++ret;
 +				if (current != end) {
-+					memcpy(&current->addr, sa, len);
-+					current->len = len;
++					memcpy(&current->addr, &sin, sizeof(sin));
++					current->len = sizeof(sin);
 +					addr_set_port((struct sockaddr *)&current->addr, port);
 +					++current;
 +				}
 +			}
 +			p += IFNAMSIZ + salen;
++			left -= IFNAMSIZ + salen;
 +		}
 +	} else {
 +		JLOG_WARN("ioctl for SIOCGIFCONF failed, errno=%d", sockerrno);
@@ -149,11 +168,13 @@
  {
 --- a/deps/usrsctp/usrsctplib/netinet/sctp_usrreq.c
 +++ b/deps/usrsctp/usrsctplib/netinet/sctp_usrreq.c
-@@ -7953,7 +7953,7 @@
+@@ -7953,7 +7953,9 @@
  #if defined(__Userspace__)
  	/* TODO __Userspace__ falls into this code for IPv6 stuff at the moment... */
  #endif
 -#if !defined(_WIN32) && !defined(__linux__) && !defined(__EMSCRIPTEN__)
++/* RISC OS has sa_len, but this switch refuses every family except the two
++ * internet ones, and data channels connect with AF_CONN (EAFNOSUPPORT). */
 +#if !defined(_WIN32) && !defined(__linux__) && !defined(__EMSCRIPTEN__) && !defined(__riscos__)
  	switch (addr->sa_family) {
  #ifdef INET6
@@ -218,14 +239,16 @@
  Candidate::Candidate()
 --- a/src/impl/icetransport.cpp
 +++ b/src/impl/icetransport.cpp
-@@ -194,8 +194,18 @@
+@@ -194,8 +194,20 @@
  	// RFC 5763: The endpoint that is the offerer MUST use the setup attribute value of
  	// setup:actpass.
  	// See https://www.rfc-editor.org/rfc/rfc5763.html#section-5
 +#if defined(__riscos__) && USE_MBEDTLS
 +	// riscos: this side is always the DTLS client (setup:active in an offer, which browsers
 +	// accept): Mbed TLS as a DTLS server can't take a ClientHello that comes in fragments, and
-+	// Chrome's (with its DTLS 1.3 key shares) does.
++	// Chrome's (with its DTLS 1.3 key shares) does. Two of us together work: the one that
++	// answers finds setup:active in the offer and takes the server's part
++	// (setRemoteDescription), and our own ClientHello isn't in fragments.
 +	Description desc(string(sdp), type,
 +	                 type == Description::Type::Offer && mRole == Description::Role::ActPass
 +	                     ? Description::Role::Active
