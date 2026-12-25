@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<!-- Copyright (c) 2026 Andrew Youll. The Strada User Guide. -->
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strada User Guide</title>
+<style>
+:root { --ink:#1d1d1f; --paper:#fffdf7; --accent:#0f7f7c; --soft:#f1f0ea; --line:#d6d3c7;
+        --tip:#2f7d4f; --rem:#2a5d9f; --warn:#b3261e; --tech:#6b4fa0; --try:#9a6a00; }
+body { margin:0; background:var(--paper); color:var(--ink); font-family: "Homerton", "Helvetica Neue", Arial, sans-serif;
+       line-height:1.55; font-size:17px; }
+main { max-width:860px; margin:0 auto; padding:16px 18px 80px; }
+header.cover { background:#10294a; color:#fff; padding:40px 18px 34px; }
+header.cover div { max-width:860px; margin:0 auto; }
+header.cover h1 { font-size:2.4em; margin:0 0 6px; letter-spacing:-0.5px; }
+header.cover p { margin:4px 0; font-size:1.1em; color:#d9e6f5; }
+header.cover .badge { display:inline-block; background:#f2a33a; color:#10294a; font-weight:bold; padding:3px 10px;
+                      border-radius:3px; margin-top:12px; }
+h2.part { margin-top:56px; padding:12px 14px; background:#10294a; color:#fff; font-size:1.5em; border-radius:4px; }
+h2.part small { display:block; font-size:0.6em; font-weight:normal; color:#c4d8ef; }
+h3.chapter { margin-top:40px; font-size:1.35em; border-bottom:3px solid var(--accent); padding-bottom:4px; }
+h3.chapter span { color:var(--accent); }
+h4 { margin:26px 0 6px; font-size:1.08em; }
+figure { margin:18px 0; text-align:center; }
+figure img { max-width:100%; height:auto; border:1px solid var(--line); box-shadow:0 2px 6px rgba(0,0,0,0.12); }
+figcaption { font-size:0.88em; color:#555; margin-top:6px; }
+.box { border-left:6px solid; background:var(--soft); padding:10px 14px 10px 14px; margin:18px 0; border-radius:0 4px 4px 0; }
+.box b.label { display:block; font-size:0.85em; letter-spacing:1px; margin-bottom:2px; }
+.tip { border-color:var(--tip); } .tip b.label { color:var(--tip); }
+.rem { border-color:var(--rem); } .rem b.label { color:var(--rem); }
+.warn { border-color:var(--warn); } .warn b.label { color:var(--warn); }
+.tech { border-color:var(--tech); } .tech b.label { color:var(--tech); }
+.try { border-color:var(--try); background:#fbf4e2; } .try b.label { color:var(--try); }
+kbd { font-family:inherit; font-size:0.9em; background:#fff; border:1px solid #aaa; border-bottom-width:2px;
+      border-radius:3px; padding:0 5px; white-space:nowrap; }
+code { font-family: "Corpus", "Courier New", monospace; font-size:0.92em; background:#eceae2; padding:0 3px; overflow-wrap:anywhere; }
+table { border-collapse:collapse; width:100%; margin:14px 0; font-size:0.95em; }
+th, td { border:1px solid var(--line); padding:6px 8px; text-align:left; vertical-align:top; }
+th { background:var(--soft); }
+ol.steps li { margin-bottom:6px; }
+nav.toc { background:var(--soft); border:1px solid var(--line); padding:6px 18px 12px; border-radius:4px; }
+nav.toc ul { padding-left:20px; margin:4px 0; }
+nav.toc li { margin:2px 0; }
+.small { font-size:0.88em; color:#555; }
+.pair { display:flex; gap:14px; flex-wrap:wrap; justify-content:center; align-items:flex-start; }
+.pair figure { margin:8px 0; max-width:100%; }
+a { color:#0b5f9e; }
+pre { background:#eceae2; padding:8px 10px; overflow-x:auto; border-radius:3px; }
+pre code { background:none; padding:0; }
+</style>
+</head>
+<body>
+<header class="cover">
+<div>
+<h1>Strada User Guide</h1>
+<p>A web browser for RISC OS</p>
+<p>Start here if you've never used Strada before. If you know your way round a browser, the Technical Stuff boxes and Chapter 20 are for you.</p>
+<span class="badge">Strada @VERSION@ &middot; WebKitGTK 2.54.3</span>
+</div>
+</header>
+<main>
+
+<nav class="toc">
+<h3>Contents</h3>
+<ul>
+<li><a href="#intro">Introduction</a></li>
+<li><a href="#part1">Part I: Getting Started</a>
+<ul><li><a href="#ch1">1. What Strada is</a></li><li><a href="#ch2">2. Installing and starting</a></li><li><a href="#ch3">3. The window</a></li></ul></li>
+<li><a href="#part2">Part II: Browsing</a>
+<ul><li><a href="#ch4">4. Going to pages, and searching</a></li><li><a href="#ch5">5. Tabs and windows</a></li><li><a href="#ch6">6. Bookmarks and history</a></li><li><a href="#ch7">7. Finding and zooming</a></li><li><a href="#ch8">8. Saving, downloading and printing</a></li><li><a href="#ch9">9. Strada and the rest of the desktop</a></li></ul></li>
+<li><a href="#part3">Part III: Video, Sound and Calls</a>
+<ul><li><a href="#ch10">10. Watching video</a></li><li><a href="#ch11">11. Sound, calls and cameras</a></li></ul></li>
+<li><a href="#part4">Part IV: Private and Safe</a>
+<ul><li><a href="#ch12">12. Adverts and trackers</a></li><li><a href="#ch13">13. Passwords</a></li><li><a href="#ch14">14. Cookies, permissions and private windows</a></li><li><a href="#ch15">15. Extra security</a></li></ul></li>
+<li><a href="#part5">Part V: Making It Yours</a>
+<ul><li><a href="#ch16">16. Choices</a></li><li><a href="#ch17">17. Making Strada faster</a></li></ul></li>
+<li><a href="#part6">Part VI: The Part of Tens</a>
+<ul><li><a href="#ch18">18. Ten keys worth knowing</a></li><li><a href="#ch19">19. Problems and what to do about them</a></li><li><a href="#ch20">20. Ten things for experienced users</a></li></ul></li>
+<li><a href="#appA">Appendix: keys, variables and files</a></li>
+</ul>
+</nav>
+
+<h2 class="part" id="intro">Introduction</h2>
+<p><b>Strada</b> is a web browser for RISC OS. It's built on WebKit, the engine that Apple's Safari uses, so it shows today's web as other computers do: news sites, shops, maps, web mail, YouTube, BBC iPlayer and video calls. JavaScript is compiled to ARM code as pages run, pages can be drawn by the graphics chip, and video goes to the computer's own video decoder.</p>
+<p>It also tries to be a proper RISC OS program: it lives on the icon bar, its Menu button works, files are saved by dragging an icon, and its keys follow the RISC OS Style Guide.</p>
+<h4>About this guide</h4>
+<p>The guide is inside Strada. Choose <b>User guide</b> from the menu at the right of the toolbar, and it opens in a tab. The file is <code>!Strada.Guide.index/html</code>, so any other browser can show it too.</p>
+<p>You don't need to read it in order. To get going, read <a href="#ch2">Chapter 2</a> and <a href="#ch3">Chapter 3</a>. If a page is slow or doesn't work, go to <a href="#ch17">Chapter 17</a> and <a href="#ch19">Chapter 19</a>.</p>
+<p>The pictures are screenshots of Strada on an ARMX6 with RISC OS 5.31.</p>
+<h4>This is a test version</h4>
+<p>Strada hasn't had its first proper release, so you'll meet pages that don't work, and bugs. <a href="#ch19">Chapter 19</a> says what to send if you report one. What it can't do yet is listed in <a href="#notyet">the Appendix</a>.</p>
+<h4>What we assume you know</h4>
+<p>Not much. You should know the three mouse buttons (<b>Select</b> on the left, <b>Menu</b> in the middle, <b>Adjust</b> on the right) and how to drag a file to a Filer window. If you've used any other web browser, most of this will be familiar.</p>
+<h4>The boxes in this guide</h4>
+<div class="box tip"><b class="label">TIP</b>A quicker or easier way to do something.</div>
+<div class="box rem"><b class="label">REMEMBER</b>Worth keeping in mind as you work.</div>
+<div class="box warn"><b class="label">WARNING</b>Get this wrong and you could lose something, or put it at risk.</div>
+<div class="box tech"><b class="label">TECHNICAL STUFF</b>How it works underneath. You can skip these.</div>
+<div class="box try"><b class="label">TRY IT</b>A short exercise to do as you read.</div>
+
+<!-- ============================================================ -->
+<h2 class="part" id="part1">Part I: Getting Started<small>Installing Strada and finding your way round</small></h2>
+
+<h3 class="chapter" id="ch1"><span>1</span> What Strada is</h3>
+<p>A web browser fetches pages from web sites and shows them. Modern pages are really programs, so a browser has to be several things at once: something that lays out text and pictures, something that runs JavaScript, a video player, and a program that keeps strangers' code away from your files.</p>
+<p>Strada does this with <b>three tasks</b>, which you'll see in the Task Manager:</p>
+<table>
+<tr><th>Task</th><th>What it does</th></tr>
+<tr><td>Strada</td><td>The window, tabs, toolbar and menus, your bookmarks and your choices.</td></tr>
+<tr><td>WebKit web content</td><td>Runs the pages: their layout, scripts, pictures, video and sound. There can be more than one.</td></tr>
+<tr><td>WebKit network</td><td>Fetches everything from the internet, and keeps cookies and the cache.</td></tr>
+</table>
+<p>They start with Strada and end with it. You never need to quit them yourself. There's a small fourth one, <b>Strada links</b>, which takes web links from other programs.</p>
+<div class="box tech"><b class="label">TECHNICAL STUFF</b>The three tasks are the same program, and share one copy of its 132 MB of code. A page that crashes takes its own task with it, not the browser. The project's page <i>How Strada works and is built</i> has diagrams of all this.</div>
+
+<h3 class="chapter" id="ch2"><span>2</span> Installing and starting</h3>
+<h4>What you need</h4>
+<ul>
+<li>RISC OS 5 on an ARMv7 computer or later. It's tested on a Raspberry Pi 4 and an ARMX6. A Pi 4 is about four times as fast at running pages' scripts.</li>
+<li>A few hundred MB of free memory, and a screen mode of 32 thousand or 16 million colours.</li>
+<li>From PackMan: <b>SharedUnixLibrary</b> 1.16 or later, <b>ARMEABISupport</b> 1.08 or later, and <b>CryptRandom</b>.</li>
+<li><b>!MesaLibs</b> 20.3.5-26 or later in <code>!Boot.Resources</code> (20.3.5-29 or later on an ARMX6).</li>
+</ul>
+<p>These aren't essential, but make Strada better:</p>
+<table>
+<tr><th>What</th><th>What it gives you</th></tr>
+<tr><td>!RISC3D with a graphics driver</td><td>Pages put together by the graphics chip: V3DRender on a Pi 4, EtnaRender on an ARMX6.</td></tr>
+<tr><td>MWC (from Multicore)</td><td>Work spread over the processor's other cores (<a href="#ch17">Chapter 17</a>).</td></tr>
+<tr><td>SharedSound, StreamManager and SharedSoundBuffer</td><td>Sound.</td></tr>
+<tr><td>VideoOverlay</td><td>Smooth video on a Pi.</td></tr>
+<tr><td>!VPUFirmware (from the Reel package)</td><td>Video decoded by the hardware on an ARMX6.</td></tr>
+</table>
+<h4>Installing</h4>
+<ol class="steps"><li>Unzip the download and copy <b>!Strada</b> to where you keep applications.</li>
+<li>Double-click it. If something it needs is missing, it says which, and where to get it.</li></ol>
+<h4>Starting</h4>
+<p>A loading window with Strada's logo and version number shows while the program loads. Then the browser window opens at your home page, and Strada's icon is on the icon bar.</p>
+<figure><img src="images/icon-bar-menu.png" alt="Strada's icon bar menu"><figcaption>Strada on the icon bar, and its menu.</figcaption></figure>
+<ul>
+<li>Click <b>Select</b> on the icon for a window, if you've closed them all.</li>
+<li><b>Menu</b> has <b>Info</b> (the version number), <b>Choices...</b> and <b>Quit</b>.</li>
+</ul>
+<div class="box rem"><b class="label">REMEMBER</b>Closing the last window doesn't quit Strada: it stays on the icon bar, as RISC OS programs do. To quit, use the icon bar menu.</div>
+
+<h3 class="chapter" id="ch3"><span>3</span> The window</h3>
+<figure><img src="images/window.png" alt="The Strada window"><figcaption>Strada's window, showing Wikipedia's page about RISC OS.</figcaption></figure>
+<p>From the top:</p>
+<table>
+<tr><th>Part</th><th>What it does</th></tr>
+<tr><td>Tabs</td><td>One for each page you have open. The cross closes a tab; <b>+</b> at the right opens a new one.</td></tr>
+<tr><td>Back and Forward</td><td>Go through the pages you have been to in this tab. Press Menu on either for a list of them.</td></tr>
+<tr><td>Reload</td><td>Fetches the page again. While a page is loading it becomes <b>Stop</b>.</td></tr>
+<tr><td>Home</td><td>Opens your home page.</td></tr>
+<tr><td>The padlock</td><td>Closed: the connection is secure. Open: it isn't, so don't type passwords there. A warning sign: the site's certificate can't be trusted.</td></tr>
+<tr><td>The address</td><td>Where you are. The site's own name is in black and the rest in grey, so you can see whose page it is.</td></tr>
+<tr><td>The star</td><td>Bookmarks the page, or removes the bookmark.</td></tr>
+<tr><td>The menu button</td><td>Strada's main menu.</td></tr>
+</table>
+<p>Rest the pointer on any button to see what it does. At the bottom of the window, Strada shows the address of the link under the pointer.</p>
+<h4>The two menus</h4>
+<div class="pair"><figure><img src="images/toolbar-menu.png" alt="The toolbar menu"><figcaption>The menu button on the toolbar.</figcaption></figure><figure><img src="images/page-menu.png" alt="The page menu"><figcaption>Menu pressed over a page.</figcaption></figure></div>
+<p>The <b>toolbar menu</b> holds everything Strada can do. Press <b>Menu</b> over a page for a shorter RISC OS menu. It changes with what's under the pointer: over a link, it can open the link in a new tab, bookmark it or save it; over a picture, it has the picture's own items.</p>
+
+<!-- ============================================================ -->
+<h2 class="part" id="part2">Part II: Browsing<small>Pages, tabs, bookmarks and saving</small></h2>
+
+<h3 class="chapter" id="ch4"><span>4</span> Going to pages, and searching</h3>
+<p>Click in the address, or press <kbd>F2</kbd>. Type one of these and press Return:</p>
+<table>
+<tr><th>What you type</th><th>What happens</th></tr>
+<tr><td><code>riscosopen.org</code></td><td>Opens that site, securely (<code>https://</code> is added for you).</td></tr>
+<tr><td>RISC OS history</td><td>Words, or anything with spaces, are searched for.</td></tr>
+<tr><td><code>192.168.1.1</code></td><td>Opens a device on your own network, such as a router (with <code>http://</code>).</td></tr>
+<tr><td><code>about:strada</code></td><td>One of Strada's own pages (<a href="#ch20">Chapter 20</a>).</td></tr>
+</table>
+<p>As you type, Strada suggests pages you've been to and bookmarked. The search is done by DuckDuckGo until you choose another in <a href="#ch16">Chapter 16</a>: Google, Bing, Startpage or Ecosia.</p>
+<p>Click <b>Select</b> on a link to follow it. To open it in a new tab, press <b>Menu</b> on it and choose <b>Open link in new tab</b>.</p>
+<figure><img src="images/error-page.png" alt="The page Strada shows when a site can't be found"><figcaption>When a page can't be opened, Strada says why, with a button to try again.</figcaption></figure>
+<div class="box tip"><b class="label">TIP</b>A page that looks wrong may be an old copy. <kbd>Ctrl</kbd>+<kbd>F5</kbd> fetches everything again, including pictures and scripts.</div>
+
+<h3 class="chapter" id="ch5"><span>5</span> Tabs and windows</h3>
+<figure><img src="images/tabs.png" alt="Several tabs"><figcaption>Three pages open in tabs.</figcaption></figure>
+<ul>
+<li><b>New tab:</b> the <b>+</b>, or <kbd>Ctrl</kbd>+<kbd>T</kbd>.</li>
+<li><b>Change tab:</b> click it, or <kbd>Ctrl</kbd>+<kbd>Page Down</kbd> and <kbd>Ctrl</kbd>+<kbd>Page Up</kbd>.</li>
+<li><b>Close a tab:</b> its cross, or <kbd>Ctrl</kbd>+<kbd>F2</kbd>.</li>
+<li><b>Closed one by mistake?</b> <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd>, or <b>Reopen closed tab</b> in the menu.</li>
+</ul>
+<p>To have the same tabs back next time, tick <b>Open the pages from last time</b> in Choices, under General.</p>
+<p>Press <kbd>F11</kbd> to fill the screen with the page, and again to go back.</p>
+<div class="box rem"><b class="label">REMEMBER</b>Every open page uses memory, and a busy one uses the processor even when you can't see it. On a slower computer, or one with less memory, close the tabs you've finished with.</div>
+
+<h3 class="chapter" id="ch6"><span>6</span> Bookmarks and history</h3>
+<h4>Bookmarks and the Hotlist</h4>
+<p>Click the star to bookmark the page you're on (<kbd>Ctrl</kbd>+<kbd>F6</kbd> does the same). Your bookmarks are in the menu's <b>Bookmarks</b>, and together on one page, the <b>Hotlist</b>: press <kbd>F6</kbd>.</p>
+<h4>History</h4>
+<p><kbd>F7</kbd> lists the pages you've visited, newest first. The menu's <b>History</b> has the last few. To forget them all, choose <b>Clear history</b> there, or in Choices under Privacy. Your bookmarks are kept.</p>
+<div class="box tip"><b class="label">TIP</b>The Hotlist makes a good home page. Open it, then in Choices, General, click <b>Use current page</b>.</div>
+
+<h3 class="chapter" id="ch7"><span>7</span> Finding and zooming</h3>
+<h4>Finding words in a page</h4>
+<p>Press <kbd>F4</kbd> and type. The matches are marked in the page. <kbd>Ctrl</kbd>+<kbd>G</kbd> goes to the next one and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>G</kbd> to the one before.</p>
+<figure><img src="images/find.png" alt="Finding a word in a page"><figcaption>Finding a word: the bar at the top of the page, and the matches marked.</figcaption></figure>
+<h4>Making things bigger</h4>
+<p><kbd>Ctrl</kbd>+<kbd>+</kbd> and <kbd>Ctrl</kbd>+<kbd>-</kbd> zoom the page, and <kbd>Ctrl</kbd>+<kbd>0</kbd> puts it back. The three buttons at the top of the toolbar menu do the same.</p>
+<p>If you always want pages bigger, set <b>Zoom</b> in Choices, under Appearance. To have only small text made readable, set the smallest text size there.</p>
+
+<h3 class="chapter" id="ch8"><span>8</span> Saving, downloading and printing</h3>
+<p>Strada saves the RISC OS way: a Save box opens, and you drag its icon to a Filer window (or type a full name and click Save).</p>
+<figure><img src="images/save-box.png" alt="The Save box"><figcaption>Saving a page: drag the icon to where you want it.</figcaption></figure>
+<table>
+<tr><th>To save</th><th>Do this</th></tr>
+<tr><td>The page (its HTML)</td><td><kbd>F3</kbd>, or <b>Save page...</b> in the menu</td></tr>
+<tr><td>The page's words, as a Text file</td><td><kbd>Ctrl</kbd>+<kbd>F3</kbd>, or <b>Save as text...</b></td></tr>
+<tr><td>A link, as a URI file you can double-click later</td><td>Menu over the link, <b>Save link as URI file...</b></td></tr>
+<tr><td>A file a site offers</td><td>Click its link. The Save box opens when the download starts.</td></tr>
+</table>
+<p>While a file downloads, a bar at the top of the window shows how far it's got. When it's done, a button on it opens the directory. The file is given the right RISC OS type.</p>
+<h4>Printing</h4>
+<p><kbd>Print Scrn</kbd>, or <b>Print...</b> in the menu, prints the page through the printer set up in !Printers.</p>
+<h4>Seeing how a page is made</h4>
+<p><kbd>F8</kbd> opens the page's HTML in your text editor.</p>
+
+<h3 class="chapter" id="ch9"><span>9</span> Strada and the rest of the desktop</h3>
+<ul>
+<li><b>Drag a file</b> to Strada's icon bar icon or its window to show it: web pages, text, pictures (PNG, JPEG, GIF, WebP, SVG), and URI and URL files.</li>
+<li><b>Links from other programs</b>, such as a mail program, open in Strada in a new tab.</li>
+<li><b>Copy and paste</b> work between pages and other programs.</li>
+<li><b>Your fonts:</b> pages can use the desktop's own fonts.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 class="part" id="part3">Part III: Video, Sound and Calls<small>YouTube, iPlayer and the rest</small></h2>
+
+<h3 class="chapter" id="ch10"><span>10</span> Watching video</h3>
+<p>Video plays in the page: YouTube, BBC iPlayer, news sites, and ordinary video files. Click the video to play or pause it, and use the player's own buttons for full screen, sound and captions.</p>
+<figure><img src="images/video.png" alt="A video playing"><figcaption><i>Big Buck Bunny</i>, the Blender Foundation&rsquo;s open film, on YouTube.</figcaption></figure>
+<table>
+<tr><th>Computer</th><th>What decodes the video</th><th>What to expect</th></tr>
+<tr><td>Raspberry Pi 4</td><td>The hardware, for H.264 and H.265</td><td>Up to 1080p. iPlayer at 720p, 50 pictures a second.</td></tr>
+<tr><td>ARMX6</td><td>The hardware, for H.264</td><td>YouTube at 480p, about 30 pictures a second. Strada asks sites for no more than 540 lines, so that the computer keeps up.</td></tr>
+<tr><td>Others</td><td>The processor</td><td>Small pictures only.</td></tr>
+</table>
+<h4>Choosing the quality</h4>
+<p>Sites pick a size to suit your connection and how well the computer is keeping up. To set the largest size Strada accepts, type this before starting it (or put it in your boot sequence):</p>
+<pre><code>*Set Strada$VideoMax 720</code></pre>
+<p>Give the number of lines: 360, 480, 720 or 1080.</p>
+<h4>Stopping videos that start by themselves</h4>
+<p>In Choices, Content, set <b>Autoplay video and sound</b> to <b>Never</b>. Videos then wait for you to press play. <b>Allow without sound</b> lets silent ones start.</p>
+<h4>YouTube</h4>
+<p>YouTube opens as its full site. On a slow computer its simpler mobile site loads sooner: <code>*Set Strada$YouTube mobile</code> before starting Strada.</p>
+<div class="box rem"><b class="label">REMEMBER</b>iPlayer needs a TV licence in the UK, and asks you about it. Sites whose films are copy-protected, such as Netflix, won&rsquo;t play: Strada has no DRM.</div>
+<div class="box tech"><b class="label">TECHNICAL STUFF</b>A playing video doesn't go through the page. On a Pi, the decoded pictures go to the display hardware's own video layer. On an ARMX6, the GC320 graphics chip scales them into the window at the screen's refresh, with captions blended in first.</div>
+
+<h3 class="chapter" id="ch11"><span>11</span> Sound, calls and cameras</h3>
+<p>Sound plays through SharedSoundBuffer, so other programs can play at the same time. If there's none, see <a href="#ch19">Chapter 19</a>.</p>
+<h4>Video calls</h4>
+<p>Web pages can make video calls (WebRTC). You can see and hear the other person, and send a picture. There's no microphone yet, so they won't hear you.</p>
+<h4>A camera</h4>
+<p>Strada can use a phone on your network as its camera:</p>
+<ol class="steps"><li>Install <b>IP Webcam</b> or <b>DroidCam</b> on the phone, and start its server. It shows an address.</li>
+<li>Before starting Strada, type that address: <code>*Set Strada$Camera http://192.168.1.20:8080/video</code></li>
+<li>When a page asks for the camera, Strada asks you first. Choose the phone.</li></ol>
+<p>A page can also ask to share your screen. Strada asks about that too.</p>
+
+<!-- ============================================================ -->
+<h2 class="part" id="part4">Part IV: Private and Safe<small>What sites can learn, and what they can do</small></h2>
+
+<h3 class="chapter" id="ch12"><span>12</span> Adverts and trackers</h3>
+<p>Strada blocks adverts and trackers from the start. Pages load faster, and fewer companies follow you about.</p>
+<p>Now and then a site doesn't work with its adverts blocked, or asks you to allow them. To turn the blocker off, untick <b>Block adverts and trackers</b> in Choices, under Content, then reload the page. It stays off until you tick it again.</p>
+<div class="box try"><b class="label">TRY IT</b>If a page's buttons do nothing, or part of it is missing, turn the blocker off and reload. If that cures it, you've found the reason.</div>
+
+<h3 class="chapter" id="ch13"><span>13</span> Passwords</h3>
+<p>When you log in to a site, Strada shows a bar asking whether to save the password. Next time, it fills it in for you.</p>
+<ul>
+<li>It fills in passwords by itself only on secure pages (the closed padlock). On others, choose the login from <b>Passwords</b> in the page's menu.</li>
+<li><b>Saved passwords</b>, in Choices under Privacy, lists them. You can look at one, or remove it.</li>
+</ul>
+<h4>A primary password</h4>
+<figure><img src="images/passwords.png" alt="The Saved passwords window"><figcaption>Saved passwords, and the button that sets a primary password.</figcaption></figure>
+<p>Saved passwords are kept encrypted, but Strada holds the key, so somebody at your computer could use them. Set a <b>primary password</b> and Strada asks for it once each time it starts. Without it, nobody can read the others.</p>
+<div class="box warn"><b class="label">WARNING</b>A forgotten primary password can't be recovered. All you can do is remove every saved password and start again.</div>
+
+<h3 class="chapter" id="ch14"><span>14</span> Cookies, permissions and private windows</h3>
+<h4>Cookies</h4>
+<p>Cookies are small notes that sites leave with you, mostly to keep you logged in. In Choices, Privacy, you can accept <b>All</b>, refuse those from other sites (<b>No third-party</b>), or refuse them all (<b>None</b>, which stops you logging in to most sites).</p>
+<h4>What sites may use</h4>
+<p>A site has to ask before it uses your camera or sends you notifications. In Choices, Content, <b>Sites may use</b> sets the answer: Ask, Allow or Never.</p>
+<h4>Private windows</h4>
+<p><b>New private window</b> in the menu (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>) opens a window that starts with no cookies and keeps nothing when you close it: no cookies, history or passwords. It's handy on a computer you share. It doesn't hide you from the sites you visit.</p>
+
+<h3 class="chapter" id="ch15"><span>15</span> Extra security</h3>
+<p>Most attacks on browsers use faults in the part that compiles JavaScript. For a site you don't trust, you can do without it:</p>
+<ol class="steps"><li>Open the site's page.</li><li>From the toolbar menu, choose <b>Extra security for this site</b>. The page loads again, and the item is ticked.</li></ol>
+<p>The site's pages then run in a task of their own, without the compiler and without WebAssembly. Scripts run about 25 times slower without the compiler. You'll hardly notice on a page of text, but don't use it for YouTube or web mail. Choose the item again to go back.</p>
+<p>To treat every site this way, set <b>Extra security for</b> to <b>All sites</b> in Choices, under Privacy.</p>
+<h4>The guard</h4>
+<p>You don't have to do anything about this one. The task that runs pages is refused if it tries to open your files, use the network directly or start another program. Other parts of Strada do those jobs, and only when they should.</p>
+<div class="box warn"><b class="label">WARNING</b>RISC OS has no walls between programs of the kind other systems have. The guard and extra security make an attack harder. They don't make it impossible, so keep Strada up to date and be careful where you go.</div>
+
+<!-- ============================================================ -->
+<h2 class="part" id="part5">Part V: Making It Yours<small>Choices and speed</small></h2>
+
+<h3 class="chapter" id="ch16"><span>16</span> Choices</h3>
+<p>Open Choices from the icon bar menu or the toolbar menu. Click a heading on the left, change what you like, and click <b>Set</b>. <b>Default</b> puts everything back as it came.</p>
+<div class="pair"><figure><img src="images/choices-general.png" alt="Choices, General"><figcaption>General.</figcaption></figure><figure><img src="images/choices-content.png" alt="Choices, Content"><figcaption>Content.</figcaption></figure></div>
+<table>
+<tr><th>Heading</th><th>What's there</th></tr>
+<tr><td>General</td><td>Home page; whether to open the pages from last time; the search engine.</td></tr>
+<tr><td>Appearance</td><td>Text size; the smallest text size; the zoom for new tabs.</td></tr>
+<tr><td>Content</td><td>Pictures; JavaScript; pop-up windows; autoplay; the blocker; the camera, location and notifications.</td></tr>
+<tr><td>Privacy</td><td>Saving passwords; cookies; clearing the history; extra security.</td></tr>
+<tr><td>Performance</td><td>The graphics chip; the JavaScript compiler; using the other cores. These take effect when Strada next starts.</td></tr>
+<tr><td>Advanced</td><td>All of WebKit's own settings, and Strada's about: pages.</td></tr>
+</table>
+<figure><img src="images/choices-privacy.png" alt="Choices, Privacy"><figcaption>Privacy.</figcaption></figure>
+
+<h3 class="chapter" id="ch17"><span>17</span> Making Strada faster</h3>
+<p>Strada is set up for speed as it comes. If it still feels slow, these help most:</p>
+<ol>
+<li><b>Leave the blocker on</b> (<a href="#ch12">Chapter 12</a>). Adverts are often the heaviest thing on a page.</li>
+<li><b>Close tabs</b> you've finished with.</li>
+<li><b>Install MWC</b> (from Multicore). RISC OS uses one core of your processor. With MWC, Strada paints pages, decodes pictures, collects garbage and runs web workers on the others.</li>
+<li><b>Install !RISC3D and its driver</b>, so pages that move and scroll are put together by the graphics chip.</li>
+<li><b>Close other programs</b> that keep the processor busy, such as remote desktop servers.</li>
+<li><b>Lower the video size</b> (<a href="#ch10">Chapter 10</a>) if video stutters.</li>
+</ol>
+<div class="box tech"><b class="label">TECHNICAL STUFF</b>On an ARMX6 with MWC, the page's own scripts run on another core too, so the desktop stays free while a heavy page loads. On a Pi 4 that's a choice: <code>*Set Strada$MainCore worker</code> before starting. On either, <code>*Set Strada$MainCore core0</code> keeps scripts on the first core.</div>
+
+<!-- ============================================================ -->
+<h2 class="part" id="part6">Part VI: The Part of Tens<small>Quick answers</small></h2>
+
+<h3 class="chapter" id="ch18"><span>18</span> Ten keys worth knowing</h3>
+<ol>
+<li><kbd>F2</kbd>: type an address or a search</li>
+<li><kbd>F4</kbd>: find words in the page</li>
+<li><kbd>F5</kbd>: reload the page</li>
+<li><kbd>F6</kbd>: your bookmarks</li>
+<li><kbd>F7</kbd>: where you&rsquo;ve been</li>
+<li><kbd>F3</kbd>: save the page</li>
+<li><kbd>Ctrl</kbd>+<kbd>T</kbd>: a new tab</li>
+<li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd>: bring back the tab you just closed</li>
+<li><kbd>Ctrl</kbd>+<kbd>+</kbd> and <kbd>Ctrl</kbd>+<kbd>-</kbd>: bigger and smaller</li>
+<li><kbd>Escape</kbd>: stop loading</li>
+</ol>
+
+<h3 class="chapter" id="ch19"><span>19</span> Problems and what to do about them</h3>
+<table>
+<tr><th>What you see</th><th>What to do</th></tr>
+<tr><td>Strada says it needs something</td><td>Install or update what it names with PackMan. After updating ARMEABISupport, restart the computer.</td></tr>
+<tr><td>The first page takes a long time</td><td>A program this big takes a while to load the first time after a restart. Later starts are quicker.</td></tr>
+<tr><td>Part of a page is missing, or a button does nothing</td><td>Turn the blocker off and reload (<a href="#ch12">Chapter 12</a>).</td></tr>
+<tr><td>A page looks out of date</td><td><kbd>Ctrl</kbd>+<kbd>F5</kbd> fetches it afresh.</td></tr>
+<tr><td>No sound</td><td>Check that SharedSound, StreamManager and SharedSoundBuffer are in <code>System:Modules</code>, that the computer's volume is up, and that the player on the page isn't muted.</td></tr>
+<tr><td>Video stutters</td><td>Try a smaller size (<a href="#ch10">Chapter 10</a>), and close other tabs and programs.</td></tr>
+<tr><td>"Private connection" or certificate warnings</td><td>The site's certificate can't be checked. First see that your computer's date and time are right. If they are, don't type anything private into the site.</td></tr>
+<tr><td>A page goes blank or says it crashed</td><td>Reload it. The rest of Strada carries on.</td></tr>
+<tr><td>A site asks you to prove you're human, again and again</td><td>Some sites distrust browsers they don't know. Turn the blocker off for a moment and try again.</td></tr>
+<tr><td>On an ARMX6, parts of pages turn black, or their pictures go, with several tabs open</td><td>The graphics chip's memory is full. Close a tab or two, starting with any that play video, then reload the page.</td></tr>
+<tr><td>Pages are drawn wrongly: blocks, stripes or missing parts</td><td>Update !MesaLibs and !RISC3D. If it goes on, untick <b>Draw pages with the GPU</b> in Choices, Performance, restart Strada, and please report it.</td></tr>
+</table>
+<h4>Reporting a problem</h4>
+<p>Say which page it was and what you did, and send:</p>
+<ul><li>the page <code>about:strada</code> (type it in the address), which lists the version of everything that matters;</li>
+<li>the files <code>&lt;Wimp$ScrapDir&gt;.MiniBrowser.Log</code>, <code>&lt;Wimp$ScrapDir&gt;.WebKitWeb</code><i>n</i> and <code>&lt;Wimp$ScrapDir&gt;.WebKitNet</code><i>n</i>, copied before you start Strada again.</li></ul>
+<div class="box warn"><b class="label">WARNING</b>The logs can include addresses of pages you visited. Look through them before you send them to anyone.</div>
+
+<h3 class="chapter" id="ch20"><span>20</span> Ten things for experienced users</h3>
+<ol>
+<li><b>about: pages.</b> <code>about:about</code> lists them all. <code>about:strada</code> gives versions, and <code>about:gpu</code> says what the graphics chip is used for.</li>
+<li><b>The web inspector</b> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>I</kbd>) shows a page's elements, network requests, console and scripts, with a debugger, as Safari's does.</li>
+<li><b>Start with a page:</b> <code>Run !Strada https://www.riscosopen.org/</code>. If Strada is running, the page opens in a new tab.</li>
+<li><b>Flags</b> on that command: <code>--private</code>, <code>--no-blocker</code>, <code>--full-screen</code>, <code>--autoplay-policy=deny</code>, <code>--dark-mode</code>.</li>
+<li><b>No JavaScript compiler:</b> <code>*Set Strada$NoJIT 1</code> before starting, to see whether it's behind a fault.</li>
+<li><b>No graphics chip:</b> <code>*Set Strada$GPU off</code>. <code>always</code> sends every page through it.</li>
+<li><b>One core:</b> <code>*Set Strada$MWC off</code>.</li>
+<li><b>What the guard refuses:</b> <code>*Set Strada$Guard log</code> only notes it in the web task's log, and <code>off</code> turns it off.</li>
+<li><b><code>*StradaIPC</code></b> shows what the StradaIPC module is doing.</li>
+<li><b>Your choices</b> are plain text, in <code>&lt;Choices$Write&gt;.MiniBrowser.MiniBrowser.Choices</code>.</li>
+</ol>
+<figure><img src="images/inspector.png" alt="The web inspector"><figcaption>The web inspector on a page.</figcaption></figure>
+
+<h2 class="part" id="appA">Appendix: keys, variables and files</h2>
+<h4>All the keys</h4>
+<table>
+<tr><th>Key</th><th>What it does</th></tr>
+<tr><td><kbd>F1</kbd></td><td>Help</td></tr>
+<tr><td><kbd>F2</kbd>, <kbd>Ctrl</kbd>+<kbd>L</kbd></td><td>Type an address</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>F2</kbd>, <kbd>Ctrl</kbd>+<kbd>W</kbd></td><td>Close the tab</td></tr>
+<tr><td><kbd>F3</kbd>, <kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Save the page</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>F3</kbd></td><td>Save the page as text</td></tr>
+<tr><td><kbd>F4</kbd>, <kbd>Ctrl</kbd>+<kbd>F</kbd></td><td>Find in the page</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>G</kbd>, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>G</kbd></td><td>Next and previous match</td></tr>
+<tr><td><kbd>F5</kbd></td><td>Reload</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>F5</kbd>, <kbd>Ctrl</kbd>+<kbd>R</kbd></td><td>Reload everything</td></tr>
+<tr><td><kbd>F6</kbd></td><td>Hotlist</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>F6</kbd>, <kbd>Ctrl</kbd>+<kbd>D</kbd></td><td>Bookmark the page</td></tr>
+<tr><td><kbd>F7</kbd></td><td>History</td></tr>
+<tr><td><kbd>F8</kbd>, <kbd>Ctrl</kbd>+<kbd>U</kbd></td><td>View source</td></tr>
+<tr><td><kbd>F11</kbd></td><td>Full screen</td></tr>
+<tr><td><kbd>Escape</kbd></td><td>Stop</td></tr>
+<tr><td><kbd>Print Scrn</kbd>, <kbd>Ctrl</kbd>+<kbd>P</kbd></td><td>Print</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>T</kbd></td><td>New tab</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd></td><td>Reopen the last tab closed</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd></td><td>New private window</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Page Down</kbd>, <kbd>Ctrl</kbd>+<kbd>Page Up</kbd></td><td>Next and previous tab</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>+</kbd>, <kbd>Ctrl</kbd>+<kbd>-</kbd>, <kbd>Ctrl</kbd>+<kbd>0</kbd></td><td>Zoom in, out, and normal size</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>I</kbd></td><td>Web inspector</td></tr>
+</table>
+<h4>System variables</h4>
+<p>Set these before starting Strada. Put them in your boot sequence to keep them.</p>
+<table>
+<tr><th>Variable</th><th>Values</th></tr>
+<tr><td><code>Strada$VideoMax</code></td><td>The most lines of video to accept: 360, 480, 720, 1080 (<a href="#ch10">Chapter 10</a>).</td></tr>
+<tr><td><code>Strada$YouTube</code></td><td><code>mobile</code> for the mobile site.</td></tr>
+<tr><td><code>Strada$Camera</code></td><td>The address of a network camera (<a href="#ch11">Chapter 11</a>).</td></tr>
+<tr><td><code>Strada$Blocker</code></td><td><code>off</code>: no blocking this time.</td></tr>
+<tr><td><code>Strada$GPU</code></td><td><code>off</code> or <code>always</code>.</td></tr>
+<tr><td><code>Strada$NoJIT</code></td><td><code>1</code>: no JavaScript compiler.</td></tr>
+<tr><td><code>Strada$MWC</code></td><td><code>off</code>: only the first core.</td></tr>
+<tr><td><code>Strada$MainCore</code></td><td><code>worker</code> or <code>core0</code> (<a href="#ch17">Chapter 17</a>).</td></tr>
+<tr><td><code>Strada$JSWorkers</code></td><td><code>off</code>: pages' web workers on the first core.</td></tr>
+<tr><td><code>Strada$Guard</code></td><td><code>off</code> or <code>log</code> (<a href="#ch15">Chapter 15</a>).</td></tr>
+</table>
+<h4>Files</h4>
+<table>
+<tr><th>Where</th><th>What's in it</th></tr>
+<tr><td><code>&lt;Choices$Write&gt;.MiniBrowser</code></td><td>Choices, bookmarks, history, cookies, saved passwords (encrypted) and the last session. Copy it to back them up.</td></tr>
+<tr><td><code>&lt;Wimp$ScrapDir&gt;.MiniBrowser</code></td><td>The browser's log and the font cache.</td></tr>
+<tr><td><code>&lt;Wimp$ScrapDir&gt;.WebKitWeb</code><i>n</i>, <code>WebKitNet</code><i>n</i></td><td>What the other tasks reported.</td></tr>
+</table>
+<h4 id="notyet">Not yet</h4>
+<p>WebGL (3D in pages); PDF files shown in the browser (download them and open them in Folio or !PDF); copy-protected video; a microphone; your location; spell checking; browser extensions.</p>
+<p class="small">Strada is built on WebKitGTK, whose parts are under the GNU LGPL and BSD licences; the <code>Licences</code> folder in !Strada has the licences of everything in it. The RISC OS port: Copyright &copy; 2026, Andrew Youll. The port was written with Anthropic&rsquo;s Claude as an AI coding assistant; Andrew Youll directs the work and tests it. The sites shown in the pictures belong to their owners. <i>Big Buck Bunny</i> is &copy; Blender Foundation, www.bigbuckbunny.org, under the Creative Commons Attribution licence; Wikipedia&rsquo;s text is under Creative Commons Attribution-ShareAlike.</p>
+
+</main>
+</body>
+</html>

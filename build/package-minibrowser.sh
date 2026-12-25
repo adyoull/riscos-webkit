@@ -129,6 +129,12 @@ cp package/minibrowser/Test/* "$A/Test/"
 for f in "$A"/Test/*; do mv "$f" "$f,faf"; done
 mv "$A/Test/style.css,faf" "$A/Test/style.css,f79"
 mv "$A/Test/tests.js,faf" "$A/Test/tests.js,f81"
+# The User Guide (docs/guide): opened by the toolbar menu's "User guide"
+if [ -f docs/guide/index.html ]; then
+  mkdir -p "$A/Guide/images"
+  sed "s/@VERSION@/$VERSION/g" docs/guide/index.html > "$A/Guide/index.html,faf"
+  for f in docs/guide/images/*.png; do [ -f "$f" ] && cp "$f" "$A/Guide/images/$(basename "$f"),b60"; done
+fi
 cp "$PTHTICKER" "$A/PThrTicker,ffa"
 # StradaIPC (module/stradaipc): the video overlay's frames and waking
 bash module/stradaipc/build.sh "$WORK/stradaipc" >/dev/null

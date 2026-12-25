@@ -108,7 +108,7 @@ The compiled code is checked against the interpreter, V8 and the standard by
 
 ## Video
 
-Each machine has its own way round the page. On the ARMX6 Strada asks sites for 480p at most, so that it keeps up; `Strada$VideoMax` changes that.
+Each machine has its own way round the page. On the ARMX6 Strada asks sites for 540 lines at most, so that it keeps up; `Strada$VideoMax` changes that.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/video-dark.svg">

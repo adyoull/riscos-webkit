@@ -20,6 +20,8 @@ MiniBrowser (`MiniBrowser$Dir`, the program file, `<Choices$Write>.MiniBrowser`,
 (the three tasks, the engines and their JITs, pages and video to the screen,
 the cores, how it's built).
 
+The [User Guide](docs/guide/index.html) (also in `!Strada.Guide`, and opened from the toolbar menu).
+
 **Private, work in progress.** AI (Anthropic's Claude) has been used as a
 coding assistant on this port.
 

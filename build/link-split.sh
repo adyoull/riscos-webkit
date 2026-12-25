@@ -93,6 +93,11 @@ PY
 # Any --wrap options of the ordinary link (MiniBrowser's CMakeLists.txt)
 # beyond _kernel_swi's, which is always there
 WRAPS=$(sed -n '/^build bin\/MiniBrowser:/,/^$/p' "$B/build.ninja" | grep -o -- '-Wl,--wrap=[A-Za-z_0-9]*' | grep -v '=_kernel_swi$' | sort -u | tr '\n' ' ')
+# the web task's own files, network and programs refused (0.0.0.366,
+# wtf/StradaGuard.h); in CMakeLists.txt too, for a build.ninja made since
+for w in open open64 unlink rename connect execve system; do
+  case "$WRAPS" in *"--wrap=$w "*) ;; *) WRAPS="$WRAPS -Wl,--wrap=$w";; esac
+done
 # SOMLINK=1 (the default from 0.0.0.102): riscos-mesa's libraries aren't
 # linked in. Each task loads them from !MesaLibs through SOManager at start
 # (package/minibrowser/somlink): one copy of their code for every program

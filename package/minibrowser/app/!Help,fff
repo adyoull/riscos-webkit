@@ -5,6 +5,9 @@ Strada is the WebKit browser engine (WebKitGTK @WEBKIT_VERSION@) on RISC OS,
 with WebKit's own small GTK browser, MiniBrowser, as its front end, on
 riscos-gtk. A native RISC OS front end is to come.
 
+There is a User Guide with pictures: the toolbar's menu > User guide
+(the file is Guide.index/html in !Strada).
+
 Double-click !Strada. Without a page to open, it opens a test page from
 inside the application (or the tabs open when it last quit). The browser
 starts two more tasks, which the Task Manager lists as "WebKit web
@@ -61,11 +64,24 @@ In this build:
    blocked), or start Strada with the --no-blocker flag, or *Set
    Strada$Blocker off before starting. If a site doesn't work, try it
    with the blocker off.
+ - Extra security for a site you don't trust: open its page, then the
+   toolbar's menu > Extra security for this site. Its pages then run
+   without the JavaScript compiler (JIT) and WebAssembly, where most
+   attacks on browsers start, in a task of their own. Their scripts
+   run about 25 times slower: fine for reading, not for YouTube.
+   Choices > Privacy can give it to every site.
+ - The task that runs a page's scripts can't open your files, use the
+   network itself or start programs: the network task fetches everything.
+   (A call, or a camera on the network, is still done there.) That's a
+   help, not a guarantee: RISC OS doesn't stop a program that has been
+   taken over. *Set Strada$Guard off before starting turns it off; log
+   only notes in <Wimp$ScrapDir>.WebKitWeb... what it would refuse.
  - Menu anywhere on a page opens Strada's menu (the page's own items,
    then Bookmarks, History, Passwords, New tab, Find, Print, Choices).
    The toolbar's menu button has: New tab, New private window, Reopen
    closed tab; Save page..., Save as text..., Print..., Find in page...,
-   View source; Bookmarks, History, Hotlist; Choices..., Help, Close tab.
+   View source; Bookmarks, History, Hotlist; Choices..., Help, User
+   guide, Close tab.
  - The toolbar, under the tabs: Back, Forward, Reload (Stop while a page
    loads), Home, the address, Bookmark this page, and the menu. The
    address shows the site's name in black, the rest in grey. + after the
