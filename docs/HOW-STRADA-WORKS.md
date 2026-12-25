@@ -3,7 +3,7 @@
 Strada is WebKit (WebKitGTK 2.54.3) on RISC OS. These drawings show its three
 tasks, what's inside the program, the JITs, how pages and video reach the
 screen, what runs on which core, and how it is built and started. They
-describe build 0.0.0.387.
+describe build 0.0.0.390.
 
 The pictures are made by [`diagrams/make-diagrams.py`](diagrams/make-diagrams.py):
 change the text there, run it and commit what it writes.
@@ -45,9 +45,10 @@ WebKitGTK 2.54 has no JIT on 32-bit ARM: upstream switched the 32-bit JITs off
 in 2.54 and has since removed them. Strada's patch does two things: it puts
 back the 32-bit JITs that older versions had, and it brings over parts that
 upstream has only ever built for 64-bit processors (AArch64 and x86-64). Those had
-to be converted to AArch32, 32-bit ARM, as Thumb-2 and NEON code: a JavaScript
-value takes two registers there, not one, and there are about half as many
-registers.
+to be converted to AArch32, 32-bit ARM, as Thumb-2 and NEON code. The hard part
+is registers. A JavaScript value is 64 bits on every machine, so it fits in one
+register on AArch64 but takes a pair on 32-bit ARM, and there are about half as
+many registers to start with.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/backports-dark.svg">
@@ -59,7 +60,7 @@ registers.
 | Part | What it does | What it took on 32-bit ARM | Where |
 |---|---|---|---|
 | DOMJIT | DFG code reads the page's objects without a full call | Upstream sets `useDOMJIT` on 64-bit only; checked and turned on | `runtime/Options.cpp` |
-| Megamorphic inline caches | One shared cache for places that meet more than 8 shapes of object (get, put and `in` by name; get and `in` by key) | Values are two registers, not one, so it works with fewer spare registers; a hash that suits 32-bit addresses. A store by key needs more registers than there are, so it isn't done | `bytecode/InlineCacheCompiler.cpp`, `runtime/MegamorphicCache.h` |
+| Megamorphic inline caches | One shared cache for places that meet more than 8 shapes of object (get, put and `in` by name; get and `in` by key) | Each 64-bit value takes a register pair, so it works with fewer spare registers; a hash that suits 32-bit addresses. A store by key needs more registers than there are, so it isn't done | `bytecode/InlineCacheCompiler.cpp`, `runtime/MegamorphicCache.h` |
 | Unicode regular expressions (`/u`, `/v`) | Compiled, not interpreted, in 16-bit text | Surrogate pairs are read without the registers 64-bit processors keep for them. Duplicate named groups still go to the interpreter | `yarr/YarrJIT.cpp` |
 | Nested parentheses and back references | Compiled, not interpreted | r9 holds the matching context, r11 the match limit | `yarr/YarrJIT.cpp`, `yarr/YarrJITRegisters.h` |
 | WebAssembly SIMD | 128-bit operations in BBQ | Written for NEON | `wasm/WasmBBQJIT32_64.cpp` |
@@ -91,10 +92,12 @@ some of what it expects had never existed on 32-bit.
   pages**: 64-bit only, and not brought over.
 - **IPInt**, WebAssembly's interpreter: BBQ compiles every function instead.
 
-### What it bought
+### What the last two conversions bought
 
-Milliseconds on the JIT speed page (`tests/jitcheck`), build 0.0.0.316 against
-0.0.0.322:
+This isn't the JIT against no JIT. Both builds had all the 32-bit JITs running:
+the table is what megamorphic inline caches (the first three rows) and compiled
+Unicode regular expressions (the last two) added. Milliseconds on the JIT speed
+page (`tests/jitcheck/jitspeed.html`), build 0.0.0.316 against 0.0.0.322:
 
 | | Pi 4 before | Pi 4 after | ARMX6 before | ARMX6 after |
 |---|---|---|---|---|
@@ -104,8 +107,33 @@ Milliseconds on the JIT speed page (`tests/jitcheck`), build 0.0.0.316 against
 | `/u` count | 26 | 2 | 121 | 10 |
 | `/iu` replace | 32 | 4 | 139 | 14 |
 
-The compiled code is checked against the interpreter, V8 and the standard by
-`tests/jitcheck/jitcheck5.html` (3,265 tests): none wrong on either machine.
+For the JIT against no JIT, see Extra security in the
+[User Guide](guide/index.html): scripts run about 25 times slower without it.
+
+### How they're checked
+
+| What | How |
+|---|---|
+| JavaScript, regular expressions, WebAssembly | `tests/jitcheck/jitcheck5.html`, 3,265 tests, on the page and in three web workers at once. Answers come from V8, the standard and WebKit's own interpreter. None wrong on either machine |
+| WebAssembly SIMD and tail calls | In the same page: 350 generated functions that call and tail-call into another module and out to JavaScript, with SIMD arguments, exceptions and chains 200,000 deep, against V8's answers. It found a real fault, SIMD arguments overwritten on the stack, now fixed |
+| Regular expressions | `tests/riscos/regexp`: thousands of generated patterns, compiled and interpreted, which must agree |
+| CSS selector JIT | **No tests of its own.** It was reviewed by reading, and it runs on every page Strada opens |
+
+### Keeping them
+
+Upstream has deleted this code, so nobody else maintains it, and each new
+WebKitGTK will cost work. That's why Strada stays on 2.54.3 until there's a good
+reason to move. What makes the next move easier:
+
+- The port is one patch, `patches/webkitgtk-2.54.3-riscos.diff`, against the
+  untouched 2.54.3 source. Changes to files upstream still has are under
+  `OS(RISCOS)`, with the reason and usually the build number beside them.
+- The restored 32-bit code is mostly in files of its own (`*32_64*`), which
+  upstream's changes can't collide with. What drifts is the interfaces they use.
+- The order that worked for 2.54: get `jsc`, the JavaScript shell, running with
+  the interpreter alone; then Baseline, the DFG, regular expressions and
+  WebAssembly, one at a time; then the browser.
+- `tests/jitcheck` says whether it's right, before any web page does.
 
 ## From an address to the screen
 
