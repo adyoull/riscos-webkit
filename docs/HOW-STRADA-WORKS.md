@@ -44,14 +44,17 @@ Compiling is done on the thread that runs the script. `*Set Strada$NoJIT 1` turn
 WebKitGTK 2.54 has no JIT on 32-bit ARM: upstream switched the 32-bit JITs off
 in 2.54 and has since removed them. Strada's patch does two things: it puts
 back the 32-bit JITs that older versions had, and it brings over parts that
-upstream has only ever built for 64-bit processors (ARM64, x86-64).
+upstream has only ever built for 64-bit processors (AArch64 and x86-64). Those had
+to be converted to AArch32, 32-bit ARM, as Thumb-2 and NEON code: a JavaScript
+value takes two registers there, not one, and there are about half as many
+registers.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/backports-dark.svg">
   <img alt="JITs brought over from 64-bit WebKit, JITs put back for 32-bit ARM, and those not used" src="diagrams/backports.svg">
 </picture>
 
-### Brought over from 64-bit WebKit
+### Converted from 64-bit WebKit (AArch64 to AArch32)
 
 | Part | What it does | What it took on 32-bit ARM | Where |
 |---|---|---|---|

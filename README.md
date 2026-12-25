@@ -46,6 +46,27 @@ port.
 sites, HTTP/2, PDF files in the browser, a microphone, location, spell checking,
 extensions, and a front end that isn't GTK.
 
+## The JITs: 64-bit code converted to 32-bit ARM
+
+WebKitGTK 2.54 has no JIT at all on 32-bit ARM (AArch32): upstream switched them
+off in 2.54 and has since removed them. Without one, scripts run about 25 times
+slower. So this port has its own, made in two ways:
+
+- **Converted from 64-bit.** Parts that upstream builds only for AArch64 and
+  x86-64 were backported to AArch32 as Thumb-2 and NEON code: DOMJIT, megamorphic
+  inline caches, Unicode regular expressions, nested brackets and back references
+  in regular expressions, WebAssembly SIMD, and WebAssembly tail calls to other
+  modules. It isn't a recompile. A JavaScript value takes two registers here, not
+  one, and there are about half as many registers to work with.
+- **Put back and moved forward.** The older 32-bit Baseline, DFG, regular
+  expression and WebAssembly (BBQ) JITs came from WebKit 2.52, and the CSS selector
+  JIT from 2.44. All were adapted to 2.54.
+
+On a Pi 4, reading a property from 64 shapes of object went from 123 ms to 30, and
+a Unicode pattern from 26 ms to 2. [How Strada works](docs/HOW-STRADA-WORKS.md#which-jits-were-brought-over)
+lists each part, what it took and where it is. FTL and OMG, WebKit's top two JITs,
+are still 64-bit only.
+
 ## What it needs
 
 RISC OS 5 on an ARMv7 computer with NEON. It's tested on a Raspberry Pi 4 and an

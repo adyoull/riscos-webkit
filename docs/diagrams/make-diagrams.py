@@ -210,12 +210,12 @@ def build(t):
 
 def backports(t):
     d = D(1120, 700, "JITs brought over to 32-bit ARM", "What came from WebKit's 64-bit code, what was put back from older 32-bit versions, and what isn't used.", t)
-    d.para(28, 70, 1060, "WebKitGTK 2.54 has no JIT on 32-bit ARM. Strada's patch puts back what older versions had, then adds parts upstream only has on 64-bit.", 15, False, "soft")
+    d.para(28, 70, 1060, "WebKitGTK 2.54 has no JIT on 32-bit ARM. Strada's patch puts back what older versions had, then converts parts upstream only has on 64-bit.", 15, False, "soft")
     def col(x, w, head, c, items, hh):
         d.text(x, 134, head, 18, True); y = 150
         for (h, b), k in zip(items, hh):
             d.box(x, y, w, k, c, h, [b], 13, 15); y += k + 10
-    col(28, 392, "Brought over from 64-bit WebKit", "orange", [
+    col(28, 392, "Converted from 64-bit (AArch64)", "orange", [
         ("DOMJIT", "The DFG reads the page's objects without a full call"),
         ("Megamorphic inline caches", "For code that meets more than 8 shapes of object: get, put and in by name; get and in by key"),
         ("Unicode regular expressions", "/u and /v patterns, in 16-bit text"),
