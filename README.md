@@ -58,9 +58,13 @@ slower. So this port has its own, made in two ways:
   in regular expressions, WebAssembly SIMD, and WebAssembly tail calls to other
   modules. It isn't a recompile. A JavaScript value takes two registers here, not
   one, and there are about half as many registers to work with.
-- **Put back and moved forward.** The older 32-bit Baseline, DFG, regular
+- **Put back, then extended for the new engine.** The 32-bit Baseline, DFG, regular
   expression and WebAssembly (BBQ) JITs came from WebKit 2.52, and the CSS selector
-  JIT from 2.44. All were adapted to 2.54.
+  JIT from 2.44. 2.54's engine had moved on without them, so the old code alone
+  wouldn't run. Baseline needed 32-bit code for 2.54's new inline caches, which had
+  never run on 32-bit. The DFG needed code for operations added since, and got the
+  fast loops over Maps and Sets. BBQ needed 32-bit versions of 2.54's memory
+  operations.
 
 On a Pi 4, reading a property from 64 shapes of object went from 123 ms to 30, and
 a Unicode pattern from 26 ms to 2. [How Strada works](docs/HOW-STRADA-WORKS.md#which-jits-were-brought-over)

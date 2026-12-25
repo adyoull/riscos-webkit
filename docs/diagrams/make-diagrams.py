@@ -210,7 +210,7 @@ def build(t):
 
 def backports(t):
     d = D(1120, 700, "JITs brought over to 32-bit ARM", "What came from WebKit's 64-bit code, what was put back from older 32-bit versions, and what isn't used.", t)
-    d.para(28, 70, 1060, "WebKitGTK 2.54 has no JIT on 32-bit ARM. Strada's patch puts back what older versions had, then converts parts upstream only has on 64-bit.", 15, False, "soft")
+    d.para(28, 70, 1060, "WebKitGTK 2.54 has no JIT on 32-bit ARM. Strada's patch puts back and extends the old ones, and converts parts that are 64-bit only.", 15, False, "soft")
     def col(x, w, head, c, items, hh):
         d.text(x, 134, head, 18, True); y = 150
         for (h, b), k in zip(items, hh):
@@ -223,12 +223,12 @@ def backports(t):
         ("WebAssembly SIMD", "128-bit operations, on NEON"),
         ("WebAssembly tail calls to other modules", "And out to JavaScript"),
     ], [62, 78, 62, 62, 62, 62])
-    col(440, 332, "Put back for 32-bit ARM", "blue", [
-        ("Baseline JIT", "As 2.52 had it, moved to 2.54's new inline caches"),
-        ("DFG JIT", "As 2.52 had it. Newer nodes with no 32-bit code were written or avoided"),
-        ("Yarr", "The regular expression JIT, from 2.52"),
-        ("BBQ", "WebAssembly's JIT, removed upstream in 2.54: from 2.52.6"),
-        ("CSS selector JIT", "From 2.44, which still had it on ARMv7"),
+    col(440, 332, "Put back, then extended", "blue", [
+        ("Baseline JIT", "2.52's, with new 32-bit inline caches written"),
+        ("DFG JIT", "From 2.52. Newer nodes written, and fast Map and Set loops"),
+        ("Yarr", "Regular expressions: 2.52's, much extended"),
+        ("BBQ", "WebAssembly. From 2.52.6, with 2.54's memory operations for 32-bit"),
+        ("CSS selector JIT", "From 2.44, brought across two major versions"),
     ], [62, 78, 62, 78, 62])
     col(792, 300, "Not used", "off", [
         ("FTL", "The top JavaScript JIT. About 27,500 lines written for 64-bit values"),

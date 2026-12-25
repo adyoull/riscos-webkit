@@ -69,15 +69,18 @@ WebKit's NEON routines for searching and comparing text, which upstream builds
 for ARM64 only, also run on 32-bit NEON. They aren't JITs, but the scripts use
 them all the time.
 
-### Put back for 32-bit ARM
+### Put back for 32-bit ARM, and extended for the new engine
 
-| Part | Taken from | Changes for 2.54 |
+The old code couldn't just be dropped in: 2.54's engine had changed around it, and
+some of what it expects had never existed on 32-bit.
+
+| Part | Taken from | Written or extended for 2.54 |
 |---|---|---|
-| Baseline JIT | 2.52 | Uses 2.54's handler inline caches, which 2.52 had off on 32-bit |
-| DFG JIT | 2.52 | Its inline caches are finished and kept as they were; newer nodes with no 32-bit code were written, or are never made |
-| Yarr (regular expressions) | 2.52 | The ARMv7 fixes kept; loads that suit processors which trap unaligned ones (the ARMX6) |
-| BBQ (WebAssembly) | 2.52.6 | Moved to 2.54's interfaces |
-| CSS selector JIT | 2.44 | RISC OS's register and stack rules |
+| Baseline JIT | 2.52 | 2.54 always uses handler inline caches. 2.52 had them off on 32-bit, and upstream's 32-bit version was an empty stub, so the handlers were written, to fit far fewer registers |
+| DFG JIT | 2.52 | The 32-bit inline cache code upstream had taken out was restored. Newer nodes with no 32-bit code were written, or are never made. `for...of` over a Map or Set has its fast path, and whole-number division uses the hardware where there is some |
+| Yarr (regular expressions) | 2.52 | Unicode patterns, nested parentheses and back references (above); loads that suit processors which trap unaligned ones (the ARMX6) |
+| BBQ (WebAssembly) | 2.52.6 | Moved to 2.54's interfaces, with 32-bit versions of its memory operations, which now take 64-bit addresses; SIMD and tail calls (above) |
+| CSS selector JIT | 2.44 | Brought across two major versions; RISC OS's register and stack rules |
 
 ### Not used
 
