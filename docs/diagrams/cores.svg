@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 490" width="1120" height="490" role="img" aria-labelledby="t d" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">
+<title id="t">Which core does what</title><desc id="d">Work on core 0 and on MWC's worker cores.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4.6" markerHeight="4.6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#51606f"/></marker></defs>
+<rect width="1120" height="490" fill="#ffffff"/>
+<text x="28" y="42" font-size="26" fill="#0e1b2e" text-anchor="start" font-weight="700">Which core does what</text>
+<text x="28" y="70" font-size="15" fill="#4b5a6b" text-anchor="start">RISC OS and the desktop run on core 0 only. Multicore's MWC module runs Strada's threads on the others. Without MWC, everything runs on core 0.</text>
+<rect x="28" y="112" width="330" height="352" rx="8" fill="#d5f1ef" stroke="#0f8f8c" stroke-width="2"/>
+<text x="42" y="140" font-size="17" fill="#0e1b2e" text-anchor="start" font-weight="700">Core 0</text>
+<circle cx="46" cy="158" r="2.6" fill="#0e1b2e"/>
+<text x="56" y="163" font-size="14" fill="#0e1b2e" text-anchor="start">The Wimp, windows and menus</text>
+<circle cx="46" cy="180" r="2.6" fill="#0e1b2e"/>
+<text x="56" y="185" font-size="14" fill="#0e1b2e" text-anchor="start">Strada's own window (GTK)</text>
+<circle cx="46" cy="202" r="2.6" fill="#0e1b2e"/>
+<text x="56" y="207" font-size="14" fill="#0e1b2e" text-anchor="start">The network task's sockets</text>
+<circle cx="46" cy="224" r="2.6" fill="#0e1b2e"/>
+<text x="56" y="229" font-size="14" fill="#0e1b2e" text-anchor="start">Messages between the tasks</text>
+<circle cx="46" cy="246" r="2.6" fill="#0e1b2e"/>
+<text x="56" y="251" font-size="14" fill="#0e1b2e" text-anchor="start">Handing video to the decoder</text>
+<circle cx="46" cy="268" r="2.6" fill="#0e1b2e"/>
+<text x="56" y="273" font-size="14" fill="#0e1b2e" text-anchor="start">SWIs that worker threads ask for: MWC</text>
+<text x="56" y="292" font-size="14" fill="#0e1b2e" text-anchor="start">sends them here</text>
+<circle cx="46" cy="309" r="2.6" fill="#0e1b2e"/>
+<text x="56" y="314" font-size="14" fill="#0e1b2e" text-anchor="start">Pi 4: the page's scripts and layout</text>
+<rect x="420" y="112" width="672" height="352" rx="8" fill="#ffecc9" stroke="#c77700" stroke-width="2"/>
+<text x="434" y="140" font-size="17" fill="#0e1b2e" text-anchor="start" font-weight="700">Worker cores (three on a Pi 4 or a quad ARMX6)</text>
+<rect x="440" y="160" width="204" height="50" rx="8" fill="#edf0f4" stroke="#98a4b1" stroke-width="2"/>
+<text x="454" y="185" font-size="14" fill="#0e1b2e" text-anchor="start" font-weight="700">Painting tiles (Skia)</text>
+<rect x="654" y="160" width="204" height="50" rx="8" fill="#edf0f4" stroke="#98a4b1" stroke-width="2"/>
+<text x="668" y="185" font-size="14" fill="#0e1b2e" text-anchor="start" font-weight="700">Compositor</text>
+<rect x="868" y="160" width="204" height="50" rx="8" fill="#edf0f4" stroke="#98a4b1" stroke-width="2"/>
+<text x="882" y="185" font-size="14" fill="#0e1b2e" text-anchor="start" font-weight="700">Garbage collection</text>
+<rect x="440" y="220" width="204" height="50" rx="8" fill="#edf0f4" stroke="#98a4b1" stroke-width="2"/>
+<text x="454" y="245" font-size="14" fill="#0e1b2e" text-anchor="start" font-weight="700">Decoding pictures</text>
+<rect x="654" y="220" width="204" height="50" rx="8" fill="#edf0f4" stroke="#98a4b1" stroke-width="2"/>
+<text x="668" y="245" font-size="14" fill="#0e1b2e" text-anchor="start" font-weight="700">Web Workers</text>
+<rect x="868" y="220" width="204" height="50" rx="8" fill="#edf0f4" stroke="#98a4b1" stroke-width="2"/>
+<text x="882" y="245" font-size="14" fill="#0e1b2e" text-anchor="start" font-weight="700">TLS connection set-up</text>
+<rect x="440" y="280" width="204" height="50" rx="8" fill="#edf0f4" stroke="#98a4b1" stroke-width="2"/>
+<text x="454" y="305" font-size="14" fill="#0e1b2e" text-anchor="start" font-weight="700">FFmpeg's decoding</text>
+<rect x="654" y="280" width="204" height="50" rx="8" fill="#edf0f4" stroke="#98a4b1" stroke-width="2"/>
+<text x="668" y="305" font-size="14" fill="#0e1b2e" text-anchor="start" font-weight="700">CSS blur and filters</text>
+<rect x="868" y="280" width="204" height="50" rx="8" fill="#edf0f4" stroke="#98a4b1" stroke-width="2"/>
+<text x="882" y="305" font-size="14" fill="#0e1b2e" text-anchor="start" font-weight="700">Web Audio reverb</text>
+<rect x="440" y="344" width="632" height="106" rx="8" fill="#dfe6fb" stroke="#1b3fb5" stroke-width="2"/>
+<text x="454" y="372" font-size="17" fill="#0e1b2e" text-anchor="start" font-weight="700">Stage 2: the page's scripts and layout too</text>
+<text x="454" y="395" font-size="14" fill="#0e1b2e" text-anchor="start">The web content task's main thread moves to a worker, and a small "pump" thread stays on</text>
+<text x="454" y="414" font-size="14" fill="#0e1b2e" text-anchor="start">core 0 for the Wimp. The default on the ARMX6; on a Pi 4 it's a choice:</text>
+<text x="454" y="437" font-size="14" fill="#0e1b2e" text-anchor="start">*Set Strada$MainCore worker</text>
+<path d="M358 250L420 250" fill="none" stroke="#51606f" stroke-width="2.5" marker-end="url(#a)" marker-start="url(#a)"/>
+</svg>

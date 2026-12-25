@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 672" width="1120" height="672" role="img" aria-labelledby="t d" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">
+<title id="t">The script engines and their JITs</title><desc id="d">JavaScript tiers from interpreter to DFG, and the regular expression, CSS and WebAssembly compilers.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4.6" markerHeight="4.6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#9fb0c1"/></marker></defs>
+<rect width="1120" height="672" fill="#0d1826"/>
+<text x="28" y="42" font-size="26" fill="#eef4fa" text-anchor="start" font-weight="700">The script engines and their JITs</text>
+<text x="28" y="84" font-size="18" fill="#eef4fa" text-anchor="start" font-weight="700">JavaScript (JavaScriptCore, 32-bit ARM and NEON)</text>
+<rect x="28" y="104" width="150" height="112" rx="8" fill="#1d2836" stroke="#5d6c7c" stroke-width="2"/>
+<text x="42" y="132" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">Parser</text>
+<text x="42" y="155" font-size="14" fill="#eef4fa" text-anchor="start">Script text</text>
+<text x="42" y="174" font-size="14" fill="#eef4fa" text-anchor="start">becomes</text>
+<text x="42" y="193" font-size="14" fill="#eef4fa" text-anchor="start">bytecode</text>
+<rect x="228" y="104" width="190" height="112" rx="8" fill="#123b42" stroke="#39c6c0" stroke-width="2"/>
+<text x="242" y="132" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">LLInt</text>
+<text x="242" y="155" font-size="14" fill="#eef4fa" text-anchor="start">Interpreter. Every</text>
+<text x="242" y="174" font-size="14" fill="#eef4fa" text-anchor="start">function starts here</text>
+<rect x="468" y="104" width="210" height="112" rx="8" fill="#1b2c5c" stroke="#86a4ff" stroke-width="2"/>
+<text x="482" y="132" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">Baseline JIT</text>
+<text x="482" y="155" font-size="14" fill="#eef4fa" text-anchor="start">Quick, plain machine code.</text>
+<text x="482" y="174" font-size="14" fill="#eef4fa" text-anchor="start">Inline caches learn where</text>
+<text x="482" y="193" font-size="14" fill="#eef4fa" text-anchor="start">properties are</text>
+<rect x="728" y="104" width="210" height="112" rx="8" fill="#4a3411" stroke="#ffb547" stroke-width="2"/>
+<text x="742" y="132" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">DFG JIT</text>
+<text x="742" y="155" font-size="14" fill="#eef4fa" text-anchor="start">Optimises for the types</text>
+<text x="742" y="174" font-size="14" fill="#eef4fa" text-anchor="start">seen so far. DOMJIT speeds</text>
+<text x="742" y="193" font-size="14" fill="#eef4fa" text-anchor="start">calls into the page</text>
+<rect x="988" y="104" width="104" height="112" rx="8" fill="#1d2836" stroke="#5d6c7c" stroke-width="2" stroke-dasharray="7 5"/>
+<text x="1002" y="132" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">FTL</text>
+<text x="1002" y="155" font-size="14" fill="#eef4fa" text-anchor="start">Not used:</text>
+<text x="1002" y="174" font-size="14" fill="#eef4fa" text-anchor="start">64-bit only</text>
+<path d="M178 194L228 194" fill="none" stroke="#9fb0c1" stroke-width="2.5" marker-end="url(#a)"/>
+<path d="M418 194L468 194" fill="none" stroke="#9fb0c1" stroke-width="2.5" marker-end="url(#a)"/>
+<path d="M678 194L728 194" fill="none" stroke="#9fb0c1" stroke-width="2.5" marker-end="url(#a)"/>
+<text x="443" y="184" font-size="13" fill="#b4c2d0" text-anchor="middle">warm</text>
+<text x="703" y="184" font-size="13" fill="#b4c2d0" text-anchor="middle">hot</text>
+<path d="M833 216L833 250L573 250L573 216" fill="none" stroke="#9fb0c1" stroke-width="2.5" marker-end="url(#a)"/>
+<text x="703" y="270" font-size="13" fill="#b4c2d0" text-anchor="middle">a guess was wrong: carry on in Baseline</text>
+<text x="28" y="316" font-size="18" fill="#eef4fa" text-anchor="start" font-weight="700">Other compilers</text>
+<rect x="28" y="332" width="220" height="68" rx="8" fill="#1d2836" stroke="#5d6c7c" stroke-width="2"/>
+<text x="42" y="360" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">Regular expressions</text>
+<text x="42" y="383" font-size="14" fill="#eef4fa" text-anchor="start">from the page</text>
+<path d="M248 366L300 366" fill="none" stroke="#9fb0c1" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="300" y="332" width="792" height="68" rx="8" fill="#123b42" stroke="#39c6c0" stroke-width="2"/>
+<text x="314" y="360" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">Yarr JIT</text>
+<text x="314" y="383" font-size="14" fill="#eef4fa" text-anchor="start">Compiles patterns, including Unicode ones (/u and /v). Odd ones use Yarr's interpreter</text>
+<rect x="28" y="412" width="220" height="68" rx="8" fill="#1d2836" stroke="#5d6c7c" stroke-width="2"/>
+<text x="42" y="440" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">CSS</text>
+<text x="42" y="463" font-size="14" fill="#eef4fa" text-anchor="start">from the page</text>
+<path d="M248 446L300 446" fill="none" stroke="#9fb0c1" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="300" y="412" width="792" height="68" rx="8" fill="#1b2c5c" stroke="#86a4ff" stroke-width="2"/>
+<text x="314" y="440" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">Selector JIT</text>
+<text x="314" y="463" font-size="14" fill="#eef4fa" text-anchor="start">Compiles style rules, so matching them to the page's elements is quick</text>
+<rect x="28" y="492" width="220" height="68" rx="8" fill="#1d2836" stroke="#5d6c7c" stroke-width="2"/>
+<text x="42" y="520" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">WebAssembly</text>
+<text x="42" y="543" font-size="14" fill="#eef4fa" text-anchor="start">from the page</text>
+<path d="M248 526L300 526" fill="none" stroke="#9fb0c1" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="300" y="492" width="792" height="68" rx="8" fill="#4a3411" stroke="#ffb547" stroke-width="2"/>
+<text x="314" y="520" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">BBQ JIT</text>
+<text x="314" y="543" font-size="14" fill="#eef4fa" text-anchor="start">Compiles each function the first time it's called, SIMD (NEON) included. OMG and the IPInt interpreter aren't used</text>
+<rect x="28" y="584" width="520" height="68" rx="8" fill="#2f3b4b" stroke="#2f3b4b" stroke-width="2"/>
+<text x="42" y="612" font-size="17" fill="#ffffff" text-anchor="start" font-weight="700">The garbage collector</text>
+<text x="42" y="635" font-size="14" fill="#ffffff" text-anchor="start">Marks on the worker cores, beside the page</text>
+<rect x="572" y="584" width="520" height="68" rx="8" fill="#2f3b4b" stroke="#2f3b4b" stroke-width="2"/>
+<text x="586" y="612" font-size="17" fill="#ffffff" text-anchor="start" font-weight="700">Extra security for a site</text>
+<text x="586" y="635" font-size="14" fill="#ffffff" text-anchor="start">LLInt only: no JIT, no WebAssembly</text>
+</svg>

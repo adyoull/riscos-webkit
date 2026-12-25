@@ -16,6 +16,10 @@ MiniBrowser (`MiniBrowser$Dir`, the program file, `<Choices$Write>.MiniBrowser`,
 `<Wimp$ScrapDir>.MiniBrowser`); the task, the window, the icon bar icon
 (`!strada`), `!Help` and the zip are Strada.
 
+**How it works, in pictures:** [docs/HOW-STRADA-WORKS.md](docs/HOW-STRADA-WORKS.md)
+(the three tasks, the engines and their JITs, pages and video to the screen,
+the cores, how it's built).
+
 **Private, work in progress.** AI (Anthropic's Claude) has been used as a
 coding assistant on this port.
 

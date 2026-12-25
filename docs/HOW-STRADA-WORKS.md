@@ -1,0 +1,159 @@
+# How Strada works and is built
+
+Strada is WebKit (WebKitGTK 2.54.3) on RISC OS. These drawings show its three
+tasks, what's inside the program, the JITs, how pages and video reach the
+screen, what runs on which core, and how it is built and started. They
+describe build 0.0.0.366.
+
+The pictures are made by [`diagrams/make-diagrams.py`](diagrams/make-diagrams.py):
+change the text there, run it and commit what it writes.
+
+## The three tasks
+
+The browser starts a task for the network and one or more for pages. A page that crashes takes its own task with it, not the browser.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="diagrams/tasks-dark.svg">
+  <img alt="Strada, WebKit network and WebKit web content, and what passes between them" src="diagrams/tasks.svg">
+</picture>
+
+## What's inside
+
+Everything inside the dashed line is linked into one program. The rest is loaded by RISC OS or shared with other programs.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="diagrams/engine-dark.svg">
+  <img alt="Layers of the program from the front end to RISC OS" src="diagrams/engine.svg">
+</picture>
+
+## The engines and their JITs
+
+Compiling is done on the thread that runs the script. `*Set Strada$NoJIT 1` turns the JITs off.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="diagrams/jits-dark.svg">
+  <img alt="JavaScript tiers LLInt, Baseline and DFG, and the Yarr, CSS selector and WebAssembly compilers" src="diagrams/jits.svg">
+</picture>
+
+## Which JITs were brought over
+
+WebKitGTK 2.54 has no JIT on 32-bit ARM: upstream switched the 32-bit JITs off
+in 2.54 and has since removed them. Strada's patch does two things: it puts
+back the 32-bit JITs that older versions had, and it brings over parts that
+upstream has only ever built for 64-bit processors (ARM64, x86-64).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="diagrams/backports-dark.svg">
+  <img alt="JITs brought over from 64-bit WebKit, JITs put back for 32-bit ARM, and those not used" src="diagrams/backports.svg">
+</picture>
+
+### Brought over from 64-bit WebKit
+
+| Part | What it does | What it took on 32-bit ARM | Where |
+|---|---|---|---|
+| DOMJIT | DFG code reads the page's objects without a full call | Upstream sets `useDOMJIT` on 64-bit only; checked and turned on | `runtime/Options.cpp` |
+| Megamorphic inline caches | One shared cache for places that meet more than 8 shapes of object (get, put and `in` by name; get and `in` by key) | Values are two registers, not one, so it works with fewer spare registers; a hash that suits 32-bit addresses. A store by key needs more registers than there are, so it isn't done | `bytecode/InlineCacheCompiler.cpp`, `runtime/MegamorphicCache.h` |
+| Unicode regular expressions (`/u`, `/v`) | Compiled, not interpreted, in 16-bit text | Surrogate pairs are read without the registers 64-bit processors keep for them. Duplicate named groups still go to the interpreter | `yarr/YarrJIT.cpp` |
+| Nested parentheses and back references | Compiled, not interpreted | r9 holds the matching context, r11 the match limit | `yarr/YarrJIT.cpp`, `yarr/YarrJITRegisters.h` |
+| WebAssembly SIMD | 128-bit operations in BBQ | Written for NEON | `wasm/WasmBBQJIT32_64.cpp` |
+| WebAssembly tail calls to another module or out to JavaScript | Deep chains of calls don't fill the stack | Upstream's "restore frame", with a 32-byte frame | `wasm/WasmThunks.cpp`, `wasm/WasmBBQJIT32_64.cpp` |
+
+WebKit's NEON routines for searching and comparing text, which upstream builds
+for ARM64 only, also run on 32-bit NEON. They aren't JITs, but the scripts use
+them all the time.
+
+### Put back for 32-bit ARM
+
+| Part | Taken from | Changes for 2.54 |
+|---|---|---|
+| Baseline JIT | 2.52 | Uses 2.54's handler inline caches, which 2.52 had off on 32-bit |
+| DFG JIT | 2.52 | Its inline caches are finished and kept as they were; newer nodes with no 32-bit code were written, or are never made |
+| Yarr (regular expressions) | 2.52 | The ARMv7 fixes kept; loads that suit processors which trap unaligned ones (the ARMX6) |
+| BBQ (WebAssembly) | 2.52.6 | Moved to 2.54's interfaces |
+| CSS selector JIT | 2.44 | RISC OS's register and stack rules |
+
+### Not used
+
+- **FTL**, the top JavaScript JIT: about 27,500 lines written for 64-bit values.
+- **OMG**, the optimising WebAssembly JIT: upstream had it on ARMv7 for a time,
+  but the 32-bit code generator has gone.
+- **`RegExp.test` inside DFG code**, and **sharing Baseline code between
+  pages**: 64-bit only, and not brought over.
+- **IPInt**, WebAssembly's interpreter: BBQ compiles every function instead.
+
+### What it bought
+
+Milliseconds on the JIT speed page (`tests/jitcheck`), build 0.0.0.316 against
+0.0.0.322:
+
+| | Pi 4 before | Pi 4 after | ARMX6 before | ARMX6 after |
+|---|---|---|---|---|
+| `o.name`, 64 shapes | 123 | 30 | 264 | 91 |
+| `'x' in o` | 117 | 25 | 269 | 89 |
+| put `o.val` | 224 | 37 | 493 | 108 |
+| `/u` count | 26 | 2 | 121 | 10 |
+| `/iu` replace | 32 | 4 | 139 | 14 |
+
+The compiled code is checked against the interpreter, V8 and the standard by
+`tests/jitcheck/jitcheck5.html` (3,265 tests): none wrong on either machine.
+
+## From an address to the screen
+
+`*Set Strada$GPU off` puts every page together on the processor.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="diagrams/screen-dark.svg">
+  <img alt="Fetch, parse, style, layout, paint, composite and present, and the graphics drivers on each machine" src="diagrams/screen.svg">
+</picture>
+
+## Video
+
+Each machine has its own way round the page. On the ARMX6 Strada asks sites for 480p at most, so that it keeps up; `Strada$VideoMax` changes that.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="diagrams/video-dark.svg">
+  <img alt="The path of a video picture on the ARMX6 and on the Raspberry Pi 4" src="diagrams/video.svg">
+</picture>
+
+## Which core does what
+
+`*Set Strada$MWC off` keeps every thread on core 0.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="diagrams/cores-dark.svg">
+  <img alt="Work on core 0 and on the worker cores" src="diagrams/cores.svg">
+</picture>
+
+## How it's built and started
+
+### Why Thumb-2, and why it's linked whole
+
+WebKit's JITs for 32-bit ARM make only Thumb-2 code, so all of WebKit is
+compiled to Thumb-2 (`-mthumb`) to go with them.
+
+That rules out making it a shared library. RISC OS's shared libraries (GCCSDK's
+linker, `ld-riscos` and SOManager) must be ARM code: a library finds its own
+data through `ldr rX, [rY, #__GOTT_INDEX__]`, which there is only an ARM form
+of. So Strada is linked statically.
+
+A plain static program would put 132 MB of code in the slot of each of the
+three tasks. The **split image** avoids that, and gives what a shared library
+would have: `build/link-split.sh` links the program at three addresses,
+`tools/mksplit.py` compares the three to find every address of code, and the
+loader puts one copy of the code in a dynamic area for all the tasks. Only the
+data is in each task's slot. The code is ordinary code, not position
+independent, so it costs nothing as it runs.
+
+About two thirds of the program's code is Thumb-2: WebKit and Skia. The
+libraries linked in with it (GTK, FFmpeg, ICU, UnixLib and the rest) are ARM
+code, and the two call each other freely. Those could be shared libraries;
+linking them in keeps Strada to one file and lets all the tasks share it. Mesa
+is the exception: it's loaded from `!MesaLibs` through SOManager.
+
+The scripts are in [`build/`](../build).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="diagrams/build-dark.svg">
+  <img alt="Build steps on Linux, and what happens when Strada is started on RISC OS" src="diagrams/build.svg">
+</picture>
+

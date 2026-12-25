@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 806" width="1120" height="806" role="img" aria-labelledby="t d" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">
+<title id="t">What's inside Strada</title><desc id="d">Layers of the program: front end, WebKit, WebCore and JavaScriptCore, libraries, UnixLib, modules, RISC OS.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4.6" markerHeight="4.6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#51606f"/></marker></defs>
+<rect width="1120" height="806" fill="#ffffff"/>
+<text x="28" y="42" font-size="26" fill="#0e1b2e" text-anchor="start" font-weight="700">What's inside Strada</text>
+<rect x="16" y="62" width="1088" height="528" rx="12" fill="none" stroke="#98a4b1" stroke-width="2" stroke-dasharray="7 5"/>
+<text x="30" y="86" font-size="14" fill="#4b5a6b" text-anchor="start">One program, linked whole: Code, 132 MB. WebKit is Thumb-2 code; the libraries under it are ARM code</text>
+<rect x="28" y="98" width="1064" height="66" rx="8" fill="#d5f1ef" stroke="#0f8f8c" stroke-width="2"/>
+<text x="42" y="126" font-size="17" fill="#0e1b2e" text-anchor="start" font-weight="700">Front end: WebKit's MiniBrowser, much extended</text>
+<text x="42" y="149" font-size="14" fill="#0e1b2e" text-anchor="start">Tabs, Choices, passwords, blocker, Hotlist, Save boxes, inspector, captions over video</text>
+<rect x="28" y="176" width="1064" height="66" rx="8" fill="#dfe6fb" stroke="#1b3fb5" stroke-width="2"/>
+<text x="42" y="204" font-size="17" fill="#0e1b2e" text-anchor="start" font-weight="700">WebKit</text>
+<text x="42" y="227" font-size="14" fill="#0e1b2e" text-anchor="start">The three tasks and the messages between them, the network side, the guard, sharing of pictures</text>
+<rect x="28" y="254" width="660" height="134" rx="8" fill="#dfe6fb" stroke="#1b3fb5" stroke-width="2"/>
+<text x="42" y="282" font-size="17" fill="#0e1b2e" text-anchor="start" font-weight="700">WebCore</text>
+<circle cx="46" cy="300" r="2.6" fill="#0e1b2e"/>
+<text x="56" y="305" font-size="14" fill="#0e1b2e" text-anchor="start">HTML and SVG parsing, DOM, CSS, layout, text shaping</text>
+<circle cx="46" cy="322" r="2.6" fill="#0e1b2e"/>
+<text x="56" y="327" font-size="14" fill="#0e1b2e" text-anchor="start">Painting, layers and the Skia compositor</text>
+<circle cx="46" cy="344" r="2.6" fill="#0e1b2e"/>
+<text x="56" y="349" font-size="14" fill="#0e1b2e" text-anchor="start">Media: MSE, Web Audio, WebRTC, canvas</text>
+<circle cx="46" cy="366" r="2.6" fill="#0e1b2e"/>
+<text x="56" y="371" font-size="14" fill="#0e1b2e" text-anchor="start">Fetch, storage, Web Workers</text>
+<rect x="700" y="254" width="392" height="134" rx="8" fill="#ffecc9" stroke="#c77700" stroke-width="2"/>
+<text x="714" y="282" font-size="17" fill="#0e1b2e" text-anchor="start" font-weight="700">JavaScriptCore</text>
+<circle cx="718" cy="300" r="2.6" fill="#0e1b2e"/>
+<text x="728" y="305" font-size="14" fill="#0e1b2e" text-anchor="start">LLInt, Baseline and DFG JITs</text>
+<circle cx="718" cy="322" r="2.6" fill="#0e1b2e"/>
+<text x="728" y="327" font-size="14" fill="#0e1b2e" text-anchor="start">Yarr, WebAssembly BBQ</text>
+<circle cx="718" cy="344" r="2.6" fill="#0e1b2e"/>
+<text x="728" y="349" font-size="14" fill="#0e1b2e" text-anchor="start">Garbage collector, web inspector's debugger</text>
+<rect x="28" y="400" width="1064" height="42" rx="8" fill="#dfe6fb" stroke="#1b3fb5" stroke-width="2"/>
+<text x="42" y="428" font-size="17" fill="#0e1b2e" text-anchor="start" font-weight="700">WTF: strings, threads, run loops, memory, and which core each thread runs on</text>
+<rect x="28" y="454" width="260" height="78" rx="8" fill="#d5f1ef" stroke="#0f8f8c" stroke-width="2"/>
+<text x="42" y="480" font-size="15" fill="#0e1b2e" text-anchor="start" font-weight="700">Drawing</text>
+<text x="42" y="500" font-size="13" fill="#0e1b2e" text-anchor="start">Skia, HarfBuzz, FreeType, fontconfig,</text>
+<text x="42" y="518" font-size="13" fill="#0e1b2e" text-anchor="start">JPEG, PNG, WebP</text>
+<rect x="296" y="454" width="260" height="78" rx="8" fill="#d5f1ef" stroke="#0f8f8c" stroke-width="2"/>
+<text x="310" y="480" font-size="15" fill="#0e1b2e" text-anchor="start" font-weight="700">Network</text>
+<text x="310" y="500" font-size="13" fill="#0e1b2e" text-anchor="start">libsoup, nghttp2, Mbed TLS, SQLite</text>
+<rect x="564" y="454" width="260" height="78" rx="8" fill="#d5f1ef" stroke="#0f8f8c" stroke-width="2"/>
+<text x="578" y="480" font-size="15" fill="#0e1b2e" text-anchor="start" font-weight="700">Media</text>
+<text x="578" y="500" font-size="13" fill="#0e1b2e" text-anchor="start">reelcore, FFmpeg, hwvideo,</text>
+<text x="578" y="518" font-size="13" fill="#0e1b2e" text-anchor="start">libdatachannel</text>
+<rect x="832" y="454" width="260" height="78" rx="8" fill="#d5f1ef" stroke="#0f8f8c" stroke-width="2"/>
+<text x="846" y="480" font-size="15" fill="#0e1b2e" text-anchor="start" font-weight="700">Desktop</text>
+<text x="846" y="500" font-size="13" fill="#0e1b2e" text-anchor="start">riscos-gtk (GTK 3), GLib, Pango, Cairo,</text>
+<text x="846" y="518" font-size="13" fill="#0e1b2e" text-anchor="start">ICU, libxml2</text>
+<rect x="28" y="544" width="1064" height="36" rx="8" fill="#edf0f4" stroke="#98a4b1" stroke-width="2"/>
+<text x="42" y="569" font-size="14" fill="#0e1b2e" text-anchor="start" font-weight="700">riscos-unixlib-web: files, sockets, memory and pthreads, on every core</text>
+<path d="M560 592L560 618" fill="none" stroke="#51606f" stroke-width="2.5" marker-end="url(#a)" marker-start="url(#a)"/>
+<rect x="28" y="620" width="350" height="88" rx="8" fill="#edf0f4" stroke="#98a4b1" stroke-width="2"/>
+<text x="42" y="648" font-size="17" fill="#0e1b2e" text-anchor="start" font-weight="700">Loaded beside it</text>
+<text x="42" y="671" font-size="14" fill="#0e1b2e" text-anchor="start">!MesaLibs (OpenGL ES), SharedUnixLibrary,</text>
+<text x="42" y="690" font-size="14" fill="#0e1b2e" text-anchor="start">ARMEABISupport, sound modules</text>
+<rect x="385" y="620" width="350" height="88" rx="8" fill="#edf0f4" stroke="#98a4b1" stroke-width="2"/>
+<text x="399" y="648" font-size="17" fill="#0e1b2e" text-anchor="start" font-weight="700">Drivers and MWC</text>
+<text x="399" y="671" font-size="14" fill="#0e1b2e" text-anchor="start">RISC3D with V3DRender or EtnaRender. MWC</text>
+<text x="399" y="690" font-size="14" fill="#0e1b2e" text-anchor="start">runs threads on the other cores</text>
+<rect x="742" y="620" width="350" height="88" rx="8" fill="#edf0f4" stroke="#98a4b1" stroke-width="2"/>
+<text x="756" y="648" font-size="17" fill="#0e1b2e" text-anchor="start" font-weight="700">Strada's own modules</text>
+<text x="756" y="671" font-size="14" fill="#0e1b2e" text-anchor="start">StradaIPC. HWVideoIPU, from ReelHWAccel, for</text>
+<text x="756" y="690" font-size="14" fill="#0e1b2e" text-anchor="start">the ARMX6</text>
+<rect x="28" y="720" width="1064" height="66" rx="8" fill="#39424f" stroke="#39424f" stroke-width="2"/>
+<text x="42" y="748" font-size="17" fill="#ffffff" text-anchor="start" font-weight="700">RISC OS 5 and the hardware</text>
+<text x="42" y="771" font-size="14" fill="#ffffff" text-anchor="start">Kernel, Wimp, network stack; ARM cores, GPU, video decoder, display</text>
+</svg>

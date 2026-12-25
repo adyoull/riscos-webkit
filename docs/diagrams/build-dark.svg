@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 622" width="1120" height="622" role="img" aria-labelledby="t d" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">
+<title id="t">How Strada is built and started</title><desc id="d">Build steps on Linux and what happens when !Strada is double-clicked.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4.6" markerHeight="4.6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#9fb0c1"/></marker></defs>
+<rect width="1120" height="622" fill="#0d1826"/>
+<text x="28" y="42" font-size="26" fill="#eef4fa" text-anchor="start" font-weight="700">How Strada is built and started</text>
+<text x="28" y="84" font-size="18" fill="#eef4fa" text-anchor="start" font-weight="700">On Linux</text>
+<rect x="28" y="100" width="510" height="66" rx="8" fill="#1b2c5c" stroke="#86a4ff" stroke-width="2"/>
+<text x="42" y="128" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">Sources</text>
+<text x="42" y="151" font-size="14" fill="#eef4fa" text-anchor="start">Stock WebKitGTK 2.54.3 and patches/webkitgtk-2.54.3-riscos.diff</text>
+<path d="M88 166L88 190" fill="none" stroke="#9fb0c1" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="28" y="190" width="510" height="84" rx="8" fill="#1b2c5c" stroke="#86a4ff" stroke-width="2"/>
+<text x="42" y="218" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">Compile to Thumb-2</text>
+<text x="42" y="241" font-size="14" fill="#eef4fa" text-anchor="start">GCC 16.2 (riscos-crossdev), ARMv7 with NEON. The JITs only make</text>
+<text x="42" y="260" font-size="14" fill="#eef4fa" text-anchor="start">Thumb-2 code, so all of WebKit is</text>
+<path d="M88 274L88 298" fill="none" stroke="#9fb0c1" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="28" y="298" width="510" height="66" rx="8" fill="#4a3411" stroke="#ffb547" stroke-width="2"/>
+<text x="42" y="326" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">Add the ports</text>
+<text x="42" y="349" font-size="14" fill="#eef4fa" text-anchor="start">Static libraries of riscos-gtk, riscos-ffmpeg, ReelHWAccel, UnixLib</text>
+<path d="M88 364L88 388" fill="none" stroke="#9fb0c1" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="28" y="388" width="510" height="84" rx="8" fill="#4a3411" stroke="#ffb547" stroke-width="2"/>
+<text x="42" y="416" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">Link it whole, three times</text>
+<text x="42" y="439" font-size="14" fill="#eef4fa" text-anchor="start">RISC OS shared libraries must be ARM code, so it's static. Comparing</text>
+<text x="42" y="458" font-size="14" fill="#eef4fa" text-anchor="start">three addresses finds every address in the code</text>
+<path d="M88 472L88 496" fill="none" stroke="#9fb0c1" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="28" y="496" width="510" height="66" rx="8" fill="#123b42" stroke="#39c6c0" stroke-width="2"/>
+<text x="42" y="524" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">Split and package</text>
+<text x="42" y="547" font-size="14" fill="#eef4fa" text-anchor="start">Code, which all the tasks share, and Data, a copy for each</text>
+<text x="582" y="84" font-size="18" fill="#eef4fa" text-anchor="start" font-weight="700">On RISC OS</text>
+<rect x="582" y="100" width="510" height="66" rx="8" fill="#123b42" stroke="#39c6c0" stroke-width="2"/>
+<text x="596" y="128" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">!Run</text>
+<text x="596" y="151" font-size="14" fill="#eef4fa" text-anchor="start">Checks for and loads the modules. Starter shows the loading window</text>
+<path d="M642 166L642 190" fill="none" stroke="#9fb0c1" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="582" y="190" width="510" height="84" rx="8" fill="#123b42" stroke="#39c6c0" stroke-width="2"/>
+<text x="596" y="218" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">Loader</text>
+<text x="596" y="241" font-size="14" fill="#eef4fa" text-anchor="start">Loads Code once into a dynamic area, and corrects its addresses for</text>
+<text x="596" y="260" font-size="14" fill="#eef4fa" text-anchor="start">where that landed</text>
+<path d="M642 274L642 298" fill="none" stroke="#9fb0c1" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="582" y="298" width="510" height="66" rx="8" fill="#4a3411" stroke="#ffb547" stroke-width="2"/>
+<text x="596" y="326" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">Strada</text>
+<text x="596" y="349" font-size="14" fill="#eef4fa" text-anchor="start">The first task. Its own data is in its slot</text>
+<path d="M642 364L642 388" fill="none" stroke="#9fb0c1" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="582" y="388" width="510" height="66" rx="8" fill="#4a3411" stroke="#ffb547" stroke-width="2"/>
+<text x="596" y="416" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">Web content and network tasks</text>
+<text x="596" y="439" font-size="14" fill="#eef4fa" text-anchor="start">Started by the first. They use the same copy of Code</text>
+<path d="M642 454L642 478" fill="none" stroke="#9fb0c1" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="582" y="478" width="510" height="66" rx="8" fill="#1d2836" stroke="#5d6c7c" stroke-width="2"/>
+<text x="596" y="506" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">Mesa</text>
+<text x="596" y="529" font-size="14" fill="#eef4fa" text-anchor="start">Loaded from !MesaLibs through SOManager, shared with other programs</text>
+<text x="582" y="570" font-size="14" fill="#b4c2d0" text-anchor="start">Sharing Code saves about 260 MB, and changing task doesn't have to map it</text>
+<text x="582" y="589" font-size="14" fill="#b4c2d0" text-anchor="start">in and out.</text>
+</svg>

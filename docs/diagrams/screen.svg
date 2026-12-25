@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 482" width="1120" height="482" role="img" aria-labelledby="t d" font-family="Helvetica Neue, Segoe UI, Arial, sans-serif">
+<title id="t">From a web address to the screen</title><desc id="d">Seven steps from fetching to presenting, and the GPU path on each machine.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4.6" markerHeight="4.6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#51606f"/></marker></defs>
+<rect width="1120" height="482" fill="#ffffff"/>
+<text x="28" y="42" font-size="26" fill="#0e1b2e" text-anchor="start" font-weight="700">From a web address to the screen</text>
+<rect x="28" y="72" width="132" height="122" rx="8" fill="#dfe6fb" stroke="#1b3fb5" stroke-width="2"/>
+<text x="42" y="100" font-size="17" fill="#0e1b2e" text-anchor="start" font-weight="700">Fetch</text>
+<text x="42" y="123" font-size="13" fill="#0e1b2e" text-anchor="start">Network task.</text>
+<text x="42" y="141" font-size="13" fill="#0e1b2e" text-anchor="start">The blocker</text>
+<text x="42" y="159" font-size="13" fill="#0e1b2e" text-anchor="start">drops adverts</text>
+<text x="42" y="177" font-size="13" fill="#0e1b2e" text-anchor="start">and trackers</text>
+<path d="M160 180L183 180" fill="none" stroke="#51606f" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="183" y="72" width="132" height="122" rx="8" fill="#ffecc9" stroke="#c77700" stroke-width="2"/>
+<text x="197" y="100" font-size="17" fill="#0e1b2e" text-anchor="start" font-weight="700">Parse</text>
+<text x="197" y="123" font-size="13" fill="#0e1b2e" text-anchor="start">HTML becomes</text>
+<text x="197" y="141" font-size="13" fill="#0e1b2e" text-anchor="start">the page's tree,</text>
+<text x="197" y="159" font-size="13" fill="#0e1b2e" text-anchor="start">the DOM</text>
+<path d="M315 180L338 180" fill="none" stroke="#51606f" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="338" y="72" width="132" height="122" rx="8" fill="#ffecc9" stroke="#c77700" stroke-width="2"/>
+<text x="352" y="100" font-size="17" fill="#0e1b2e" text-anchor="start" font-weight="700">Style</text>
+<text x="352" y="123" font-size="13" fill="#0e1b2e" text-anchor="start">CSS rules</text>
+<text x="352" y="141" font-size="13" fill="#0e1b2e" text-anchor="start">matched by the</text>
+<text x="352" y="159" font-size="13" fill="#0e1b2e" text-anchor="start">selector JIT</text>
+<path d="M470 180L493 180" fill="none" stroke="#51606f" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="493" y="72" width="132" height="122" rx="8" fill="#ffecc9" stroke="#c77700" stroke-width="2"/>
+<text x="507" y="100" font-size="17" fill="#0e1b2e" text-anchor="start" font-weight="700">Layout</text>
+<text x="507" y="123" font-size="13" fill="#0e1b2e" text-anchor="start">Where every box</text>
+<text x="507" y="141" font-size="13" fill="#0e1b2e" text-anchor="start">and line of text</text>
+<text x="507" y="159" font-size="13" fill="#0e1b2e" text-anchor="start">goes</text>
+<path d="M625 180L648 180" fill="none" stroke="#51606f" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="648" y="72" width="132" height="122" rx="8" fill="#ffecc9" stroke="#c77700" stroke-width="2"/>
+<text x="662" y="100" font-size="17" fill="#0e1b2e" text-anchor="start" font-weight="700">Paint</text>
+<text x="662" y="123" font-size="13" fill="#0e1b2e" text-anchor="start">Skia draws tiles,</text>
+<text x="662" y="141" font-size="13" fill="#0e1b2e" text-anchor="start">on the worker</text>
+<text x="662" y="159" font-size="13" fill="#0e1b2e" text-anchor="start">cores</text>
+<path d="M780 180L803 180" fill="none" stroke="#51606f" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="803" y="72" width="132" height="122" rx="8" fill="#ffecc9" stroke="#c77700" stroke-width="2"/>
+<text x="817" y="100" font-size="17" fill="#0e1b2e" text-anchor="start" font-weight="700">Composite</text>
+<text x="817" y="123" font-size="13" fill="#0e1b2e" text-anchor="start">Skia puts the</text>
+<text x="817" y="141" font-size="13" fill="#0e1b2e" text-anchor="start">layers together</text>
+<text x="817" y="159" font-size="13" fill="#0e1b2e" text-anchor="start">on the GPU</text>
+<path d="M935 180L958 180" fill="none" stroke="#51606f" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="958" y="72" width="132" height="122" rx="8" fill="#d5f1ef" stroke="#0f8f8c" stroke-width="2"/>
+<text x="972" y="100" font-size="17" fill="#0e1b2e" text-anchor="start" font-weight="700">Present</text>
+<text x="972" y="123" font-size="13" fill="#0e1b2e" text-anchor="start">Strada's task has</text>
+<text x="972" y="141" font-size="13" fill="#0e1b2e" text-anchor="start">the GPU copy it</text>
+<text x="972" y="159" font-size="13" fill="#0e1b2e" text-anchor="start">to the window</text>
+<path d="M714 194L714 226L249 226L249 194" fill="none" stroke="#51606f" stroke-width="2.5" marker-end="url(#a)"/>
+<text x="480" y="246" font-size="13" fill="#4b5a6b" text-anchor="middle">a script changes the page: only what changed is done again</text>
+<text x="28" y="296" font-size="18" fill="#0e1b2e" text-anchor="start" font-weight="700">How the last two steps reach the graphics chip</text>
+<text x="28" y="341" font-size="16" fill="#0e1b2e" text-anchor="start" font-weight="700">Raspberry Pi 4</text>
+<rect x="190" y="314" width="160" height="42" rx="8" fill="#d5f1ef" stroke="#0f8f8c" stroke-width="2"/>
+<text x="204" y="339" font-size="14" fill="#0e1b2e" text-anchor="start" font-weight="700">Skia, OpenGL ES</text>
+<rect x="374" y="314" width="160" height="42" rx="8" fill="#d5f1ef" stroke="#0f8f8c" stroke-width="2"/>
+<text x="388" y="339" font-size="14" fill="#0e1b2e" text-anchor="start" font-weight="700">Mesa (!MesaLibs)</text>
+<path d="M350 335L374 335" fill="none" stroke="#51606f" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="558" y="314" width="160" height="42" rx="8" fill="#edf0f4" stroke="#98a4b1" stroke-width="2"/>
+<text x="572" y="339" font-size="14" fill="#0e1b2e" text-anchor="start" font-weight="700">RISC3D</text>
+<path d="M534 335L558 335" fill="none" stroke="#51606f" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="742" y="314" width="160" height="42" rx="8" fill="#edf0f4" stroke="#98a4b1" stroke-width="2"/>
+<text x="756" y="339" font-size="14" fill="#0e1b2e" text-anchor="start" font-weight="700">V3DRender</text>
+<path d="M718 335L742 335" fill="none" stroke="#51606f" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="926" y="314" width="160" height="42" rx="8" fill="#39424f" stroke="#39424f" stroke-width="2"/>
+<text x="940" y="339" font-size="14" fill="#ffffff" text-anchor="start" font-weight="700">VideoCore VI</text>
+<path d="M902 335L926 335" fill="none" stroke="#51606f" stroke-width="2.5" marker-end="url(#a)"/>
+<text x="28" y="407" font-size="16" fill="#0e1b2e" text-anchor="start" font-weight="700">ARMX6 (i.MX6)</text>
+<rect x="190" y="380" width="160" height="42" rx="8" fill="#d5f1ef" stroke="#0f8f8c" stroke-width="2"/>
+<text x="204" y="405" font-size="14" fill="#0e1b2e" text-anchor="start" font-weight="700">Skia, OpenGL ES</text>
+<rect x="374" y="380" width="160" height="42" rx="8" fill="#d5f1ef" stroke="#0f8f8c" stroke-width="2"/>
+<text x="388" y="405" font-size="14" fill="#0e1b2e" text-anchor="start" font-weight="700">Mesa (!MesaLibs)</text>
+<path d="M350 401L374 401" fill="none" stroke="#51606f" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="558" y="380" width="160" height="42" rx="8" fill="#edf0f4" stroke="#98a4b1" stroke-width="2"/>
+<text x="572" y="405" font-size="14" fill="#0e1b2e" text-anchor="start" font-weight="700">RISC3D</text>
+<path d="M534 401L558 401" fill="none" stroke="#51606f" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="742" y="380" width="160" height="42" rx="8" fill="#edf0f4" stroke="#98a4b1" stroke-width="2"/>
+<text x="756" y="405" font-size="14" fill="#0e1b2e" text-anchor="start" font-weight="700">EtnaRender</text>
+<path d="M718 401L742 401" fill="none" stroke="#51606f" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="926" y="380" width="160" height="42" rx="8" fill="#39424f" stroke="#39424f" stroke-width="2"/>
+<text x="940" y="405" font-size="14" fill="#ffffff" text-anchor="start" font-weight="700">Vivante GC2000</text>
+<path d="M902 401L926 401" fill="none" stroke="#51606f" stroke-width="2.5" marker-end="url(#a)"/>
+<text x="28" y="456" font-size="14" fill="#4b5a6b" text-anchor="start">Simple pages that move no layers about are painted and copied by the processor alone, which is quicker for them. Without a GPU driver, every page is.</text>
+</svg>
