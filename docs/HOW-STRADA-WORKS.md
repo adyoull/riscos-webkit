@@ -3,7 +3,7 @@
 Strada is WebKit (WebKitGTK 2.54.3) on RISC OS. These drawings show its three
 tasks, what's inside the program, the JITs, how pages and video reach the
 screen, what runs on which core, and how it is built and started. They
-describe build 0.0.0.390.
+describe build 0.0.0.392.
 
 The pictures are made by [`diagrams/make-diagrams.py`](diagrams/make-diagrams.py):
 change the text there, run it and commit what it writes.
@@ -147,7 +147,7 @@ reason to move. What makes the next move easier:
 ## Video
 
 Each machine has its own way round the page. On the ARMX6 Strada asks sites for 540 lines at most, so that it keeps up; `Strada$VideoMax` changes that.
-Hidden tabs give back their part of the graphics memory after 5 seconds, or at once if it runs short.
+Hidden tabs give back their part of the graphics memory after 5 seconds, or at once if it runs short. If there is no room for a page's next frame, it is asked for again, up to 120 times.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/video-dark.svg">

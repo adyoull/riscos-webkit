@@ -84,8 +84,19 @@ ARMX6 (i.MX6).
 | **For sound** | SharedSound, StreamManager and SharedSoundBuffer |
 | **For hardware video** | VideoOverlay on a Pi; `!VPUFirmware`, from the Reel package, on an ARMX6 |
 
-Tabs share one page task and the machine's 32-bit addresses. Three busy pages and
-a playing video are about as much as there's room for.
+### Known limit: about three busy tabs
+
+Tabs share one page task, and every program shares the machine's 4 GB of
+addresses, which run out before the memory does. In testing (0.0.0.392, 25 Dec
+2026) with Wikipedia, the BBC, the Guardian and a YouTube video open at once:
+
+- **ARMX6:** all four tabs worked, in one run.
+- **Raspberry Pi 4:** all four worked in one run of two. In the other the page
+  task ran out of addresses as YouTube loaded, and all four tabs stopped. The
+  browser itself carried on, and **Try again** on each tab loads its page again.
+
+So keep to two or three busy pages, and close other large programs before a video.
+Giving each page a task and memory of its own is being worked on.
 
 ## How fast it is
 
