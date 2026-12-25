@@ -33,7 +33,7 @@ module_base:
         .word   flags - module_base
 
 title:  .asciz  "StradaIPC"
-help:   .asciz  "StradaIPC\t0.02 (17 Dec 2026) Strada's tasks: video frames and waking"
+help:   .asciz  "StradaIPC\t0.03 (25 Dec 2026) Strada's tasks: video frames and waking"
         .balign 4
 flags:  .word   1                               @ 32-bit compatible
 

@@ -188,6 +188,10 @@ static void update_any_pending(void)
     g.any_pending = any;
 }
 
+#ifdef SIPC_TEST
+void sipc_test_waits(void); /* test/host.c */
+#endif
+
 /* Buffers taken off screen become free once a vsync has passed; a queued
  * buffer is shown if nothing has been shown since the last vsync. */
 static void service(channel_t *c, uint32_t now)
@@ -197,8 +201,12 @@ static void service(channel_t *c, uint32_t now)
             c->buffers[i].state = B_FREE;
     if (c->pending < 0 || !c->shown)
         return;
-    if (c->flipped && c->last_flip == now)
+    if (c->flipped && c->last_flip == now) {
+#ifdef SIPC_TEST
+        sipc_test_waits();
+#endif
         return; /* one new buffer a vsync */
+    }
     uint32_t r[10] = { (uint32_t)c->id, (uint32_t)c->pending };
     if (swi(g.display_swi, r)) {
         /* the overlay has gone (a mode change): the browser task finds
@@ -218,6 +226,23 @@ static void service(channel_t *c, uint32_t now)
     c->last_flip = now;
     c->flipped = 1;
     c->flips++;
+}
+
+/* Off screen: a waiting frame is dropped, and the one shown is free after
+ * the next vsync. */
+static void hide(channel_t *c)
+{
+    uint32_t now = vsync_count();
+    c->shown = 0;
+    if (c->pending >= 0) {
+        c->buffers[c->pending].state = B_FREE;
+        c->pending = -1;
+    }
+    if (c->showing >= 0) {
+        c->buffers[c->showing].state = B_RETIRING;
+        c->buffers[c->showing].off_at = now;
+        c->showing = -1;
+    }
 }
 
 static void clear_channel(channel_t *c)
@@ -248,11 +273,11 @@ static int above_application_space(uint32_t address)
 static int planes_reachable(channel_t *c)
 {
     int task = current_task();
-    if (c->checked_task == task)
+    if (task && c->checked_task == task) /* 0: the Wimp couldn't say, so checked each time */
         return 1;
     for (int b = 0; b < c->count; b++) {
         for (int p = 0; p < 3; p++) {
-            uint32_t rows = p ? (uint32_t)c->height / 2 : (uint32_t)c->height;
+            uint32_t rows = p ? ((uint32_t)c->height + 1) / 2 : (uint32_t)c->height;
             uint32_t start = c->buffers[b].planes[p * 2];
             uint32_t end = start + rows * c->buffers[b].planes[p * 2 + 1];
             uint32_t r[10] = { 24, start, end };
@@ -286,6 +311,8 @@ static int find_display_swi(void)
 
 static pollword_t *poll_word(int task, int make)
 {
+    if (!task)
+        return 0; /* an unused slot's task: not anybody's word */
     pollword_t *spare = 0;
     for (int i = 0; i < MAX_TASKS; i++) {
         if (g.words[i].task == task)
@@ -352,21 +379,12 @@ const error_t *sipc_swi(int number, uint32_t *r)
     case 2: { /* OverlayState */
         if (!(c = channel(r[0])))
             return &err_channel;
-        uint32_t now = vsync_count();
-        if (!r[1]) {
-            c->shown = 0;
-            if (c->pending >= 0) {
-                c->buffers[c->pending].state = B_FREE;
-                c->pending = -1;
-            }
-            if (c->showing >= 0) {
-                c->buffers[c->showing].state = B_RETIRING;
-                c->buffers[c->showing].off_at = now;
-                c->showing = -1;
-            }
-        } else {
+        if (!r[1])
+            hide(c);
+        else {
+            uint32_t now = vsync_count();
             int current = (int)r[2];
-            if (current >= c->count)
+            if (current < -1 || current >= c->count)
                 return &err_args;
             c->shown = 1;
             /* the caller showed `current` itself: every other buffer it
@@ -423,7 +441,6 @@ const error_t *sipc_swi(int number, uint32_t *r)
         int b = (int)r[1];
         if (c->buffers[b].state != B_WRITING)
             return &err_args;
-        uint32_t now = vsync_count();
         if (!c->shown) {
             c->buffers[b].state = B_FREE;
             c->hidden_drops++;
@@ -437,7 +454,11 @@ const error_t *sipc_swi(int number, uint32_t *r)
         c->buffers[b].state = B_PENDING;
         c->pending = b;
         c->queued++;
-        service(c, now);
+        /* before the clock is read: a vsync from here on asks for the
+           callback, if this frame turns out to have to wait. (Set after,
+           a vsync in between was missed, and the frame a vsync late.) */
+        g.any_pending = 1;
+        service(c, vsync_count());
         update_any_pending();
         r[0] = 1;
         return 0;
@@ -450,6 +471,8 @@ const error_t *sipc_swi(int number, uint32_t *r)
         return 0;
     case 6: { /* PollWord */
         int task = r[0] ? (int)r[0] : current_task();
+        if (!task)
+            return &err_args;
         pollword_t *w = poll_word(task, 1);
         if (!w)
             return &err_full;
@@ -564,21 +587,6 @@ const error_t *sipc_final(void)
 }
 
 /* ---- services ---- */
-
-static void hide(channel_t *c)
-{
-    uint32_t now = vsync_count();
-    c->shown = 0;
-    if (c->pending >= 0) {
-        c->buffers[c->pending].state = B_FREE;
-        c->pending = -1;
-    }
-    if (c->showing >= 0) {
-        c->buffers[c->showing].state = B_RETIRING;
-        c->buffers[c->showing].off_at = now;
-        c->showing = -1;
-    }
-}
 
 void sipc_service(int service_number, int task, int r0)
 {
