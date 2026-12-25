@@ -57,8 +57,9 @@ worked around in the program or SDL today. Ordered by how much they hurt.
 `pthread_mutex_timedlock` would be small, self-contained additions.
 
 (`sched_get_priority_min`/`max` were on this list via riscos-mesa's OpenAL
-port; added in 5.0.1. The scheduler still has no real-time policies:
-`pthread_setschedparam` refuses them with ENOTSUP.)
+port; added in 5.0.1. From 5.0.3.15, with MWC 1.17, priorities and the
+real-time policies work for threads on worker cores; without it
+`pthread_setschedparam` still refuses the policies with ENOTSUP.)
 
 ## 6. Small things in the merged code
 

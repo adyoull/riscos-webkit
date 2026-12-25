@@ -151,10 +151,12 @@ fenv_src = \
 	fenv/feenablxcpt.c \
 	fenv/fegetenv.c \
 	fenv/fegetexcept.c \
+	fenv/fegetexcptflg.c \
 	fenv/fegetround.c \
 	fenv/feholdexcpt.c \
 	fenv/fesetenv.c \
 	fenv/fesetround.c \
+	fenv/feupdateenv.c \
 	fenv/fraiseexcpt.c \
 	fenv/fsetexcptflg.c \
 	fenv/ftestexcept.c
@@ -842,6 +844,7 @@ if UNIXLIB_BUILDING_SCL
 signal_src =
 else
 signal_src = \
+	signal/align.c \
 	signal/init.c \
 	signal/kill.c \
 	signal/killpg.c \
@@ -1587,7 +1590,7 @@ unixlib_asm_deps = $(top_srcdir)/incl-local/internal/asm_dec.s \
 unixlib_asm_objs = $(patsubst %.s,%.lo,$(notdir $(filter %.s,$(libunixlib_la_SOURCES))))
 $(unixlib_asm_objs) crt0.o gcrt0.o sul.o pthticker.o: $(unixlib_asm_deps)
 
-libunixlib_la_LDFLAGS = -Wc,-lgcc_s -Wc,-nostdlib -version-info 21:1:16 -Wl,--version-script -Wl,$(top_srcdir)/vscript
+libunixlib_la_LDFLAGS = -Wc,-lgcc_s -Wc,-nostdlib -version-info 23:2:18 -Wl,--version-script -Wl,$(top_srcdir)/vscript
 
 libm_la_SOURCES = libm-support/libm.c
 

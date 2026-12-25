@@ -1,112 +1,50 @@
 # riscos-unixlib-web
 
-An experimental copy of riscos-unixlib for porting a modern web browser
-engine (WebKit) to RISC OS. The plan for the browser is in the project's
-web browser notes; this file covers only the library.
+The UnixLib that Strada, the WebKit browser for RISC OS, is linked with: a
+copy of [riscos-unixlib](https://github.com/adyoull/riscos-unixlib) with what a
+browser engine needs beyond it. This file covers only what's different here.
+
+**Now: 5.0.3.18-rc1-web78** (25 December 2026), on riscos-unixlib 5.0.3.18-rc1.
 
 ## Why a separate library
 
-- **The browser needs fixes that riscos-unixlib withdrew.** riscos-unixlib
-  5.0.3.4-rc1 adopted Rob Heaton's fixes from riscos-gcc16 and was rolled
-  back on 2026-10-11, before it ran on RISC OS. A user reported that
-  programs built with riscos-gcc16's own UnixLib made running programs
-  abort until the machine locked up. That library is shared, built with
-  GCC 16 and changes SharedUnixLibrary, so the cause may lie elsewhere, but
-  nothing from it ships in riscos-unixlib until that's known.
-- **WebKit depends on exactly those fixes:** it sizes its thread pools from
-  `sysconf(_SC_NPROCESSORS_ONLN)` (2048 before C2), and leans on
-  `pthread_once`/`std::call_once`, timed condition waits, semaphores and
-  C++ static destructors.
-- **It also needs things no other port needs** (below). Trying them here
-  keeps every released program on the tested library.
+- **Some of it is only right for a program like Strada:** three large tasks that
+  share code and memory, on machines where addresses run out before memory does.
+- **New work is tried here first.** What proves itself and is useful to other
+  programs goes back to riscos-unixlib; much already has (below).
+- Released programs keep to the tested library.
 
 ## Rules
 
-- **Private.** The repository isn't published: if it goes on GitHub at all,
-  it's a private repository. No releases, forum posts or public links.
-- **Not in riscos-crossdev.** Nothing from here goes into riscos-crossdev's
-  toolchain, devkit, sysroot or releases, and no handoffs go there about
-  it. `make install` (and `INSTALL=yes build/build-unixlib.sh`) refuse,
-  because they would copy the library into a toolchain. riscos-crossdev
-  keeps riscos-unixlib's released library.
-- Linked **statically into the browser only**, from this repo's build
-  folder (`-L`). Never installed in a toolchain, never shipped as a shared
-  library, never used by other ports.
-- **SharedUnixLibrary is not changed**; module work goes in PThreadTicker,
-  as in riscos-unixlib.
-- Versions are `5.0.3.4-webN`, tags `v5.0.3.4-webN`. Not a release of
-  riscos-unixlib.
-- Same working rules as riscos-unixlib (docs/MAINTAINING.md): one change
-  per commit, CHANGELOG entry, `make patches`, `make check`, host test or
-  Pi test for each change.
-- **A change goes back to riscos-unixlib** (by handoff, through its normal
-  review and Pi tests) once it has proved itself in the browser and is
-  useful to other programs. Browser-only experiments stay here.
-- Keep it close to riscos-unixlib: when riscos-unixlib moves on, merge it
-  in rather than letting the two drift.
+- **Private.** No releases, forum posts or public links.
+- **Linked statically into the browser only**, from this repository's build
+  folder. Never installed in a toolchain (`make install` refuses), never in
+  riscos-crossdev, never a shared library.
+- **SharedUnixLibrary is not changed.**
+- **Versions** are riscos-unixlib's version, then `-webN`, such as
+  `5.0.3.18-rc1-web78`. Tags are the same with a `v`. The branch is `mwc`.
+- One change per commit, a CHANGELOG entry, `make patches`, `make check`, and a
+  test, as docs/MAINTAINING.md says.
+- Keep it close to riscos-unixlib: merge each release or candidate as it comes.
+  Where theirs does the same job, take theirs.
 
-## 5.0.3.4-web1: what's in it
+## What only this copy has
 
-The code of riscos-unixlib 5.0.3.4-rc1 (tag `v5.0.3.4-rc1` there, commit
-`bf6eaab`), unchanged. Its history is kept, so every change can be read and
-reverted on its own. Details and evidence: MODIFICATIONS.md and CHANGELOG.md.
-
-| Id | Change | Why the browser cares |
+| Part | What it does | Where |
 |---|---|---|
-| C2 | `sysconf` names after `_SC_PAGE_SIZE` get their own values; one processor; `_SC_PHYS_PAGES` | WTF/JSC size thread pools and GC heaps from these |
-| P3 | `pthread_once` per object, no global hold | `std::call_once`, lazily made singletons everywhere |
-| P4 | `pthread_cond_timedwait` exact, wrap-safe deadlines | WTF's ParkingLot, run loops and timers |
-| P5 | Semaphores block; `sem_timedwait` works | thread suspension for the JS garbage collector (see W3) |
-| I1 | `.fini_array` run at exit | C++ static destructors |
-| C1 | DDEUtils prefix measured correctly | start-up from a build environment |
-| K11, A4 | fork/vfork child fixes | not used by the browser; kept to stay identical to rc1 |
-| C3, C4 | `scanf` length modifiers; `fread`/`fwrite` after short transfers | general correctness |
+| Memory of the task's own | Anonymous `mmap`, thread stacks and mapped files come from "<task> mmap" areas that go when the task ends, not ARMEABISupport's. A new area asks for less if 48 MB of addresses can't be had (web76) | `sys/mman-armeabi.c`, `sys/mman-pmp.c`, `pthread/ownstack.c` |
+| Shared memory of its own | "UnixLib shared memory": the same address in every task, freed with its last user | `sys/shm-own.c` |
+| Smaller heap areas | Further areas of the heap take 32 MB of addresses, not 128 (web75). When none can be made, `malloc` uses the mmap areas (web76) | `sys/brk.c`, `stdlib/alloc.c` |
+| Stacks mapped in full | Needed for Thumb-2 code (below) | `pthread/stackcommit.c` |
+| Unaligned access repaired | On the ARMX6, which traps it, the access is done a byte at a time and the program carries on. Each place is listed at exit (web58) | `signal/align.c` |
+| Split program | Code may be above the application space, in a dynamic area the tasks share | `sys/_syslib.s`, `unix/unix.c` |
+| Sockets moved between tasks | `__unixlib_socket_release`, `__unixlib_socket_adopt` | `netlib/socketxfer.c` |
+| Work at the very end | `__unixlib_at_any_exit`, and `__ul_last_exit` (web78): called however the program ends, for what RISC OS doesn't tie to a program | `unix/unix.c`, `sys/brk.c` |
 
-**Testing it is also the test of rc1.** The Pi tests from rc1 (`Once`,
-`TimedWait`, `FiniArray`, `VforkHeap`, `scanf`) are in UnixLibTests.zip. If
-they pass and programs linked with this library behave, that is evidence
-for riscos-unixlib about the withdrawn fixes.
-
-## Planned (W numbers)
-
-Each in its own commit, generic (nothing WebKit-specific in UnixLib), with
-host tests. Order follows what the engine needs first.
-
-- **W1. Thread stacks. Done (Unreleased):** `__unixlib_commit_range`,
-  `__unixlib_stack_commit`, `__unixlib_commit_stacks` (stackcommit.c),
-  after the Pi showed Thumb-2 stores to never-used stack pages stop the
-  program. Was planned as: Larger default `pthread` stacks (JavaScriptCore
-  wants about 1 MB; settable with `pthread_attr_setstacksize`, honoured up
-  to a limit), each touched once when the thread is made so a fault from an
-  SVC-mode store can't be lost (riscos-gcc16 report 07; riscos-unixlib R2).
-- **W2. `socketpair (AF_UNIX, SOCK_STREAM|SOCK_SEQPACKET)` within one
-  program**, including `sendmsg`/`recvmsg` with `SCM_RIGHTS` (passing a
-  descriptor within one program = duplicating it). WebKit's processes run
-  as threads of one program, and its Unix IPC then works almost unchanged.
-  Readiness through `poll` and GLib's main loop, waking with the existing
-  eventfd machinery.
-- **W3. Thread suspend/resume. Done (Unreleased):** the scheduler fix
-  in `pthread/context.c` makes the existing `pthread_suspend_thread` /
-  `pthread_resume_thread` / `pthread_get_thread_registers` work. Was
-  planned as: through PThreadTicker (an internal call
-  that takes a thread off and back onto the run queue, and reads its saved
-  registers), for JavaScriptCore's conservative stack scan. Replaces the
-  signal-plus-semaphore route WTF uses on Linux.
-- **W4. `memfd_create` and `MAP_SHARED` of it** within one program, for
-  WebKit's shared memory (`SharedMemory`, `ShareableBitmap`): the same
-  pages, mapped as often as asked.
-- **W5. Small gaps found while building** (so far: `mkdtemp`): `getrandom`, `madvise` (advice
-  only), `posix_memalign` limits, `pthread_setname_np`, `sched_getaffinity`
-  (one CPU), and whatever the WebKit configure and link steps report.
-- **W7. Moving a socket to another Wimp task. Done (Unreleased):**
-  `__unixlib_socket_release` / `__unixlib_socket_adopt`
-  (netlib/socketxfer.c). The browser's processes are separate Wimp tasks
-  (decided 2026-10-22, replacing W2 and W4's "processes as threads"):
-  WebKit's IPC over loopback `socketpair`, socket handles passed instead
-  of SCM_RIGHTS, shared memory as ARMEABISupport shm handles (already
-  global). Pi test TaskIPC.
-- **Later, for the JIT: W6.** `mmap`/`mprotect` with `PROT_EXEC`, followed
-  by `OS_SynchroniseCodeAreas` on the changed range.
+First made here, and now in riscos-unixlib: thread suspend and resume for the
+garbage collector, giving a thread its VFP registers back after a Wimp poll, the
+profiler, thread names in !Cores, a register block for each program's faults
+(P172), and `poll` and `select` keeping time on worker cores (P179).
 
 ## Thumb-2 (for the JIT)
 
@@ -123,10 +61,10 @@ Reading the code suggests that may be enough:
   *environment* handler (`abort-asm.s`, installed with
   OS_ChangeEnvironment 3), and returns the same way, restoring the SPSR.
 
-`tests/riscos/thumbtest.c` (ThumbTest.zip) checks all of this on the Pi.
-If Thumb-2 aborts turn out not to reach ARMEABISupport, the fix belongs
-here: UnixLib's abort handler maps the page for a Thumb abort in a
-known stack and retries (or stacks are fully mapped when made, W1).
+`tests/riscos/thumbtest.c` (ThumbTest.zip) checks this on the Pi. It showed
+that a Thumb-2 store to a stack page never used before stops the program, so
+stacks are mapped in full when they're made (W1). Strada's JIT has run this way
+since November 2026.
 
 ## December 2026: Strada on several cores (web42 to web55)
 
@@ -173,9 +111,39 @@ Lessons for a program using this library on several cores:
   (Octane's Splay ranged 2,151 to 5,710 on near-identical builds), so
   compare several runs, not one.
 
+## Since then: web56 to web78
+
+| web | riscos-unixlib | What it brought Strada |
+|---|---|---|
+| web56-57 | 5.0.3.14-rc1, rc14 | Joins of threads MWC has already ended |
+| web58 | rc14 | **The ARMX6:** unaligned accesses repaired |
+| web59-62 | 5.0.3.15-rc1 to rc7 | Sleeps as timed waits; the December audit's fixes; workers don't sleep holding the big lock |
+| web65 | 5.0.3.15-rc9 | Thread priorities on worker cores (MWC 1.17) |
+| web67-69 | 5.0.3.15-rc10, 5.0.3.16 | Rounding and `vasprintf` fixes; a thread that carries on from a fault keeps its registers |
+| web70-71 | 5.0.3.16, 5.0.3.17-rc2 | Each program's own fault register block; core 0 gets the big lock first |
+| web72-74 | 5.0.3.17 | Mutexes of zeros; `poll` keeps time on worker cores |
+| web75-76 | 5.0.3.17 | **Addresses:** smaller areas, so four busy tabs fit on a Pi 4 |
+| web77 | 5.0.3.18-rc1 | A fault on another core is always reported |
+| web78 | 5.0.3.18-rc1 | `__ul_last_exit`: sound streams closed however a page task ends |
+
+## How it began: 5.0.3.4-web1
+
+It started from riscos-unixlib 5.0.3.4-rc1, whose fixes riscos-unixlib had taken
+back for a time and the browser needed. They have long been in both.
+
+| Id | Change | Why the browser cares |
+|---|---|---|
+| C2 | `sysconf` names after `_SC_PAGE_SIZE` get their own values; one processor; `_SC_PHYS_PAGES` | WTF/JSC size thread pools and GC heaps from these |
+| P3 | `pthread_once` per object, no global hold | `std::call_once`, lazily made singletons everywhere |
+| P4 | `pthread_cond_timedwait` exact, wrap-safe deadlines | WTF's ParkingLot, run loops and timers |
+| P5 | Semaphores block; `sem_timedwait` works | thread suspension for the JS garbage collector (see W3) |
+| I1 | `.fini_array` run at exit | C++ static destructors |
+| C1 | DDEUtils prefix measured correctly | start-up from a build environment |
+| K11, A4 | fork/vfork child fixes | not used by the browser; kept to stay identical to rc1 |
+| C3, C4 | `scanf` length modifiers; `fread`/`fwrite` after short transfers | general correctness |
+
 ## Building and testing
 
-As riscos-unixlib (docs/MAINTAINING.md): `make sources`, `make lib`,
-`make check`, `make riscos-tests`, `make release TAG=v5.0.3.4-webN`. The
-browser build points at this library's folder (`-L`), never at the
-toolchain's copy.
+As riscos-unixlib (docs/MAINTAINING.md): `make sources`, `make lib`, `make check`
+and `make riscos-tests`. Build it with GCC 10, not GCC 16. The browser's build
+finds it through `UNIXLIB_WEB`.

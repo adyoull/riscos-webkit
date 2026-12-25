@@ -89,6 +89,22 @@
                udf and a jump into the page, 10,000 times each: the
                handler's arm_pc/si_addr are right and moving arm_pc
                carries on, flags kept; signal () still resets.
+     lockfair  (P174) core 0 gets the big lock within 200 ms while a
+               thread on another core calls pread without a pause.
+     joingap   (P178) 200 joins of a thread between its look for a joiner
+               and its end; 2,000 at other moments leave no memory behind.
+     mainjoin [0-2] (P178) a join of the main thread after its
+               pthread_exit, by a thread here, on another core, and in the
+               gap.
+     zerolock  (P176) 4 threads on 4 cores take each of 20,000 calloced
+               mutexes and rwlocks, never initialised, at the same moment.
+     faultone  (P168) as faultresume, with a second thread running and
+               some handlers longer than a tick.
+     faultthreads (P168, P170) two threads fault at once, a third runs.
+               faultthreadsmwc: with a thread on another core too.
+     handlerlock (P177) a SIGSEGV handler takes and lets go of a mutex
+               that other core-0 threads are queued for.  handlerblock: it
+               waits for one, which must end the program and say why.
      faultnest (P89) a fault in the SIGSEGV handler is delivered again,
                nested, 2, 3 and 16 levels deep, and by SafeFetch's way
                (siglongjmp from the inner handler): each level carries on
@@ -97,6 +113,8 @@
      workerfault (P90, P91) uname on an aux thread; a udf and a PROT_NONE
                load on aux threads: core 0's handler gets their pc, address
                and si_code (the threads end; moving arm_pc does nothing).
+     startfault (P182) threads that fault on their first instruction on
+               another core: core 0 must report every one.
      workerresume (P92) with MWC level 14 and UnixLib$MWCFaults 1 (opt-in):
                faultresume's faults (and a
                load from &FFFFFFFC) on an aux thread, 10,000 each, handled
@@ -141,6 +159,37 @@
      popenfork (P79) popen with a pthread_atfork prepare handler that joins
                an aux thread (OpenBLAS): no abort; write-mode pipes
                closed out of order.
+     trimrace [n] (P129) an aux thread maps 6 MB and shrinks it to a
+               page with mremap (the cache's trim gives back more than
+               128 pages, letting the lock go between batches) while this core maps 4.7 MB from
+               the same cached pages and writes every page: no page of
+               this core's mapping may be taken away.  Needs
+               UnixLib$MMapCache 4 (TrimRace sets it).
+     fatalmap  (P130) writes to a PROT_NONE page of its own mapping with
+               no handler: the fatal report must name the data address,
+               UnixLib's mmap area and the page's state.  Ends the program.
+     tickersolo (P132) with UnixLib$TickerSolo 1 (TickerSolo sets it):
+               while the main thread is the only core-0 thread the ticker
+               is off; a second core-0 thread starts it (both progress);
+               it stops again when that thread ends; a condition wait on
+               core 0 woken by an aux thread still works.  (P161) Prints
+               the longest stretch of ticks with no switch, and the
+               ticker's counters for a phase that fails.
+     prio      (P162) thread priorities with MWC 1.17 (level 16): none
+               before the program's first worker thread; the range, set/get on core 0 (recorded, no effect) and on a
+               worker (through MWC), explicit and inherited priorities,
+               core 0 still round robin (15 against -16), and the split
+               between busy worker threads at 0 and -1.  (P163)
+               SCHED_FIFO/RR 1..99 folded into bands (+4, +8), an
+               attribute's 60, and nice on a worker thread.  Without level 16:
+               that nothing changes (range 0..0, only 0 accepted).
+     cbgap [aux [plain|counter|swi|clock]] (P161) main and a second
+               core-0 thread spin (AUX threads on other cores): the
+               ticks, callbacks and switches, and the longest run of
+               ticks with no switch.  With no last word, main reads
+               CLOCK_MONOTONIC for 4 s; with one, it spins for 200 ticks
+               doing nothing, reading the counter, OS_ReadMonotonicTime
+               or CLOCK_MONOTONIC.  A diagnosis aid.
      pmprace   (P78) 2 aux threads mprotect, and MAP_FIXED, the same
                pages at the same moment: every call succeeds, zeros after.
      eprintf   (P76) fprintf to an unbuffered file: return values, %n,
@@ -1637,6 +1686,736 @@ closedown_mode (void)
   return bad;
 }
 
+/* 2026 (P117): pread and pwrite leave the position remembered, not set
+   back at once.  The position other calls see must be unchanged:
+   read after preads, lseek SEEK_CUR, a dup's position, write after
+   pwrite, the end of file, a position past the end.  Then 2,000 preads
+   of 512 bytes on another core, timed (each SWI there waits for core 0).  */
+static int pr_fd;
+static long long pr_us;
+
+static void *
+pr_worker (void *arg)
+{
+  (void) arg;
+  char buf[512];
+  long bad = 0;
+  long long t0 = now_ns ();
+  for (int i = 0; i < 2000; i++)
+    {
+      off_t off = (off_t) ((i * 7919) % 120) * 512;
+      if (pread (pr_fd, buf, 512, off) != 512
+	  || buf[0] != (char) (off / 512) || buf[511] != (char) (off / 512))
+	bad++;
+    }
+  pr_us = (now_ns () - t0) / 1000;
+  return (void *) bad;
+}
+
+static int
+preadmix_mode (void)
+{
+  int bad = 0;
+  const char *name = "<Wimp$ScrapDir>.ULPreadMix";
+  int fd = open (name, O_RDWR | O_CREAT | O_TRUNC, 0644);
+  if (fd < 0)
+    {
+      printf ("WRONG: can't open %s\nFAIL\n", name);
+      return 1;
+    }
+  char blk[512], buf[512];
+  for (int i = 0; i < 128; i++)
+    {
+      memset (blk, i, sizeof blk);
+      write (fd, blk, sizeof blk);
+    }
+  lseek (fd, 1000, SEEK_SET);
+  for (int i = 0; i < 50; i++)
+    pread (fd, buf, 100, 5000 + i * 300);
+#define PCHK(c, what) do { if (!(c)) { printf ("WRONG: %s\n", what); bad++; } } while (0)
+  PCHK (lseek (fd, 0, SEEK_CUR) == 1000, "lseek SEEK_CUR after preads");
+  PCHK (read (fd, buf, 24) == 24 && buf[0] == 1 && buf[23] == 1,
+	"read after preads continues at 1000");
+  int fd2 = dup (fd);
+  pread (fd2, buf, 10, 0);
+  PCHK (lseek (fd2, 0, SEEK_CUR) == 1024, "a dup's position after its pread");
+  PCHK (pwrite (fd, "ABCD", 4, 64) == 4, "pwrite");
+  PCHK (write (fd, "WXYZ", 4) == 4, "write after pwrite");
+  PCHK (pread (fd, buf, 4, 1024) == 4 && memcmp (buf, "WXYZ", 4) == 0,
+	"write went to the position (1024)");
+  PCHK (pread (fd, buf, 4, 64) == 4 && memcmp (buf, "ABCD", 4) == 0,
+	"pwrite went to 64");
+  lseek (fd, 0, SEEK_END);
+  pread (fd, buf, 10, 0);
+  PCHK (read (fd, buf, 10) == 0, "read at the end after a pread: end of file");
+  lseek (fd, 70000, SEEK_SET);
+  pread (fd, buf, 10, 100);
+  PCHK (read (fd, buf, 10) == 0, "read past the end after a pread: end of file");
+  PCHK (write (fd, "Q", 1) == 1, "write past the end after a pread");
+  PCHK (pread (fd, buf, 1, 70000) == 1 && buf[0] == 'Q', "it went to 70000");
+  PCHK (pread (fd, buf, 1, 66000) == 1 && buf[0] == 0, "the gap is zeros");
+  close (fd2);
+  /* Timing on another core.  */
+  lseek (fd, 0, SEEK_SET);
+  for (int i = 0; i < 128; i++)
+    {
+      memset (blk, i, sizeof blk);
+      write (fd, blk, sizeof blk);
+    }
+  pr_fd = fd;
+  pthread_t t;
+  void *res;
+  make (&t, pr_worker, NULL);
+  pthread_join (t, &res);
+  printf ("preadmix: 2000 preads of 512 bytes on another core: %lld us"
+	  " (%lld us each); %ld wrong\n", pr_us, pr_us / 2000, (long) res);
+  if (res != NULL)
+    bad++;
+  close (fd);
+  remove (name);
+  printf ("%s\n", bad ? "FAIL" : "PASS");
+  return bad;
+}
+
+/* 2026 (P122): on another core, lseek only remembers the position and
+   read reads at it (OS_GBPB 3), and a read into memory UnixLib knows
+   isn't a stack (an anonymous mmap, the heap) doesn't ask ARMEABISupport
+   (Multicore, 15 Dec: four SWIs to core 0 per lseek + read, now one).
+   The positions every other call sees must be as before: checked on the
+   aux thread, with a read-only and a read/write descriptor, then
+   lseek + read of 4 KB at scattered places for 2 s, into an anonymous
+   mmap and into a stack buffer, every byte checked.  */
+#define LR_SZ (256 * 1024)
+static const char *lr_name = "<Wimp$ScrapDir>.ULLseekRead";
+static long lr_reads_map, lr_reads_stack;
+
+static unsigned char
+lr_byte (unsigned pos)
+{
+  return (unsigned char) (pos * 13 + (pos >> 9));
+}
+
+static void *
+lr_worker (void *arg)
+{
+  (void) arg;
+  long bad = 0;
+  char b[64];
+#define LCHK(c, what) do { if (!(c)) { printf ("WRONG: %s\n", what); bad++; } } while (0)
+  /* Read-only.  */
+  int fd = open (lr_name, O_RDONLY);
+  LCHK (fd >= 0, "open read-only");
+  LCHK (lseek (fd, 1000, SEEK_SET) == 1000, "lseek 1000");
+  LCHK (lseek (fd, 0, SEEK_CUR) == 1000, "SEEK_CUR after lseek");
+  LCHK (read (fd, b, 10) == 10 && (unsigned char) b[0] == lr_byte (1000)
+	&& (unsigned char) b[9] == lr_byte (1009), "read at 1000");
+  LCHK (read (fd, b, 10) == 10 && (unsigned char) b[0] == lr_byte (1010),
+	"next read continues at 1010");
+  LCHK (lseek (fd, 0, SEEK_CUR) == 1020, "SEEK_CUR after reads");
+  LCHK (lseek (fd, 5, SEEK_CUR) == 1025, "SEEK_CUR +5");
+  LCHK (read (fd, b, 1) == 1 && (unsigned char) b[0] == lr_byte (1025),
+	"read after SEEK_CUR");
+  LCHK (lseek (fd, -10, SEEK_END) == LR_SZ - 10, "SEEK_END - 10");
+  LCHK (read (fd, b, 64) == 10 && (unsigned char) b[0] == lr_byte (LR_SZ - 10),
+	"short read at the end");
+  LCHK (read (fd, b, 64) == 0, "then end of file");
+  LCHK (lseek (fd, LR_SZ + 5000, SEEK_SET) == LR_SZ + 5000, "lseek past the end");
+  LCHK (read (fd, b, 10) == 0, "read past the end: end of file");
+  LCHK (lseek (fd, 0, SEEK_CUR) == LR_SZ + 5000, "still past the end");
+  LCHK (lseek (fd, LR_SZ, SEEK_SET) == LR_SZ && read (fd, b, 10) == 0,
+	"read at the end: end of file");
+  LCHK (lseek (fd, 7, SEEK_SET) == 7 && pread (fd, b, 4, 2000) == 4
+	&& (unsigned char) b[0] == lr_byte (2000), "pread after lseek");
+  LCHK (read (fd, b, 2) == 2 && (unsigned char) b[0] == lr_byte (7),
+	"read after pread continues at 7");
+  int fd2 = dup (fd);
+  LCHK (lseek (fd2, 3000, SEEK_SET) == 3000 && lseek (fd, 0, SEEK_CUR) == 3000,
+	"a dup shares the position");
+  close (fd2);
+  close (fd);
+  /* Read/write: past the end is only remembered; a write there fills
+     the gap with zeros.  */
+  fd = open (lr_name, O_RDWR);
+  LCHK (fd >= 0, "open read/write");
+  LCHK (lseek (fd, LR_SZ + 100, SEEK_SET) == LR_SZ + 100 && read (fd, b, 4) == 0,
+	"read/write: read past the end: end of file");
+  struct stat st;
+  LCHK (fstat (fd, &st) == 0 && st.st_size == LR_SZ, "not extended by it");
+  LCHK (lseek (fd, 500, SEEK_SET) == 500 && write (fd, "WXYZ", 4) == 4,
+	"write after lseek");
+  LCHK (lseek (fd, 0, SEEK_CUR) == 504, "position after the write");
+  LCHK (lseek (fd, 498, SEEK_SET) == 498 && read (fd, b, 8) == 8
+	&& memcmp (b + 2, "WXYZ", 4) == 0 && (unsigned char) b[0] == lr_byte (498)
+	&& (unsigned char) b[7] == lr_byte (505), "read back around it");
+  LCHK (lseek (fd, LR_SZ + 100, SEEK_SET) == LR_SZ + 100 && write (fd, "Q", 1) == 1,
+	"write past the end");
+  LCHK (fstat (fd, &st) == 0 && st.st_size == LR_SZ + 101, "extended to it");
+  LCHK (lseek (fd, LR_SZ + 50, SEEK_SET) == LR_SZ + 50 && read (fd, b, 51) == 51
+	&& b[0] == 0 && b[49] == 0 && b[50] == 'Q', "the gap is zeros");
+  LCHK (ftruncate (fd, LR_SZ) == 0, "truncate back");
+  LCHK (lseek (fd, 500, SEEK_SET) == 500, "lseek 500");
+  {
+    char put[4] = { (char) lr_byte (500), (char) lr_byte (501),
+		    (char) lr_byte (502), (char) lr_byte (503) };
+    LCHK (write (fd, put, 4) == 4, "put the bytes back");
+  }
+  close (fd);
+  /* lseek + read for 2 s each, into an anonymous mmap, then a stack
+     buffer.  */
+  fd = open (lr_name, O_RDONLY);
+  unsigned char *map = mmap (0, 4096, PROT_READ | PROT_WRITE,
+			     MAP_PRIVATE | MAP_ANON, -1, 0);
+  unsigned char stk[4096];
+  for (int which = 0; which < 2; which++)
+    {
+      unsigned char *buf = which ? stk : map;
+      long n = 0;
+      unsigned pos = 0;
+      long long t0 = now_ns ();
+      while (now_ns () - t0 < 2000000000LL)
+	{
+	  pos = (pos + 7 * 4096 + 123) % (LR_SZ - 4096);
+	  if (lseek (fd, pos, SEEK_SET) != (off_t) pos
+	      || read (fd, buf, 4096) != 4096)
+	    {
+	      bad++;
+	      continue;
+	    }
+	  for (int i = 0; i < 4096; i += 97)
+	    if (buf[i] != lr_byte (pos + i))
+	      {
+		bad++;
+		break;
+	      }
+	  n++;
+	}
+      if (which)
+	lr_reads_stack = n;
+      else
+	lr_reads_map = n;
+    }
+  munmap (map, 4096);
+  close (fd);
+  return (void *) bad;
+}
+
+static int
+lseekread_mode (void)
+{
+  FILE *f = fopen (lr_name, "wb");
+  if (f == NULL)
+    {
+      printf ("WRONG: can't make %s\nFAIL\n", lr_name);
+      return 1;
+    }
+  for (unsigned i = 0; i < LR_SZ; i++)
+    fputc (lr_byte (i), f);
+  fclose (f);
+  pthread_t t;
+  void *res = (void *) 1;
+  if (make (&t, lr_worker, NULL) == 0)
+    pthread_join (t, &res);
+  remove (lr_name);
+  printf ("lseekread: on another core, lseek + read of 4 KB in 2 s: %ld into"
+	  " an mmap, %ld into a stack buffer; %ld wrong\n", lr_reads_map,
+	  lr_reads_stack, (long) res);
+  printf ("%s\n", res ? "FAIL" : "PASS");
+  return res != NULL;
+}
+
+/* (P174, from Multicore) lockfair: a thread on another core calls pread
+   (4 KB, then 64 KB) again and again, while core 0 asks for the big lock
+   every millisecond or so (pread of 1 byte).  Core 0's longest wait for a
+   call must be under 200 ms (a task window takes up to about 90 itself).  Before, it could wait until the reads
+   stopped.  The reads stop by themselves after 3 s, or the seconds given
+   as an argument (to kill the thread meanwhile with *MWCKill: core 0 must
+   carry on).  */
+static volatile int lf_stop;
+static volatile long lf_reads;
+static int lf_fd, lf_size;
+static long long lf_ns = 2500000000LL;
+
+static void *
+lf_worker (void *arg)
+{
+  static char buf[65536];
+  long long t0 = now_ns ();
+  unsigned pos = 0;
+  long bad = 0;
+  while (!lf_stop && now_ns () - t0 < lf_ns + 500000000LL)
+    {
+      if (pread (lf_fd, buf, lf_size, pos) != lf_size)
+	bad++;
+      pos = (pos + lf_size) & (LR_SZ - 65536 - 1);
+      lf_reads++;
+    }
+  return (void *) bad;
+}
+
+static int
+lockfair_mode (void)
+{
+  static const int sizes[2] = { 4096, 65536 };
+  int bad = 0;
+  FILE *f = fopen (lr_name, "wb");
+  if (f == NULL)
+    {
+      printf ("WRONG: can't make %s\nFAIL\n", lr_name);
+      return 1;
+    }
+  for (unsigned i = 0; i < LR_SZ; i++)
+    fputc (lr_byte (i), f);
+  fclose (f);
+  lf_fd = open (lr_name, O_RDONLY);
+  for (int k = 0; k < 2; k++)
+    {
+      lf_size = sizes[k];
+      lf_stop = 0;
+      lf_reads = 0;
+      pthread_t t;
+      void *res = (void *) 1;
+      if (make (&t, lf_worker, NULL) != 0)
+	{
+	  printf ("WRONG: no thread\n");
+	  bad++;
+	  break;
+	}
+      long calls = 0, over = 0;
+      long long t0 = now_ns (), longest = 0, sum = 0, a, b = t0;
+      while (b - t0 < lf_ns)
+	{
+	  char c;
+	  a = now_ns ();
+	  if (pread (lf_fd, &c, 1, 5) != 1 || (unsigned char) c != lr_byte (5))
+	    bad++;
+	  b = now_ns ();
+	  calls++;
+	  sum += b - a;
+	  if (b - a > longest)
+	    longest = b - a;
+	  if (b - a > 20000000LL)
+	    over++;
+	  while (now_ns () - b < 1000000LL)
+	    ;
+	}
+      long reads = lf_reads;
+      lf_stop = 1;
+      pthread_join (t, &res);
+      printf ("lockfair: %d KB reads on another core: %ld in %lld ms; core 0:"
+	      " %ld calls, %lld us each, longest %lld us, %ld over 20 ms\n",
+	      lf_size >> 10, reads, lf_ns / 1000000, calls, sum / calls / 1000, longest / 1000,
+	      over);
+      if (res != NULL)
+	printf ("WRONG: %ld bad reads\n", (long) res), bad++;
+      if (longest > 200000000LL)
+	printf ("WRONG: core 0 was kept waiting\n"), bad++;
+      if (reads < 20)
+	printf ("WRONG: the worker hardly read\n"), bad++;
+    }
+  close (lf_fd);
+  remove (lr_name);
+  printf ("%s\n", bad ? "FAIL" : "PASS");
+  return bad != 0;
+}
+
+/* 2026: register integrity on core 0 while workers send SWIs (riscos-mesa,
+   16 Dec: 0 A.D.'s main thread on core 0 had r2 replaced by r10's value
+   between two register-only instructions, with its task pool on the
+   workers).  Core-0 threads (the main thread too), switched by UnixLib's
+   ticker, run an ARM loop that keeps r0-r12 in a known relation and checks
+   it at every step; aux threads meanwhile send SWIs to core 0 (getenv:
+   OS_ReadVarVal; lseek + read: OS_Args, OS_GBPB) as fast as they can.
+   Any register changed behind the code's back is caught, with all 13.  */
+extern int rc_spin (void);
+unsigned int rc_regs[13];
+__asm__ (".text\n"
+	 ".arm\n"
+	 ".align 2\n"
+	 ".global rc_spin\n"
+	 ".type rc_spin, %function\n"
+	 "rc_spin:\n\t"
+	 "push {r4-r11, lr}\n\t"
+	 "mov r0, #0\n\t"
+	 "mov r1, #0x01000000\n\t"
+	 "mov r2, #0x02000000\n\t"
+	 "mov r3, #0x03000000\n\t"
+	 "mov r4, #0x04000000\n\t"
+	 "mov r5, #0x05000000\n\t"
+	 "mov r6, #0x06000000\n\t"
+	 "mov r7, #0x07000000\n\t"
+	 "mov r8, #0x08000000\n\t"
+	 "mov r9, #0x09000000\n\t"
+	 "mov r10, #0x0a000000\n\t"
+	 "mov r11, #0x0b000000\n\t"
+	 "mov r12, #0x0c000000\n"
+	 "1:\n\t"
+	 "eor lr, r1, r0\n\tcmp lr, #0x01000000\n\tbne 9f\n\t"
+	 "eor lr, r2, r0\n\tcmp lr, #0x02000000\n\tbne 9f\n\t"
+	 "eor lr, r3, r0\n\tcmp lr, #0x03000000\n\tbne 9f\n\t"
+	 "eor lr, r4, r0\n\tcmp lr, #0x04000000\n\tbne 9f\n\t"
+	 "eor lr, r5, r0\n\tcmp lr, #0x05000000\n\tbne 9f\n\t"
+	 "eor lr, r6, r0\n\tcmp lr, #0x06000000\n\tbne 9f\n\t"
+	 "eor lr, r7, r0\n\tcmp lr, #0x07000000\n\tbne 9f\n\t"
+	 "eor lr, r8, r0\n\tcmp lr, #0x08000000\n\tbne 9f\n\t"
+	 "eor lr, r9, r0\n\tcmp lr, #0x09000000\n\tbne 9f\n\t"
+	 "eor lr, r10, r0\n\tcmp lr, #0x0a000000\n\tbne 9f\n\t"
+	 "eor lr, r11, r0\n\tcmp lr, #0x0b000000\n\tbne 9f\n\t"
+	 "eor lr, r12, r0\n\tcmp lr, #0x0c000000\n\tbne 9f\n\t"
+	 "add r0, r0, #1\n\tadd r1, r1, #1\n\tadd r2, r2, #1\n\t"
+	 "add r3, r3, #1\n\tadd r4, r4, #1\n\tadd r5, r5, #1\n\t"
+	 "add r6, r6, #1\n\tadd r7, r7, #1\n\tadd r8, r8, #1\n\t"
+	 "add r9, r9, #1\n\tadd r10, r10, #1\n\tadd r11, r11, #1\n\t"
+	 "add r12, r12, #1\n\t"
+	 "tst r0, #0x100000\n\t"
+	 "beq 1b\n\t"
+	 "mov r0, #0\n\t"
+	 "pop {r4-r11, pc}\n"
+	 "9:\n\t"
+	 "ldr lr, =rc_regs\n\t"
+	 "stmia lr, {r0-r12}\n\t"
+	 "mov r0, #1\n\t"
+	 "pop {r4-r11, pc}\n\t"
+	 ".ltorg\n"
+	 ".size rc_spin, .-rc_spin\n");
+
+/* The same loop for 32K steps (about 10 ms): the Wimp variant polls
+   between calls, as a game's main loop does each frame.  */
+extern int rc_spin_short (void);
+__asm__ (".text\n"
+	 ".arm\n"
+	 ".align 2\n"
+	 ".global rc_spin_short\n"
+	 ".type rc_spin_short, %function\n"
+	 "rc_spin_short:\n\t"
+	 "push {r4-r11, lr}\n\t"
+	 "mov r0, #0\n\t"
+	 "mov r1, #0x01000000\n\tmov r2, #0x02000000\n\tmov r3, #0x03000000\n\t"
+	 "mov r4, #0x04000000\n\tmov r5, #0x05000000\n\tmov r6, #0x06000000\n\t"
+	 "mov r7, #0x07000000\n\tmov r8, #0x08000000\n\tmov r9, #0x09000000\n\t"
+	 "mov r10, #0x0a000000\n\tmov r11, #0x0b000000\n\tmov r12, #0x0c000000\n"
+	 "1:\n\t"
+	 "eor lr, r1, r0\n\tcmp lr, #0x01000000\n\tbne 9f\n\t"
+	 "eor lr, r2, r0\n\tcmp lr, #0x02000000\n\tbne 9f\n\t"
+	 "eor lr, r3, r0\n\tcmp lr, #0x03000000\n\tbne 9f\n\t"
+	 "eor lr, r4, r0\n\tcmp lr, #0x04000000\n\tbne 9f\n\t"
+	 "eor lr, r5, r0\n\tcmp lr, #0x05000000\n\tbne 9f\n\t"
+	 "eor lr, r6, r0\n\tcmp lr, #0x06000000\n\tbne 9f\n\t"
+	 "eor lr, r7, r0\n\tcmp lr, #0x07000000\n\tbne 9f\n\t"
+	 "eor lr, r8, r0\n\tcmp lr, #0x08000000\n\tbne 9f\n\t"
+	 "eor lr, r9, r0\n\tcmp lr, #0x09000000\n\tbne 9f\n\t"
+	 "eor lr, r10, r0\n\tcmp lr, #0x0a000000\n\tbne 9f\n\t"
+	 "eor lr, r11, r0\n\tcmp lr, #0x0b000000\n\tbne 9f\n\t"
+	 "eor lr, r12, r0\n\tcmp lr, #0x0c000000\n\tbne 9f\n\t"
+	 "add r0, r0, #1\n\tadd r1, r1, #1\n\tadd r2, r2, #1\n\t"
+	 "add r3, r3, #1\n\tadd r4, r4, #1\n\tadd r5, r5, #1\n\t"
+	 "add r6, r6, #1\n\tadd r7, r7, #1\n\tadd r8, r8, #1\n\t"
+	 "add r9, r9, #1\n\tadd r10, r10, #1\n\tadd r11, r11, #1\n\t"
+	 "add r12, r12, #1\n\t"
+	 "tst r0, #0x8000\n\t"
+	 "beq 1b\n\t"
+	 "mov r0, #0\n\t"
+	 "pop {r4-r11, pc}\n"
+	 "9:\n\t"
+	 "ldr lr, =rc_regs\n\t"
+	 "stmia lr, {r0-r12}\n\t"
+	 "mov r0, #1\n\t"
+	 "pop {r4-r11, pc}\n\t"
+	 ".ltorg\n"
+	 ".size rc_spin_short, .-rc_spin_short\n");
+
+static volatile int rc_stop, rc_bad;
+static volatile long rc_swis;
+static const char *rc_name = "<Wimp$ScrapDir>.ULRegCheck";
+
+static void
+rc_report (const char *who)
+{
+  if (rc_bad++ < 3)
+    {
+      printf ("WRONG (%s): registers r0-r12:", who);
+      for (int i = 0; i < 13; i++)
+	printf (" %08X", rc_regs[i]);
+      printf ("\n");
+      for (int i = 1; i < 13; i++)
+	if ((rc_regs[i] ^ rc_regs[0]) != (unsigned) i << 24)
+	  {
+	    unsigned want = rc_regs[0] | ((unsigned) i << 24);
+	    int from = -1;
+	    for (int j = 0; j < 13; j++)
+	      if (j != i && rc_regs[i] == rc_regs[j])
+		from = j;
+	    printf ("  r%d is %08X, should be %08X%s", i, rc_regs[i], want,
+		    from >= 0 ? " (another register's value: r" : "");
+	    if (from >= 0)
+	      printf ("%d)", from);
+	    printf ("\n");
+	  }
+    }
+}
+
+static void *
+rc_core0 (void *arg)
+{
+  long n = 0;
+  while (!rc_stop)
+    {
+      if (rc_spin () != 0)
+	rc_report ((const char *) arg);
+      n++;
+    }
+  return (void *) n;
+}
+
+static void *
+rc_sender (void *arg)
+{
+  (void) arg;
+  long n = 0;
+  int fd = open (rc_name, O_RDONLY);
+  char buf[256];
+  while (!rc_stop)
+    {
+      if (getenv ("Wimp$ScrapDir") == NULL)
+	n += 0;
+      if (fd >= 0)
+	{
+	  lseek (fd, (n * 97) % 3000, SEEK_SET);
+	  (void) read (fd, buf, sizeof buf);
+	}
+      n++;
+    }
+  if (fd >= 0)
+    close (fd);
+  __atomic_add_fetch (&rc_swis, n, __ATOMIC_RELAXED);
+  return NULL;
+}
+
+static int rc_wimp;
+
+static int
+regcheck_mode (int seconds)
+{
+  setvbuf (stdout, NULL, _IONBF, 0);
+  printf ("regcheck: start\n");
+  FILE *f = fopen (rc_name, "wb");
+  if (f)
+    {
+      for (int i = 0; i < 4096; i++)
+	fputc (i & 255, f);
+      fclose (f);
+    }
+  pthread_attr_t c0;
+  pthread_attr_init (&c0);
+  pthread_attr_setmwc_np (&c0, 0);
+  pthread_t c[3], w[3];
+  static const char *names[3] = { "core-0 thread 1", "core-0 thread 2",
+				  "core-0 thread 3" };
+  int nc = 0, nw = 0;
+  for (int i = 0; i < 3; i++)
+    if (pthread_create (&c[nc], &c0, rc_core0, (void *) names[i]) == 0)
+      nc++;
+  for (int i = 0; i < 3; i++)
+    if (make (&w[nw], rc_sender, NULL) == 0)
+      nw++;
+  printf ("regcheck: %d core-0 threads and %d senders made\n", nc, nw);
+  long main_n = 0, polls = 0;
+  int task = 0;
+  /* (regcheck wimp) The main thread is a Wimp task that polls between
+     short bursts, as 0 A.D.'s does each frame: MWC then serves the
+     workers' SWIs in this task's turns, and doorbells come while core 0
+     runs the main thread in USR mode between polls.  */
+  if (rc_wimp
+      && _swix (0x400C0, _INR (0, 3) | _OUT (1), 310, 0x4B534154,
+		"ULRegCheck", 0, &task) != NULL)
+    {
+      printf ("regcheck: Wimp_Initialise failed\n");
+      task = 0;
+    }
+  long long t0 = now_ns ();
+  while (now_ns () - t0 < (long long) seconds * 1000000000LL)
+    {
+      if (task)
+	{
+	  int block[64];
+	  int reason = 0;
+	  for (int k = 0; k < 4; k++)
+	    {
+	      if (rc_spin_short () != 0)
+		rc_report ("main thread (Wimp)");
+	      main_n++;
+	    }
+	  /* Wimp_Poll, null events wanted.  */
+	  if (_swix (0x400C7, _INR (0, 1) | _OUT (0), 0, block, &reason)
+	      == NULL)
+	    polls++;
+	}
+      else
+	{
+	  if (rc_spin () != 0)
+	    rc_report ("main thread");
+	  main_n++;
+	}
+    }
+  if (task)
+    {
+      printf ("regcheck: %ld Wimp_Polls; main loops are 32K steps\n", polls);
+      _swix (0x400DD, _INR (0, 1), task, 0x4B534154);	/* Wimp_CloseDown */
+    }
+  rc_stop = 1;
+  printf ("regcheck: stopping (main did %ld loops)\n", main_n);
+  long cn[3] = { 0, 0, 0 };
+  for (int i = 0; i < nc; i++)
+    {
+      void *r;
+      pthread_join (c[i], &r);
+      cn[i] = (long) r;
+    }
+  for (int i = 0; i < nw; i++)
+    pthread_join (w[i], NULL);
+  remove (rc_name);
+  printf ("regcheck: %d s, %d core-0 threads + main, %d senders; loops of"
+	  " 1M steps: main %ld, threads %ld %ld %ld; sender rounds %ld"
+	  " (each getenv + lseek + read); %d wrong\n", seconds, nc, nw, main_n,
+	  cn[0], cn[1], cn[2], (long) rc_swis, rc_bad);
+  printf ("%s\n", rc_bad || nc != 3 || nw != 3 ? "FAIL" : "PASS");
+  return rc_bad != 0;
+}
+
+/* 2026 (P126): UnixLib$CtxCheck must catch a switched-out thread's saved
+   registers being written.  A core-0 thread spins in rc_spin; while it is
+   switched out the main thread copies its saved r10 into its saved r2
+   (what 0 A.D.'s M5b looked like).  With UnixLib$CtxCheck 1 the program
+   must stop (abort) with <Wimp$ScrapDir>.ULCtxCheck naming r2; without
+   it, rc_spin reports the wrong r2 and the test says so.  The save area
+   pointer is the thread's second word (__PTHREAD_CONTEXT_OFFSET).  */
+static void *
+cc_spin (void *arg)
+{
+  (void) arg;
+  for (;;)
+    if (rc_spin () != 0)
+      {
+	rc_report ("ctxcorrupt thread");
+	return (void *) 1;
+      }
+}
+
+static int
+ctxcorrupt_mode (void)
+{
+  setvbuf (stdout, NULL, _IONBF, 0);
+  pthread_attr_t c0;
+  pthread_attr_init (&c0);
+  pthread_attr_setmwc_np (&c0, 0);
+  pthread_t t;
+  if (pthread_create (&t, &c0, cc_spin, NULL) != 0)
+    {
+      printf ("WRONG: thread not made\nFAIL\n");
+      return 1;
+    }
+  usleep (200000);			/* it runs, and is switched out */
+  int *ctx = ((int **) t)[1];
+  printf ("ctxcorrupt: the thread's saved r2 %08X, r10 %08X; r2 := r10\n",
+	  (unsigned) ctx[2], (unsigned) ctx[10]);
+  ctx[2] = ctx[10];
+  usleep (500000);			/* it runs again */
+  printf ("ctxcorrupt: still running: UnixLib$CtxCheck didn't stop it\n");
+  printf ("%s\n", rc_bad ? "(rc_spin saw the wrong r2)" : "");
+  return 1;
+}
+
+/* 2026 (P128): UnixLib$CtxCheck's callback-block check must catch the
+   block being written between the kernel writing it and UnixLib using
+   it.  A thread on another core keeps writing &DEADBEEF into the block's
+   r2 slot while core-0 threads spin in rc_spin and the ticker switches
+   them.  With UnixLib$CtxCheck 1 the program must stop with
+   <Wimp$ScrapDir>.ULCtxCheck naming the callback block and r2 (or a
+   save area, if the write lands later).  The block's address is
+   __ul_global.pthread_callevery_rma (offset 112, GBL_PTH_CALLEVERY_RMA).  */
+extern char __ul_global[];
+static volatile int cb_stop;
+
+static void *
+cb_writer (void *arg)
+{
+  volatile unsigned int *block = arg;
+  while (!cb_stop)
+    block[2] = 0xDEADBEEFu;
+  return NULL;
+}
+
+static int
+cbcorrupt_mode (void)
+{
+  setvbuf (stdout, NULL, _IONBF, 0);
+  volatile unsigned int *block = *(volatile unsigned int **) (__ul_global + 112);
+  pthread_attr_t c0;
+  pthread_attr_init (&c0);
+  pthread_attr_setmwc_np (&c0, 0);
+  pthread_t t, w;
+  if (pthread_create (&t, &c0, cc_spin, NULL) != 0
+      || make (&w, cb_writer, (void *) block) != 0)
+    {
+      printf ("WRONG: threads not made\nFAIL\n");
+      return 1;
+    }
+  printf ("cbcorrupt: block %p; a thread on another core writes its r2\n",
+	  (void *) block);
+  long n = 0;
+  long long t0 = now_ns ();
+  while (now_ns () - t0 < 10000000000LL)
+    {
+      if (rc_spin () != 0)
+	rc_report ("cbcorrupt main");
+      n++;
+    }
+  cb_stop = 1;
+  printf ("cbcorrupt: 10 s and not stopped (main %ld loops, %d wrong seen):"
+	  " UnixLib$CtxCheck didn't catch it\n", n, rc_bad);
+  return 1;
+}
+
+/* 2026 (P118): an aux thread making a thread with an attribute asking
+   for core 0: it is an aux thread all the same (as before), and with
+   UnixLib$MWCTrace set the trace says so.  */
+extern int __ul_mwc_aux_self (void);
+static void *
+c0a_child (void *arg)
+{
+  (void) arg;
+  return __ul_mwc_aux_self () ? (void *) 1 : (void *) 2;
+}
+
+static void *
+c0a_parent (void *arg)
+{
+  (void) arg;
+  pthread_attr_t a;
+  pthread_attr_init (&a);
+  pthread_attr_setmwc_np (&a, 0);
+  pthread_t t;
+  void *r = NULL;
+  if (pthread_create (&t, &a, c0a_child, NULL) != 0)
+    return (void *) 3;
+  pthread_join (t, &r);
+  return r;
+}
+
+static int
+core0fromaux_mode (void)
+{
+  pthread_t t;
+  void *r = NULL;
+  make (&t, c0a_parent, NULL);
+  pthread_join (t, &r);
+  printf ("core0fromaux: the child of an aux thread asking for core 0 is %s"
+	  " (c0a_child at %p)\n", r == (void *) 1 ? "an aux thread"
+	  : r == (void *) 2 ? "a core-0 thread" : "not made", (void *) c0a_child);
+  int bad = r != (void *) 1;
+  printf ("%s\n", bad ? "FAIL" : "PASS");
+  return bad;
+}
+
 static int
 mapahead_mode (void)
 {
@@ -2111,6 +2890,250 @@ mutexes_mode (void)
   printf ("mutexes: 3 aux threads and 2 on this core x %d: %ld of %ld,"
 	  " %ld times two inside, in %lld ms\n%s\n", n, mx_count, want, mx_bad,
 	  (now_ns () - t0) / 1000000, bad ? "FAIL" : "PASS");
+  return bad;
+}
+
+/* ---- (P178) joining a thread as it ends ------------------------------- */
+
+/* pthread_exit calls this (when a program has it; it's libgcc's, for an old
+   way of doing alloca) with switching on, between its look for a joiner and
+   the thread's end: David Sharp's gap.  Letting the joiner run here makes
+   the join land in the gap every time, with or without MWC.  */
+static volatile int ft_stop;
+static unsigned int ft_start;
+static volatile int jg_gap, jg_gaps, jg_at;
+static pthread_t jg_t, jg_main;
+
+void
+__gcc_alloca_thread_free_all (void)
+{
+  if (!jg_gap)
+    return;
+  jg_gaps++;
+  for (int i = 0; i < 5; i++)
+    sched_yield ();
+}
+
+static void
+jg_check_time (const char *what)
+{
+  unsigned int t;
+  static unsigned int last;
+  _swix (OS_ReadMonotonicTime, _OUT(0), &t);
+  /* Something else had the machine, not this program: start again.  */
+  if (last != 0 && t - last > 50)
+    {
+      printf ("(%s: this program had no turn for %u cs)\n", what, t - last);
+      _swix (OS_ReadMonotonicTime, _OUT(0), &t);
+      ft_start = t;
+    }
+  last = t;
+  /* (Signed: this thread may have been left out since it read T, and
+     ft_start be newer.  Unsigned, that was a hang that never happened:
+     Pi 4, 23 and 25 Dec 2026.)  */
+  if ((int) (t - ft_start) < 500)
+    return;
+  char m[240];
+  /* (Words of UnixLib's own thread record: next, state, ret ...; the
+     states are in incl-local/pthread.h.)  */
+  const volatile unsigned int *a = (void *) jg_t, *b = (void *) jg_main;
+  int n = snprintf (m, sizeof m, "WRONG: %s: the joiner was never woken"
+		    " (join %d; thread %x: %x %x %x; joiner %x: %x %x %x)\n"
+		    "FAIL\n", what, jg_at, (unsigned) a, a ? a[69] : 0,
+		    a ? a[70] : 0, a ? a[71] : 0, (unsigned) b, b ? b[69] : 0,
+		    b ? b[70] : 0, b ? b[71] : 0);
+  write (1, m, n);
+  /* Not OS_Exit from here: on another core it's passed to core 0 and ends
+     whichever program that is running (it was RDPServer, 23 Dec).  */
+  _exit (1);
+}
+
+static void *
+jg_watch (void *arg)
+{
+  while (!ft_stop)
+    {
+      jg_check_time (arg);
+      sched_yield ();
+    }
+  return NULL;
+}
+
+static void *
+jg_end (void *arg)
+{
+  return arg;
+}
+
+/* joingap: joins that land in the gap, and joins of threads that have just
+   ended, whose nodes must be freed (each was lost).  */
+static int
+joingap_mode (void)
+{
+  int bad = 0;
+  pthread_attr_t c0;
+  pthread_attr_init (&c0);
+  pthread_attr_setmwc_np (&c0, 0);
+  pthread_t w, t;
+  setvbuf (stdout, NULL, _IONBF, 0);
+  _swix (OS_ReadMonotonicTime, _OUT(0), &ft_start);
+  jg_main = pthread_self ();
+  pthread_create (&w, &c0, jg_watch, "joingap");
+  jg_gap = 1;
+  for (int i = 1; i <= 200; i++)
+    {
+      void *r = NULL;
+      int before = jg_gaps;
+      pthread_create (&t, &c0, jg_end, (void *) i);
+      while (jg_gaps == before)	/* it's in the gap now */
+	sched_yield ();
+      int e = pthread_join (t, &r);
+      bad += e != 0 || r != (void *) i;
+      _swix (OS_ReadMonotonicTime, _OUT(0), &ft_start);
+    }
+  jg_gap = 0;
+  printf ("joingap: 200 joins in the gap, %d wrong\n", bad);
+  int used[2], n = 2000, lost;
+  for (int k = 0; k < 2; k++)
+    {
+      for (int i = 0; i < n; i++)
+	{
+	  void *r = NULL;
+	  pthread_create (&t, &c0, jg_end, (void *) (i + 1));
+	  jg_t = t;
+	  jg_at = k * 10000 + i;
+	  for (int y = 0; y < i % 6; y++)
+	    sched_yield ();
+	  bad += pthread_join (t, &r) != 0 || r != (void *) (i + 1);
+	  _swix (OS_ReadMonotonicTime, _OUT(0), &ft_start);
+	}
+      for (int y = 0; y < 10; y++)
+	sched_yield ();
+      _swix (OS_ReadMonotonicTime, _OUT(0), &ft_start);
+      used[k] = mallinfo ().uordblks;
+    }
+  lost = used[1] - used[0];
+  printf ("joingap: %d more joins at different moments: %d wrong, %d bytes"
+	  " more in use after\n", n, bad, lost);
+  bad += lost > 4096;
+  ft_stop = 1;
+  pthread_join (w, NULL);
+  printf ("%s\n", bad ? "FAIL" : "PASS");
+  return bad != 0;
+}
+
+/* mainjoin N: the main thread ends with pthread_exit while others run on,
+   and is joined: 0 after it has gone, by a core-0 thread; 1 the same, by a
+   thread on another core; 2 in the gap.  */
+static pthread_t mj_main;
+
+static void *
+mj_joiner (void *arg)
+{
+  int how = (int) arg;
+  void *r = NULL;
+  if (how == 2)
+    while (!jg_gaps)
+      sched_yield ();
+  else
+    usleep (300000);
+  int e = pthread_join (mj_main, &r);
+  int e2 = pthread_join (mj_main, NULL);	/* only once */
+  int bad = e != 0 || r != (void *) 42 || e2 != EINVAL;
+  printf ("mainjoin %d: pthread_join gave %d, value %d; again %d\n%s\n", how,
+	  e, (int) r, e2, bad ? "FAIL" : "PASS");
+  ft_stop = 1;
+  return NULL;
+}
+
+static int
+mainjoin_mode (int how)
+{
+  pthread_attr_t c0;
+  pthread_attr_init (&c0);
+  pthread_attr_setmwc_np (&c0, 0);
+  pthread_t a, b;
+  setvbuf (stdout, NULL, _IONBF, 0);
+  mj_main = pthread_self ();
+  _swix (OS_ReadMonotonicTime, _OUT(0), &ft_start);
+  make (&a, jg_watch, "mainjoin");
+  if (how == 1)
+    make (&b, mj_joiner, (void *) how);
+  else
+    pthread_create (&b, &c0, mj_joiner, (void *) how);
+  jg_gap = how == 2;
+  pthread_exit ((void *) 42);
+}
+
+/* ---- (P176) locks of all zeros --------------------------------------- */
+
+#define ZL_ROUNDS 20000
+#define ZL_THREADS 4
+static pthread_mutex_t *zl_m;		/* calloced, never initialised */
+static pthread_rwlock_t *zl_r;
+static int *zl_mc, *zl_rc, *zl_arrived;
+static int zl_err;
+
+static void *
+zl_worker (void *arg)
+{
+  (void) arg;
+  for (int i = 0; i < ZL_ROUNDS; i++)
+    {
+      /* All the threads' first use of lock I at the same moment.  */
+      __atomic_fetch_add (&zl_arrived[i], 1, __ATOMIC_ACQ_REL);
+      for (int n = 1; __atomic_load_n (&zl_arrived[i], __ATOMIC_ACQUIRE)
+	   < ZL_THREADS; n++)
+	if (n % 2000 == 0)
+	  sched_yield ();	/* fewer cores than threads */
+      int e = pthread_mutex_lock (&zl_m[i]) != 0;
+      int c = zl_mc[i];
+      for (volatile int k = 0; k < 20; k++)
+	;
+      zl_mc[i] = c + 1;
+      e += pthread_mutex_unlock (&zl_m[i]) != 0;
+      e += pthread_rwlock_wrlock (&zl_r[i]) != 0;
+      c = zl_rc[i];
+      for (volatile int k = 0; k < 20; k++)
+	;
+      zl_rc[i] = c + 1;
+      e += pthread_rwlock_unlock (&zl_r[i]) != 0;
+      if (e)
+	__atomic_fetch_add (&zl_err, e, __ATOMIC_RELAXED);
+    }
+  return NULL;
+}
+
+static int
+zerolock_mode (void)
+{
+  zl_m = calloc (ZL_ROUNDS, sizeof (*zl_m));
+  zl_r = calloc (ZL_ROUNDS, sizeof (*zl_r));
+  zl_mc = calloc (ZL_ROUNDS, sizeof (int));
+  zl_rc = calloc (ZL_ROUNDS, sizeof (int));
+  zl_arrived = calloc (ZL_ROUNDS, sizeof (int));
+  if (!zl_m || !zl_r || !zl_mc || !zl_rc || !zl_arrived)
+    {
+      printf ("no memory\nFAIL\n");
+      return 1;
+    }
+  long long t0 = now_ns ();
+  pthread_t t[ZL_THREADS - 1];
+  for (int i = 0; i < ZL_THREADS - 1; i++)
+    make (&t[i], zl_worker, NULL);
+  zl_worker (NULL);
+  for (int i = 0; i < ZL_THREADS - 1; i++)
+    pthread_join (t[i], NULL);
+  int wrong = 0;
+  for (int i = 0; i < ZL_ROUNDS; i++)
+    wrong += zl_mc[i] != ZL_THREADS || zl_rc[i] != ZL_THREADS
+	     || zl_m[i].owner != NULL || zl_m[i].waiting != NULL
+	     || zl_r[i].owner != NULL || zl_r[i].waiting != NULL;
+  int bad = wrong != 0 || zl_err != 0;
+  printf ("zerolock: 3 aux threads and this one, first use of %d mutexes and"
+	  " %d rwlocks at once: %d wrong, %d errors, %lld ms\n%s\n", ZL_ROUNDS,
+	  ZL_ROUNDS, wrong, zl_err, (now_ns () - t0) / 1000000,
+	  bad ? "FAIL" : "PASS");
   return bad;
 }
 
@@ -2738,6 +3761,792 @@ pmprace_mode (void)
   int bad = pr_bad[0] || pr_bad[1];
   printf ("%s\n", bad ? "FAIL" : "PASS");
   return bad;
+}
+
+/* (P129) The cache's trim on an aux thread let the lock go between
+   batches of pages it gave back, and another thread's new mapping could
+   take the later batches' cached pages meanwhile; they were then given
+   back from under it (0 A.D. on the ARMX6).  */
+#include <setjmp.h>
+#include <signal.h>
+#define TR_AUX (1536u * 4096u)	/* 6 MB */
+#define TR_C0 (1200u * 4096u)	/* 4.7 MB */
+static volatile int tr_stop;
+static volatile long tr_aux_rounds, tr_aux_bad;
+static sigjmp_buf tr_jmp;
+static volatile unsigned int tr_fault_addr;
+
+static void
+tr_segv (int sig, siginfo_t *si, void *uc)
+{
+  (void) sig;
+  (void) uc;
+  tr_fault_addr = (unsigned int) si->si_addr;
+  siglongjmp (tr_jmp, 1);
+}
+
+static void *
+trimrace_worker (void *arg)
+{
+  (void) arg;
+  while (!tr_stop)
+    {
+      unsigned char *p = mmap (NULL, TR_AUX, PROT_READ | PROT_WRITE,
+			       MAP_PRIVATE | MAP_ANON, -1, 0);
+      if (p == MAP_FAILED)
+	{
+	  tr_aux_bad++;
+	  continue;
+	}
+      for (size_t i = 0; i < TR_AUX; i += 4096)
+	p[i] = 1;
+      /* mremap's shrink is the call whose own hold is its only one
+	 (munmap's PTHREAD_UNSAFE is a second), so its trim lets the
+	 lock go.  */
+      void *k = mremap (p, TR_AUX, 4096, 0);
+      if (k != p)
+	tr_aux_bad++;
+      munmap (p, 4096);
+      tr_aux_rounds++;
+    }
+  return NULL;
+}
+
+static int
+trimrace_mode (int argc, char **argv)
+{
+  int rounds = argc > 2 ? atoi (argv[2]) : 600;
+  const char *c = getenv ("UnixLib$MMapCache");
+  printf ("trimrace: UnixLib$MMapCache %s, %d rounds\n", c ? c : "(unset)",
+	  rounds);
+  struct sigaction sa, old;
+  memset (&sa, 0, sizeof (sa));
+  sa.sa_sigaction = tr_segv;
+  sa.sa_flags = SA_SIGINFO;
+  sigaction (SIGSEGV, &sa, &old);
+  pthread_t t;
+  make (&t, trimrace_worker, NULL);
+  volatile long faults = 0, nonzero = 0, failed = 0;
+  volatile unsigned int first_fault = 0;
+  long long t0 = now_ns ();
+  for (int r = 0; r < rounds; r++)
+    {
+      unsigned char *volatile q = mmap (NULL, TR_C0, PROT_READ | PROT_WRITE,
+			       MAP_PRIVATE | MAP_ANON, -1, 0);
+      if (q == MAP_FAILED)
+	{
+	  failed++;
+	  continue;
+	}
+      static volatile size_t i;
+      i = 0;
+      if (sigsetjmp (tr_jmp, 1))
+	{
+	  if (!faults++)
+	    first_fault = tr_fault_addr;
+	  i += 4096;
+	}
+      for (; i < TR_C0; i += 4096)
+	{
+	  nonzero += q[i] != 0;
+	  q[i] = 2;
+	}
+      munmap (q, TR_C0);
+    }
+  long long t1 = now_ns ();
+  tr_stop = 1;
+  pthread_join (t, NULL);
+  sigaction (SIGSEGV, &old, NULL);
+  printf ("trimrace: %d rounds here, %ld on the aux thread, %lld ms;"
+	  " faults %ld (first at &%08X), not zeroed %ld, mmap failed %ld/%ld\n",
+	  rounds, tr_aux_rounds, (t1 - t0) / 1000000, faults, first_fault,
+	  nonzero, failed, tr_aux_bad);
+  int bad = faults || nonzero || failed || tr_aux_bad;
+  printf ("%s\n", bad ? "FAIL" : "PASS");
+  return bad;
+}
+
+/* (P130) A fatal SIGSEGV's report says where the data address is.  */
+static int
+fatalmap_mode (void)
+{
+  volatile char *p = mmap (NULL, 3 * 4096, PROT_READ | PROT_WRITE,
+			   MAP_PRIVATE | MAP_ANON, -1, 0);
+  if (p == MAP_FAILED || mprotect ((char *) p + 4096, 4096, PROT_NONE))
+    {
+      printf ("WRONG: no mapping\nFAIL\n");
+      return 1;
+    }
+  printf ("fatalmap: writing to &%08X (PROT_NONE); the report should say"
+	  " so\n", (unsigned int) (p + 4096 + 12));
+  fflush (stdout);
+  p[4096 + 12] = 1;
+  printf ("WRONG: no fault\nFAIL\n");
+  return 1;
+}
+
+/* (P132) UnixLib$TickerSolo.  */
+extern unsigned int __pthread_ticker_state (int *running, int *held);
+static volatile int ts_stop;
+static volatile unsigned long ts_aux_work[2], ts_c0_work;
+static pthread_mutex_t ts_m = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t ts_c = PTHREAD_COND_INITIALIZER;
+static volatile int ts_flag;
+
+static void *
+ts_aux (void *arg)
+{
+  int id = (int) (long) arg;
+  while (!ts_stop)
+    {
+      ts_aux_work[id]++;
+      if (id == 1 && ts_flag == 1)
+	{
+	  struct timespec d = { 0, 200000000 };
+	  nanosleep (&d, NULL);
+	  pthread_mutex_lock (&ts_m);
+	  ts_flag = 2;
+	  pthread_cond_signal (&ts_c);
+	  pthread_mutex_unlock (&ts_m);
+	}
+    }
+  return NULL;
+}
+
+static void *
+ts_core0 (void *arg)
+{
+  long long end = now_ns () + 1000000000LL;
+  (void) arg;
+  while (now_ns () < end)
+    ts_c0_work++;
+  return NULL;
+}
+
+/* The ticker's counters (pthread/ticker.c), sampled every 20 ms while
+   ts_spin spins, printed for a phase that fails.  */
+extern void __pthread_ticker_debug (unsigned int *v);
+#define TS_SAMPLES 160
+static unsigned int ts_trace[TS_SAMPLES][23];
+static int ts_ntrace;
+
+static void
+ts_print_trace (const char *what)
+{
+  static const char *names[23] = { "ms", "tick", "frgn", "pre", "post",
+    "psw", "poll", "pend", "work", "cbsem", "on", "sw", "rc", "rce",
+    "held/flt", "cb", "cbquick", "cbskip", "quickpc", "skipwork",
+    "skipcbsem", "skippc", "holdcb" };
+  printf ("tickersolo: trace of '%s' (%d samples):\n ", what, ts_ntrace);
+  for (int j = 0; j < 23; j++)
+    printf (" %s", names[j]);
+  printf ("\n");
+  for (int i = 0; i < ts_ntrace; i++)
+    {
+      printf (" ");
+      for (int j = 0; j < 23; j++)
+	printf (j == 14 || j == 18 || j == 21 ? " %x" : " %u", ts_trace[i][j]);
+      printf ("\n");
+    }
+}
+
+/* Spin for MS milliseconds; returns the ticker calls meanwhile.  */
+static unsigned int
+ts_spin (int ms, int *running, int *held, unsigned long *loops)
+{
+  int r, h;
+  unsigned int t0 = __pthread_ticker_state (&r, &h);
+  long long start = now_ns ();
+  long long end = start + (long long) ms * 1000000;
+  long long next = start;
+  unsigned long n = 0;
+  ts_ntrace = 0;
+  for (;;)
+    {
+      long long now = now_ns ();
+      if (now >= next && ts_ntrace < TS_SAMPLES)
+	{
+	  ts_trace[ts_ntrace][0] = (unsigned int) ((now - start) / 1000000);
+	  __pthread_ticker_debug (&ts_trace[ts_ntrace][1]);
+	  ts_ntrace++;
+	  next = now + 20000000;
+	}
+      if (now >= end)
+	break;
+      n++;
+    }
+  unsigned int t1 = __pthread_ticker_state (running, held);
+  *loops = n;
+  return t1 - t0;
+}
+
+static int
+tickersolo_mode (void)
+{
+  const char *v = getenv ("UnixLib$TickerSolo");
+  int bad = 0, r, h;
+  unsigned long n;
+  printf ("tickersolo: UnixLib$TickerSolo %s\n", v ? v : "(unset)");
+  pthread_t a[2], c;
+  for (int i = 0; i < 2; i++)
+    make (&a[i], ts_aux, (void *) (long) i);
+  /* Long enough for the switcher's recheck (every 64 switches).  */
+  unsigned int k = ts_spin (2000, &r, &h, &n);
+  printf ("tickersolo: main alone on core 0, first 2 s: %u ticks, running %d,"
+	  " held %d\n", k, r, h);
+  k = ts_spin (1000, &r, &h, &n);
+  printf ("tickersolo: main alone on core 0, next 1 s: %u ticks, running %d,"
+	  " held %d\n", k, r, h);
+  if (k > 2 || r || !h)
+    {
+      printf ("WRONG: the ticker should be off\n");
+      ts_print_trace ("main alone, next 1 s");
+      bad++;
+    }
+  pthread_attr_t c0;
+  pthread_attr_init (&c0);
+  pthread_attr_setmwc_np (&c0, 0);
+  if (pthread_create (&c, &c0, ts_core0, NULL) != 0)
+    {
+      printf ("WRONG: no core-0 thread\nFAIL\n");
+      return 1;
+    }
+  k = ts_spin (500, &r, &h, &n);
+  printf ("tickersolo: with a second core-0 thread, 0.5 s: %u ticks,"
+	  " running %d, held %d; main %lu loops, the other %lu\n", k, r, h, n,
+	  ts_c0_work);
+  {
+    /* The longest stretch of samples with ticks but no switch (P161:
+       a switch can come from a release of the hold, not a callback).  */
+    unsigned int worst = 0;
+    int from = 0;
+    for (int i = 1; i < ts_ntrace; i++)
+      {
+	if (ts_trace[i][11] != ts_trace[from][11])
+	  from = i;
+	else if (ts_trace[i][1] - ts_trace[from][1] >= 3
+		 && ts_trace[i][0] - ts_trace[from][0] > worst)
+	  worst = ts_trace[i][0] - ts_trace[from][0];
+      }
+    printf ("tickersolo: second core-0 thread: longest stretch of ticks with"
+	    " no switch %u ms\n", worst);
+    if (worst >= 100 && !(k < 5 || !r || h || n == 0 || ts_c0_work == 0))
+      ts_print_trace ("with a second core-0 thread (passed)");
+  }
+  if (k < 5 || !r || h || n == 0 || ts_c0_work == 0)
+    {
+      printf ("WRONG: the ticker should run, and both threads progress\n");
+      ts_print_trace ("with a second core-0 thread");
+      bad++;
+    }
+  pthread_join (c, NULL);
+  k = ts_spin (1000, &r, &h, &n);
+  printf ("tickersolo: that thread ended, 1 s: %u ticks, running %d, held %d\n",
+	  k, r, h);
+  if (k > 2 || r || !h)
+    {
+      printf ("WRONG: the ticker should be off again\n");
+      ts_print_trace ("that thread ended");
+      bad++;
+    }
+  long long t0 = now_ns ();
+  pthread_mutex_lock (&ts_m);
+  ts_flag = 1;
+  while (ts_flag != 2)
+    pthread_cond_wait (&ts_c, &ts_m);
+  pthread_mutex_unlock (&ts_m);
+  printf ("tickersolo: a condition wait woken by an aux thread: %lld ms\n",
+	  (now_ns () - t0) / 1000000);
+  ts_stop = 1;
+  for (int i = 0; i < 2; i++)
+    pthread_join (a[i], NULL);
+  printf ("tickersolo: aux work %lu and %lu\n", ts_aux_work[0], ts_aux_work[1]);
+  if (!ts_aux_work[0] || !ts_aux_work[1])
+    bad++;
+  printf ("%s\n", bad ? "FAIL" : "PASS");
+  return bad != 0;
+}
+
+
+/* cbgap [aux]: two core-0 threads (main and one more) spin for 4 s with
+   the ticker running; AUX (0-3) threads spin on other cores meanwhile.
+   Main samples the callback count every 10 ms: the longest stretch with
+   3 or more ticks and no callback, and how many stretches of 100 ms or
+   more.  A diagnosis aid (no PASS/FAIL beyond the threads progressing).  */
+static volatile int cg_stop;
+static volatile unsigned long cg_aux_work[3], cg_c0_work;
+
+static void *
+cg_aux (void *arg)
+{
+  int id = (int) (long) arg;
+  while (!cg_stop)
+    cg_aux_work[id]++;
+  return NULL;
+}
+
+static void *
+cg_core0 (void *arg)
+{
+  (void) arg;
+  while (!cg_stop)
+    cg_c0_work++;
+  return NULL;
+}
+
+/* cbgap N plain: main reads no clock and makes no SWI: it spins until
+   200 ticks have passed, reading the counters every 4096 loops.  */
+extern int __ul_mwc_core0_counter (uint64_t *ticks);
+static int cg_how;	/* 0 nothing, 1 the counter, 2 OS_ReadMonotonicTime,
+			   3 clock_gettime (CLOCK_MONOTONIC) */
+static volatile unsigned int cg_sink;
+
+static int
+cbgap_plain (int naux)
+{
+  pthread_t a[3], c;
+  if (naux < 0 || naux > 3)
+    naux = 0;
+  for (int i = 0; i < naux; i++)
+    make (&a[i], cg_aux, (void *) (long) i);
+  pthread_attr_t c0;
+  pthread_attr_init (&c0);
+  pthread_attr_setmwc_np (&c0, 0);
+  if (pthread_create (&c, &c0, cg_core0, NULL) != 0)
+    {
+      printf ("WRONG: no core-0 thread\nFAIL\n");
+      return 1;
+    }
+  unsigned int v[22];
+  __pthread_ticker_debug (v);
+  unsigned int t0 = v[0], cb0 = v[14], from_cb = v[10], from_tick = v[0];
+  unsigned int sw0 = v[10];
+  unsigned int worst = 0, gaps = 0;
+  int in_gap = 0;
+  unsigned long loops = 0;
+  for (;;)
+    {
+      if (cg_how == 1)
+	{
+	  uint64_t cc;
+	  __ul_mwc_core0_counter (&cc);
+	  cg_sink += (unsigned int) cc;
+	}
+      else if (cg_how == 2)
+	{
+	  unsigned int cs;
+	  _swix (OS_ReadMonotonicTime, _OUT(0), &cs);
+	  cg_sink += cs;
+	}
+      else if (cg_how == 3)
+	cg_sink += (unsigned int) now_ns ();
+      if ((++loops & (cg_how ? 63 : 4095)) == 0)
+	{
+	  __pthread_ticker_debug (v);
+	  if (v[10] != from_cb)
+	    {
+	      from_cb = v[10];
+	      from_tick = v[0];
+	      in_gap = 0;
+	    }
+	  else
+	    {
+	      if (v[0] - from_tick > worst)
+		worst = v[0] - from_tick;
+	      if (!in_gap && v[0] - from_tick >= 5)
+		{
+		  gaps++;
+		  in_gap = 1;
+		}
+	    }
+	  if (v[0] - t0 >= 200)
+	    break;
+	}
+    }
+  cg_stop = 1;
+  pthread_join (c, NULL);
+  for (int i = 0; i < naux; i++)
+    pthread_join (a[i], NULL);
+  printf ("cbgap %s: %d aux: ticks %u, callbacks %u, switches %u; longest"
+	  " run of ticks with no switch %u, %u runs of 5 or more; main %lu loops, the"
+	  " other %lu\n", cg_how == 0 ? "plain" : cg_how == 1 ? "counter"
+	  : cg_how == 2 ? "swi" : "clock", naux, v[0] - t0, v[14] - cb0,
+	  v[10] - sw0, worst, gaps, loops,
+	  cg_c0_work);
+  printf ("%s\n", loops && cg_c0_work ? "PASS" : "FAIL");
+  return !(loops && cg_c0_work);
+}
+
+static int
+cbgap_mode (int naux)
+{
+  pthread_t a[3], c;
+  if (naux < 0 || naux > 3)
+    naux = 0;
+  for (int i = 0; i < naux; i++)
+    make (&a[i], cg_aux, (void *) (long) i);
+  pthread_attr_t c0;
+  pthread_attr_init (&c0);
+  pthread_attr_setmwc_np (&c0, 0);
+  if (pthread_create (&c, &c0, cg_core0, NULL) != 0)
+    {
+      printf ("WRONG: no core-0 thread\nFAIL\n");
+      return 1;
+    }
+  unsigned int v[22], from_cb = 0, from_tick = 0, gaps = 0;
+  long long start = now_ns (), end = start + 4000000000LL, next = start;
+  long long from_t = start, worst = 0, last = start, maxslice = 0;
+  unsigned long loops = 0;
+  __pthread_ticker_debug (v);
+  from_cb = v[10];
+  from_tick = v[0];
+  unsigned int cb0 = v[14], t0 = v[0], q0 = v[15], s0 = v[16];
+  int in_gap = 0;
+  for (;;)
+    {
+      long long now = now_ns ();
+      if (now - last > maxslice)
+	maxslice = now - last;	/* main was away this long */
+      last = now;
+      if (now >= next)
+	{
+	  __pthread_ticker_debug (v);
+	  if (v[14] != from_cb)
+	    {
+	      from_cb = v[10];
+	      from_tick = v[0];
+	      from_t = now;
+	      in_gap = 0;
+	    }
+	  else if (v[0] - from_tick >= 3)
+	    {
+	      if (now - from_t > worst)
+		worst = now - from_t;
+	      if (!in_gap && now - from_t >= 100000000)
+		{
+		  gaps++;
+		  in_gap = 1;
+		}
+	    }
+	  next = now + 10000000;
+	}
+      if (now >= end)
+	break;
+      loops++;
+    }
+  __pthread_ticker_debug (v);
+  cg_stop = 1;
+  pthread_join (c, NULL);
+  for (int i = 0; i < naux; i++)
+    pthread_join (a[i], NULL);
+  printf ("cbgap: %d aux: 4 s, ticks %u, callbacks %u (returned at once %u,"
+	  " skipped %u); longest stretch of ticks with no switch %lld ms,"
+	  " %u of 100 ms or more; main away at most %lld ms; main %lu loops,"
+	  " the other %lu\n", naux, v[0] - t0, v[14] - cb0, v[15] - q0,
+	  v[16] - s0, worst / 1000000, gaps, maxslice / 1000000, loops,
+	  cg_c0_work);
+  printf ("%s\n", loops && cg_c0_work ? "PASS" : "FAIL");
+  return !(loops && cg_c0_work);
+}
+
+
+/* (P162) prio: thread priorities (MWC 1.17, interface level 16).  */
+static volatile int pr_stop;
+static volatile unsigned long pr_work[16];
+
+static void *
+pr_spin (void *arg)
+{
+  int i = (int) (long) arg;
+  while (!pr_stop)
+    pr_work[i]++;
+  return NULL;
+}
+
+static void *
+pr_wait (void *arg)
+{
+  (void) arg;
+  while (!pr_stop)
+    usleep (1000);
+  return NULL;
+}
+
+static volatile long long pr_slept;
+static volatile int pr_sleep_r, pr_sleep_errno;
+
+static void *
+pr_stopper (void *arg)
+{
+  (void) arg;
+  long long t0 = now_ns ();
+  struct timespec d = { 1, 0 };
+  pr_sleep_r = nanosleep (&d, NULL);	/* (usleep takes under 1 s) */
+  pr_sleep_errno = errno;
+  pr_slept = now_ns () - t0;
+  pr_stop = 1;
+  return NULL;
+}
+
+extern int __ul_mwc_priority (pthread_t thread, int set, int *prio);
+
+/* MWC's level for T, or 999.  */
+static int
+pr_level (pthread_t t)
+{
+  int p = 999;
+  return __ul_mwc_priority (t, 0, &p) == 0 ? p : 999;
+}
+
+/* (P163) On a worker: nice values fold into MWC's bands.  */
+static volatile int pr_nice_res[4];
+
+static void *
+pr_nicer (void *arg)
+{
+  (void) arg;
+  pthread_t me = pthread_self ();
+  pr_nice_res[0] = setpriority (PRIO_PROCESS, 0, 5) == 0 ? pr_level (me) : 998;
+  pr_nice_res[1] = setpriority (PRIO_PROCESS, 0, 15) == 0 ? pr_level (me) : 998;
+  /* Negative nice may be refused (EACCES), as before.  */
+  pr_nice_res[2] = setpriority (PRIO_PROCESS, 0, -10) == 0 ? pr_level (me) : 997;
+  pr_nice_res[3] = setpriority (PRIO_PROCESS, 0, 0) == 0 ? pr_level (me) : 998;
+  return NULL;
+}
+
+static int
+pr_get (pthread_t t)
+{
+  int pol = -1;
+  struct sched_param sp = { 99 };
+  if (pthread_getschedparam (t, &pol, &sp) != 0 || pol != SCHED_OTHER)
+    return 999;
+  return sp.sched_priority;
+}
+
+static int
+pr_set (pthread_t t, int p)
+{
+  struct sched_param sp = { p };
+  return pthread_setschedparam (t, SCHED_OTHER, &sp);
+}
+
+static int
+prio_mode (void)
+{
+  int bad = 0;
+  pthread_t me = pthread_self ();
+  /* Single-core safe: before the program has a thread on a worker core,
+     no priorities, whatever MWC is loaded.  */
+  if (sched_get_priority_min (SCHED_OTHER) != 0
+      || sched_get_priority_max (SCHED_OTHER) != 0
+      || pr_set (me, 1) != EINVAL)
+    printf ("WRONG: priorities before any worker thread\n"), bad++;
+  {
+    struct sched_param f = { 10 };
+    if (pthread_setschedparam (me, SCHED_FIFO, &f) != ENOTSUP
+	|| sched_get_priority_max (SCHED_FIFO) != 0)
+      printf ("WRONG: SCHED_FIFO before any worker thread\n"), bad++;
+  }
+  /* A worker thread, made now (it waits for pr_stop).  */
+  pr_stop = 0;
+  pthread_t w;
+  if (make (&w, pr_wait, NULL) != 0)
+    {
+      printf ("WRONG: no worker thread\nFAIL\n");
+      return 1;
+    }
+  int lo = sched_get_priority_min (SCHED_OTHER);
+  int hi = sched_get_priority_max (SCHED_OTHER);
+  printf ("prio: MWC level %d, %d workers; SCHED_OTHER range %d..%d\n",
+	  __ul_mwc.level, __ul_mwc.workers, lo, hi);
+  if (__ul_mwc.level < 16 || __ul_mwc.workers < 1)
+    {
+      /* Single-core safe: nothing changes.  */
+      if (lo != 0 || hi != 0)
+	printf ("WRONG: range should be 0..0\n"), bad++;
+      if (pr_set (me, 0) != 0 || pr_set (me, 1) != EINVAL || pr_get (me) != 0)
+	printf ("WRONG: only 0 should be accepted\n"), bad++;
+      struct sched_param f = { 10 };
+      if (pthread_setschedparam (me, SCHED_FIFO, &f) != ENOTSUP)
+	printf ("WRONG: SCHED_FIFO should be ENOTSUP\n"), bad++;
+      pthread_attr_t a = aux_attr;
+      struct sched_param sp = { 5 };
+      pthread_attr_setschedparam (&a, &sp);
+      pthread_t t;
+      if (pthread_create (&t, &a, pr_wait, NULL) == 0)
+	{
+	  if (pr_get (t) != 0)
+	    printf ("WRONG: a new thread's priority %d, not 0\n", pr_get (t)),
+	    bad++;
+	  pr_stop = 1;
+	  pthread_join (t, NULL);
+	}
+      pr_stop = 1;
+      pthread_join (w, NULL);
+      printf ("%s\n", bad ? "FAIL" : "PASS");
+      return bad != 0;
+    }
+  if (lo != -16 || hi != 15)
+    printf ("WRONG: range should be -16..15\n"), bad++;
+
+  /* Core 0: accepted and recorded, no effect.  */
+  if (pr_set (me, 5) != 0 || pr_get (me) != 5)
+    printf ("WRONG: core 0: set 5, got %d\n", pr_get (me)), bad++;
+  if (pr_set (me, 16) != EINVAL || pr_set (me, -17) != EINVAL)
+    printf ("WRONG: out of range accepted\n"), bad++;
+  pr_set (me, 0);
+
+  /* The worker thread: set, read back through MWC.  */
+  if (pr_get (w) != 0)
+    printf ("WRONG: worker starts at %d\n", pr_get (w)), bad++;
+  if (pr_set (w, -3) != 0 || pr_get (w) != -3)
+    printf ("WRONG: worker: set -3, got %d\n", pr_get (w)), bad++;
+  /* Explicit, through the attribute.  */
+  pthread_attr_t a = aux_attr;
+  struct sched_param sp = { 4 };
+  pthread_attr_setinheritsched (&a, PTHREAD_EXPLICIT_SCHED);
+  pthread_attr_setschedparam (&a, &sp);
+  pthread_t e;
+  if (pthread_create (&e, &a, pr_wait, NULL) != 0 || pr_get (e) != 4)
+    printf ("WRONG: explicit 4, got %d\n", pr_get (e)), bad++;
+  /* Inherited from the creator (main's recorded 2).  */
+  pr_set (me, 2);
+  pthread_t h;
+  if (make (&h, pr_wait, NULL) != 0 || pr_get (h) != 2)
+    printf ("WRONG: inherited 2, got %d\n", pr_get (h)), bad++;
+  pr_set (me, 0);
+
+  /* (P163) SCHED_FIFO/SCHED_RR folded into bands; nice too.  */
+  if (sched_get_priority_min (SCHED_FIFO) != 1
+      || sched_get_priority_max (SCHED_RR) != 99)
+    printf ("WRONG: SCHED_FIFO/RR range should be 1..99\n"), bad++;
+  {
+    struct sched_param f = { 60 };
+    int pol = -1;
+    struct sched_param g = { 0 };
+    if (pthread_setschedparam (w, SCHED_FIFO, &f) != 0
+	|| pthread_getschedparam (w, &pol, &g) != 0 || pol != SCHED_FIFO
+	|| g.sched_priority != 60 || pr_level (w) != 8)
+      printf ("WRONG: worker SCHED_FIFO 60: policy %d, %d, level %d\n", pol,
+	      g.sched_priority, pr_level (w)), bad++;
+    f.sched_priority = 20;
+    if (pthread_setschedparam (w, SCHED_RR, &f) != 0 || pr_level (w) != 4)
+      printf ("WRONG: worker SCHED_RR 20: level %d\n", pr_level (w)), bad++;
+    f.sched_priority = 0;
+    if (pthread_setschedparam (w, SCHED_FIFO, &f) != EINVAL)
+      printf ("WRONG: SCHED_FIFO 0 accepted\n"), bad++;
+    f.sched_priority = 100;
+    if (pthread_setschedparam (w, SCHED_FIFO, &f) != EINVAL)
+      printf ("WRONG: SCHED_FIFO 100 accepted\n"), bad++;
+    f.sched_priority = 10;
+    if (pthread_setschedparam (me, SCHED_FIFO, &f) != 0
+	|| pthread_getschedparam (me, &pol, &g) != 0 || pol != SCHED_FIFO
+	|| g.sched_priority != 10)
+      printf ("WRONG: core 0 SCHED_FIFO 10 not recorded\n"), bad++;
+    pr_set (me, 0);
+    pr_set (w, 0);
+    /* An attribute's 60 (a real-time value) gives +8.  */
+    pthread_attr_t r = aux_attr;
+    struct sched_param q = { 60 };
+    pthread_attr_setschedparam (&r, &q);
+    pthread_t rt;
+    if (pthread_create (&rt, &r, pr_wait, NULL) != 0 || pr_level (rt) != 8)
+      printf ("WRONG: attribute 60: level %d\n", pr_level (rt)), bad++;
+    else
+      pthread_join ((pr_stop = 1, rt), NULL), pr_stop = 0;
+    /* nice on a worker thread.  */
+    pthread_t nt;
+    if (make (&nt, pr_nicer, NULL) == 0)
+      {
+	pthread_join (nt, NULL);
+	printf ("prio: nice 5 -> %d, 15 -> %d, -10 -> %d (997: refused),"
+		" 0 -> %d\n", pr_nice_res[0], pr_nice_res[1], pr_nice_res[2],
+		pr_nice_res[3]);
+	if (pr_nice_res[0] != -4 || pr_nice_res[1] != -8
+	    || (pr_nice_res[2] != 4 && pr_nice_res[2] != 997)
+	    || pr_nice_res[3] != 0)
+	  printf ("WRONG: nice bands\n"), bad++;
+      }
+    setpriority (PRIO_PROCESS, 0, 0);
+  }
+
+  pr_stop = 1;
+  pthread_join (w, NULL);
+  pthread_join (e, NULL);
+  pthread_join (h, NULL);
+
+  /* Core 0 keeps the round robin: main at 15, another core-0 thread at
+     -16, both spinning: neither gets more than three times the other.  */
+  pr_set (me, 15);
+  pthread_attr_t c0;
+  pthread_attr_init (&c0);
+  pthread_attr_setmwc_np (&c0, 0);
+  sp.sched_priority = -16;
+  pthread_attr_setschedparam (&c0, &sp);
+  pr_stop = 0;
+  pr_work[0] = pr_work[1] = 0;
+  pthread_t c, stopper;
+  pthread_create (&c, &c0, pr_spin, (void *) 1);
+  /* A worker stops them after 1 s (main only spins).  */
+  make (&stopper, pr_stopper, NULL);
+  while (!pr_stop)
+    pr_work[0]++;
+  pthread_join (c, NULL);
+  pthread_join (stopper, NULL);
+  pr_set (me, 0);
+  printf ("prio: core 0, main at 15 %lu loops, a thread at -16 %lu"
+	  " (the stopper slept %lld ms, nanosleep %d, errno %d)\n",
+	  pr_work[0], pr_work[1], pr_slept / 1000000, pr_sleep_r,
+	  pr_sleep_errno);
+  if (pr_work[0] == 0 || pr_work[1] == 0 || pr_work[0] > 3 * pr_work[1]
+      || pr_work[1] > 3 * pr_work[0])
+    printf ("WRONG: core 0's turns should stay about equal\n"), bad++;
+
+  /* On the workers: more busy threads than workers, half at 0, half at
+     -1: those at 0 should get most of the time (MWC: about 86/14).  */
+  int n = __ul_mwc.workers + 1;
+  if (n > 8)
+    n = 8;
+  pthread_t s[16];
+  pr_stop = 0;
+  for (int i = 0; i < 2 * n; i++)
+    {
+      pr_work[i] = 0;
+      pthread_attr_t b = aux_attr;
+      struct sched_param q = { i < n ? 0 : -1 };
+      pthread_attr_setschedparam (&b, &q);
+      if (pthread_create (&s[i], &b, pr_spin, (void *) (long) i) != 0)
+	{
+	  printf ("WRONG: thread %d not made\n", i);
+	  bad++;
+	}
+      if (i >= n)
+	pr_set (s[i], -1);	/* (as the attribute: set again while it runs) */
+    }
+  long long t0 = now_ns ();
+  struct timespec d2 = { 2, 0 };
+  int ur = nanosleep (&d2, NULL);
+  long long t1 = now_ns ();
+  pr_stop = 1;
+  printf ("prio: main slept %lld ms (nanosleep %d)\n", (t1 - t0) / 1000000, ur);
+  unsigned long long high = 0, low = 0;
+  for (int i = 0; i < 2 * n; i++)
+    {
+      pthread_join (s[i], NULL);
+      if (i < n)
+	high += pr_work[i];
+      else
+	low += pr_work[i];
+    }
+  unsigned int share = high + low ? (unsigned int) (high * 100 / (high + low))
+		       : 0;
+  printf ("prio: workers, %d threads at 0 and %d at -1: %u%% / %u%%\n", n, n,
+	  share, 100 - share);
+  if (share < 70)
+    printf ("WRONG: the threads at 0 should get most of the time\n"), bad++;
+  printf ("%s\n", bad ? "FAIL" : "PASS");
+  return bad != 0;
 }
 
 /* (P79) Octave's gap 23: a pthread_atfork prepare handler that joins a
@@ -3548,6 +5357,247 @@ faultresume_mode (void)
   return bad;
 }
 
+/* (P168, P170, the OpenJDK port) faultthreads: recoverable faults while other
+   core-0 threads run, so the ticker is on.  Two threads each make 3,000
+   faults the handler carries on from, a third only counts.  Every 16th
+   handler call takes over a tick, so a switch is due when it returns.
+   r4-r8 must be as they were, and every load must give 42.  With an
+   argument, a thread on another core counts too (the big lock is used).
+   5.0.3.15 lost the context there: a crash at a tiny pc.  Before P170 a
+   thread could also be given the other's registers.  faultone: only the
+   first thread faults (P168 alone).  */
+static volatile int ft_stop, ft_bad, ft_calls;
+static volatile unsigned int ft_spins, ft_aux_spins;
+static volatile int ft_done[2];
+static unsigned int ft_start;
+
+/* A minute is far too long: say how far each thread got, and end.  */
+static void
+ft_check_time (const char *who)
+{
+  unsigned int t;
+  _swix (OS_ReadMonotonicTime, _OUT(0), &t);
+  if (t - ft_start < 6000)
+    return;
+  char m[160];
+  int n = snprintf (m, sizeof m, "WRONG: stuck (%s): %d and %d faults, %d"
+		    " handler calls, counting thread %u, aux %u\nFAIL\n", who,
+		    ft_done[0], ft_done[1], ft_calls, ft_spins, ft_aux_spins);
+  write (1, m, n);
+  _exit (1);
+}
+
+static void
+ft_handler (int sig, siginfo_t *si, void *ctx)
+{
+  struct sigcontext *uc = ctx;
+  if (sig != SIGSEGV || uc->arm_r1 != (unsigned long) fr_page
+      || (unsigned long) si->si_addr != uc->arm_r1 + 8)
+    {
+      if (ft_bad++ < 5)
+	printf ("WRONG: handler: sig %d pc %lx r1 %lx addr %p\n", sig,
+		uc->arm_pc, uc->arm_r1, si->si_addr);
+      if (sig != SIGSEGV || ft_bad > 50)
+	_exit (1);
+    }
+  if ((++ft_calls & 15) == 0)
+    {
+      unsigned int t0, t;
+      _swix (OS_ReadMonotonicTime, _OUT(0), &t0);
+      do
+	_swix (OS_ReadMonotonicTime, _OUT(0), &t);
+      while (t - t0 < 3);
+      ft_check_time ("handler");
+    }
+  uc->arm_r0 = 42;
+  uc->arm_pc += 4;
+}
+
+static int __attribute__ ((noinline))
+ft_load (unsigned int seed)
+{
+  register void *r1 __asm__ ("r1") = fr_page;
+  register unsigned int r2 __asm__ ("r2") = seed;
+  register int r0 __asm__ ("r0") = 0;
+  register unsigned int r3 __asm__ ("r3") = 0;
+  __asm__ volatile ("add r4, r2, #1\n\t"
+		    "add r5, r2, #2\n\t"
+		    "add r6, r2, #3\n\t"
+		    "add r7, r2, #4\n\t"
+		    "add r8, r2, #5\n\t"
+		    "cmp r1, r1\n\t"
+		    "ldr r0, [r1, #8]\n\t"
+		    "movne r0, #0\n\t"
+		    "sub r4, r4, r2\n\t"
+		    "sub r5, r5, r2\n\t"
+		    "sub r6, r6, r2\n\t"
+		    "sub r7, r7, r2\n\t"
+		    "sub r8, r8, r2\n\t"
+		    "orr r3, r4, r5, lsl #4\n\t"
+		    "orr r3, r3, r6, lsl #8\n\t"
+		    "orr r3, r3, r7, lsl #12\n\t"
+		    "orr r3, r3, r8, lsl #16\n\t"
+		    : "+r" (r0), "+r" (r3) : "r" (r1), "r" (r2)
+		    : "r4", "r5", "r6", "r7", "r8", "cc", "memory");
+  return r3 == 0x54321 ? r0 : -1;
+}
+
+static void *
+ft_faulter (void *arg)
+{
+  unsigned int seed = (unsigned int) arg;
+  int ok = 0;
+  for (int i = 0; i < 3000; i++)
+    {
+      double d = i + 0.5;
+      __asm__ volatile ("" : "+w" (d));
+      ok += ft_load (seed + i) == 42 && d == i + 0.5;
+      ft_done[seed == 0x1000] = i + 1;
+    }
+  return (void *) ok;
+}
+
+static void *
+ft_counter (void *arg)
+{
+  volatile unsigned int *n = arg;
+  while (!ft_stop)
+    if ((++*n & 0xfffff) == 0 && n == &ft_spins)
+      ft_check_time ("counter");
+  return NULL;
+}
+
+static int
+faultthreads_mode (int aux, int one)
+{
+  int bad = 0;
+  struct sigaction sa;
+  memset (&sa, 0, sizeof sa);
+  sa.sa_sigaction = ft_handler;
+  sa.sa_flags = SA_SIGINFO;
+  sigaction (SIGSEGV, &sa, NULL);
+  setvbuf (stdout, NULL, _IONBF, 0);
+  fr_page = mmap (NULL, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  if (fr_page == MAP_FAILED)
+    {
+      printf ("WRONG: no page\nFAIL\n");
+      return 1;
+    }
+  _swix (OS_ReadMonotonicTime, _OUT(0), &ft_start);
+  pthread_attr_t c0;
+  pthread_attr_init (&c0);
+  pthread_attr_setmwc_np (&c0, 0);
+  pthread_t a = 0, b, c;
+  if (aux && pthread_create (&a, &aux_attr, ft_counter,
+			     (void *) &ft_aux_spins) != 0)
+    printf ("WRONG: aux thread\n"), bad++, a = 0;
+  if ((!one && pthread_create (&b, &c0, ft_faulter, (void *) 0x1000) != 0)
+      || pthread_create (&c, &c0, ft_counter, (void *) &ft_spins) != 0)
+    {
+      printf ("WRONG: threads\nFAIL\n");
+      return 1;
+    }
+  int ok1 = (int) ft_faulter ((void *) 0x100000), ok2 = 0;
+  void *r = (void *) 3000;
+  if (!one)
+    pthread_join (b, &r);
+  ok2 = (int) r;
+  ft_stop = 1;
+  pthread_join (c, NULL);
+  if (a)
+    pthread_join (a, NULL);
+  printf ("faultthreads%s: %d and %d of 3000 carried on right, %d handler"
+	  " calls, %d wrong; the counting thread got %s\n",
+	  aux ? "mwc" : one ? " (one)" : "",
+	  ok1, ok2, ft_calls, ft_bad, ft_spins ? "turns" : "none");
+  bad += ok1 != 3000 || ok2 != 3000 || ft_bad || ft_spins == 0
+	 || (a && ft_aux_spins == 0);
+  signal (SIGSEGV, SIG_DFL);
+  munmap (fr_page, 4096);
+  printf ("%s\n", bad ? "FAIL" : "PASS");
+  return bad;
+}
+
+/* (P177, the OpenJDK port) A SIGSEGV handler that takes a mutex other core-0
+   threads are queued for, as HotSpot's may.  handlerlock: the handler only
+   takes it when it's free (trylock); letting go of it with a thread still
+   on its list used to be the fatal "pthread_yield called with context
+   switching disabled".  handlerblock: it waits for it (pthread_mutex_lock),
+   which can't work, as no other thread can run until the handler returns:
+   must end the program, with a message that says so.  */
+static pthread_mutex_t hl_m = PTHREAD_MUTEX_INITIALIZER;
+static volatile int hl_block, hl_got, hl_queued, hl_calls;
+static volatile unsigned int hl_turns;
+
+static void
+hl_handler (int sig, siginfo_t *si, void *ctx)
+{
+  struct sigcontext *uc = ctx;
+  (void) sig, (void) si;
+  hl_calls++;
+  if ((hl_block ? pthread_mutex_lock (&hl_m) : pthread_mutex_trylock (&hl_m))
+      == 0)
+    {
+      hl_got++;
+      hl_queued += hl_m.waiting != NULL;
+      pthread_mutex_unlock (&hl_m);
+    }
+  uc->arm_r0 = 42;
+  uc->arm_pc += 4;
+}
+
+static void *
+hl_user (void *arg)
+{
+  (void) arg;
+  while (!ft_stop)
+    {
+      pthread_mutex_lock (&hl_m);
+      sched_yield ();		/* others queue for it */
+      hl_turns++;
+      pthread_mutex_unlock (&hl_m);
+    }
+  return NULL;
+}
+
+static int
+handlerlock_mode (int block)
+{
+  struct sigaction sa;
+  memset (&sa, 0, sizeof sa);
+  sa.sa_sigaction = hl_handler;
+  sa.sa_flags = SA_SIGINFO;
+  sigaction (SIGSEGV, &sa, NULL);
+  setvbuf (stdout, NULL, _IONBF, 0);
+  hl_block = block;
+  fr_page = mmap (NULL, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  pthread_attr_t c0;
+  pthread_attr_init (&c0);
+  pthread_attr_setmwc_np (&c0, 0);
+  pthread_t t[3];
+  for (int i = 0; i < 3; i++)
+    pthread_create (&t[i], &c0, hl_user, NULL);
+  int ok = 0;
+  const int n = 3000;
+  for (int i = 0; i < n; i++)
+    {
+      ok += ft_load (0x1000 + i) == 42;
+      sched_yield ();
+    }
+  ft_stop = 1;
+  for (int i = 0; i < 3; i++)
+    pthread_join (t[i], NULL);
+  int bad = ok != n || hl_calls != n || hl_queued == 0 || hl_turns == 0
+	    || hl_m.owner != NULL || hl_m.waiting != NULL;
+  printf ("handler%s: %d of %d faults carried on right; the handler had the"
+	  " mutex %d times, %d with a thread queued for it; the others %u"
+	  " times\n%s\n", block ? "block" : "lock", ok, n, hl_got, hl_queued,
+	  hl_turns, bad ? "FAIL" : "PASS");
+  signal (SIGSEGV, SIG_DFL);
+  munmap (fr_page, 4096);
+  return bad;
+}
+
 /* (P89) A fault in a SIGSEGV handler is delivered again, nested, as a
    JVM's error reporter and SafeFetch need.  Each level faults on its own
    address (page + 64 * level + 8); after the nested one has carried on,
@@ -3745,6 +5795,87 @@ wf_wait (int calls)
   for (int i = 0; i < 300 && wf_calls < calls; i++)
     usleep (10000);
   return wf_calls >= calls;
+}
+
+/* startfault (P182, from riscos-ffmpeg): threads on other cores that fault
+   on their first instruction, while core 0 waits for each and has nothing
+   else to do.  Every one must be reported.  Core 0 used to forget one it
+   heard of too early.  The second round has two more threads there, which
+   keep MWC's scheduler busy.  */
+static sem_t sf_sem;
+static volatile int sf_stop;
+
+static void
+sf_handler (int sig, siginfo_t *si, void *ctx)
+{
+  (void) sig, (void) si, (void) ctx;
+  wf_calls++;
+  sem_post (&sf_sem);
+}
+
+static void *
+sf_yield (void *arg)
+{
+  (void) arg;
+  while (!sf_stop)
+    sched_yield ();
+  return NULL;
+}
+
+static int
+startfault_mode (int n)
+{
+  int bad = 0;
+  if (!mwc)
+    {
+      printf ("startfault: needs MWC\nPASS\n");
+      return 0;
+    }
+  struct sigaction sa;
+  memset (&sa, 0, sizeof sa);
+  sa.sa_sigaction = sf_handler;
+  sa.sa_flags = SA_SIGINFO;
+  sigaction (SIGILL, &sa, NULL);
+  sem_init (&sf_sem, 0, 0);
+  pthread_attr_t det = aux_attr;
+  pthread_attr_setdetachstate (&det, PTHREAD_CREATE_DETACHED);
+  for (int round = 0; round < 2; round++)
+    {
+      pthread_t y[2], t;
+      int lost = 0;
+      sf_stop = 0;
+      for (int i = 0; round && i < 2; i++)
+	make (&y[i], sf_yield, NULL);
+      wf_calls = 0;
+      for (int i = 0; i < n; i++)
+	{
+	  struct timespec ts;
+	  if (pthread_create (&t, &det, (void *(*) (void *)) fr_udf_insn,
+			      NULL) != 0)
+	    {
+	      printf ("WRONG: pthread_create failed at %d\n", i), bad++;
+	      break;
+	    }
+	  clock_gettime (CLOCK_REALTIME, &ts);
+	  ts.tv_sec++;
+	  while (sem_timedwait (&sf_sem, &ts) != 0)
+	    if (errno != EINTR)
+	      {
+		lost++;
+		break;
+	      }
+	}
+      sf_stop = 1;
+      for (int i = 0; round && i < 2; i++)
+	pthread_join (y[i], NULL);
+      printf ("startfault: %s: %d threads faulted as they started, %d never"
+	      " reported\n", round ? "workers busy" : "workers idle", n, lost);
+      if (lost)
+	bad++;
+    }
+  signal (SIGILL, SIG_DFL);
+  printf ("%s\n", bad ? "FAIL" : "PASS");
+  return bad;
 }
 
 static int
@@ -4767,12 +6898,48 @@ main (int argc, char **argv)
     return mapexec_mode ();
   if (strcmp (mode, "bigmap") == 0)
     return bigmap_mode ();
+  if (strcmp (mode, "preadmix") == 0)
+    return preadmix_mode ();
+  if (strcmp (mode, "lseekread") == 0)
+    return lseekread_mode ();
+  if (strcmp (mode, "regcheck") == 0)
+    return regcheck_mode (argc > 2 ? atoi (argv[2]) : 20);
+  if (strcmp (mode, "ctxcorrupt") == 0)
+    return ctxcorrupt_mode ();
+  if (strcmp (mode, "cbcorrupt") == 0)
+    return cbcorrupt_mode ();
+  if (strcmp (mode, "regcheckwimp") == 0)
+    {
+      rc_wimp = 1;
+      return regcheck_mode (argc > 2 ? atoi (argv[2]) : 20);
+    }
+  if (strcmp (mode, "core0fromaux") == 0)
+    return core0fromaux_mode ();
   if (strcmp (mode, "closedown") == 0)
     return closedown_mode ();
   if (strcmp (mode, "pmpmt") == 0)
     return pmpmt_mode ();
   if (strcmp (mode, "eprintf") == 0)
     return eprintf_mode ();
+  if (strcmp (mode, "trimrace") == 0)
+    return trimrace_mode (argc, argv);
+  if (strcmp (mode, "fatalmap") == 0)
+    return fatalmap_mode ();
+  if (strcmp (mode, "prio") == 0)
+    return prio_mode ();
+  if (strcmp (mode, "cbgap") == 0)
+    {
+      if (argc > 3)
+	{
+	  cg_how = strcmp (argv[3], "counter") == 0 ? 1
+		   : strcmp (argv[3], "swi") == 0 ? 2
+		   : strcmp (argv[3], "clock") == 0 ? 3 : 0;
+	  return cbgap_plain (atoi (argv[2]));
+	}
+      return cbgap_mode (argc > 2 ? atoi (argv[2]) : 0);
+    }
+  if (strcmp (mode, "tickersolo") == 0)
+    return tickersolo_mode ();
   if (strcmp (mode, "pmprace") == 0)
     return pmprace_mode ();
   if (strcmp (mode, "popenfork") == 0)
@@ -4840,10 +7007,28 @@ main (int argc, char **argv)
     return todfine_mode ();
   if (strcmp (mode, "faultresume") == 0)
     return faultresume_mode ();
+  if (strcmp (mode, "faultthreads") == 0)
+    return faultthreads_mode (0, 0);
+  if (strcmp (mode, "lockfair") == 0)
+    {
+      if (argc > 2 && atoi (argv[2]) > 0 && atoi (argv[2]) <= 60)
+	lf_ns = atoi (argv[2]) * 1000000000LL;
+      return lockfair_mode ();
+    }
+  if (strcmp (mode, "handlerlock") == 0)
+    return handlerlock_mode (0);
+  if (strcmp (mode, "handlerblock") == 0)
+    return handlerlock_mode (1);
+  if (strcmp (mode, "faultone") == 0)
+    return faultthreads_mode (0, 1);
+  if (strcmp (mode, "faultthreadsmwc") == 0)
+    return faultthreads_mode (1, 0);
   if (strcmp (mode, "faultnest") == 0)
     return faultnest_mode (0);
   if (strcmp (mode, "faultnestmax") == 0)
     return faultnest_mode (1);
+  if (strcmp (mode, "startfault") == 0)
+    return startfault_mode (argc > 2 ? atoi (argv[2]) : 300);
   if (strcmp (mode, "workerfault") == 0)
     return workerfault_mode ();
   if (strcmp (mode, "statvfs") == 0)
@@ -4899,6 +7084,12 @@ main (int argc, char **argv)
     return clock0_mode ();
   if (strcmp (mode, "mutexes") == 0)
     return mutexes_mode ();
+  if (strcmp (mode, "joingap") == 0)
+    return joingap_mode ();
+  if (strcmp (mode, "mainjoin") == 0)
+    return mainjoin_mode (argc > 2 ? atoi (argv[2]) : 0);
+  if (strcmp (mode, "zerolock") == 0)
+    return zerolock_mode ();
   if (strcmp (mode, "bigblock") == 0)
     return bigblock_mode ();
   if (strcmp (mode, "bigoff") == 0)
@@ -5064,6 +7255,10 @@ main (int argc, char **argv)
 	  printf ("suspend: MWC level %u: %d\n", mwc ? __ul_mwc.level : 0, e);
 	  if (mwc)
 	    CHECK (e == ENOTSUP, "before level 6: ENOTSUP (%d)", e);
+	  /* Without MWC a thread on this core can be suspended: let it go
+	     again, or the join below deadlocks (no runnable threads).  */
+	  if (e == 0)
+	    pthread_resume_thread (t[0]);
 	  sus_stop = 1;
 	  pthread_join (t[0], NULL);
 	  printf ("%d checks, %d wrong\n%s\n", checks, fails, fails ? "FAIL" : "PASS");

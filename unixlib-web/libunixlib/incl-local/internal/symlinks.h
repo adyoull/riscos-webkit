@@ -24,6 +24,19 @@ int
 __resolve_symlinks (const char *filename_in, char *filename_out,
 		    size_t fn_out_size, int one_step_only);
 
+/* 2026 (P145): catalogue information, as OS_File 17 gives it.  */
+struct __ul_catinfo
+{
+  int valid;
+  int load_ok;			/* LOAD is known (a typed file) */
+  unsigned int objtype, load, exec, length, attr;
+};
+
+int
+__resolve_symlinks_info (const char *filename_in, char *filename_out,
+			 size_t fn_out_size, int one_step_only,
+			 struct __ul_catinfo *info);
+
 #endif
 
 #endif

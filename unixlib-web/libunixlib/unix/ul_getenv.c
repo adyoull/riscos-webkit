@@ -46,6 +46,45 @@ __getenv_from_os (const char *name, char *buf, size_t buflen, char **call)
       return NULL;
     }
 
+  /* 2026 (P138): a value (not an enumeration) is read straight into a
+     buffer of FIRST_TRY bytes: one OS_ReadVarVal rather than two (one for
+     the length, then one for the value), which on another core (MWC) is
+     one round trip to core 0 rather than two.  Macros and numbers are
+     expanded as before (reason 3).  A value that doesn't fit (error
+     &1E4) takes the old way.  */
+  if (buf == NULL && call == NULL)
+    {
+      enum { FIRST_TRY = 256 };
+      char *try_buf = malloc (FIRST_TRY);
+      if (try_buf == NULL)
+	return NULL;
+      regs[0] = (int) name;
+      regs[1] = (int) try_buf;
+      /* One less than the size so it can be terminated below.  */
+      regs[2] = FIRST_TRY - 1;
+      regs[3] = 0;
+      regs[4] = 3;
+      err = __os_swi (OS_ReadVarVal, regs);
+      if (!err && regs[2] >= 0 && regs[2] < FIRST_TRY - 1)
+	{
+	  /* Not trimmed with realloc: that made a short value slower on
+	     core 0 than the two SWIs (Pi 4: 2000 reads 3.2 ms before,
+	     8.6 ms with realloc).  */
+	  try_buf[regs[2]] = '\0';
+	  return try_buf;
+	}
+      free (try_buf);
+      if (err && *(int *) err != 0x1E4)
+	{
+	  /* Not found (or another error): as below.  Do not set the
+	     errno if the variable was not found.  */
+	  if (regs[2] != 0)
+	    __ul_seterr (err, EOPSYS);
+	  return NULL;
+	}
+      /* Too long for the first try: the old way.  */
+    }
+
   if (buf == NULL)
     {
       /* Find size of buffer required.  */
@@ -193,17 +232,80 @@ __getenv_from_env (const char *name)
    name doesn't contain a $ then we look the value up in the program's
    private environment.
    Return found value or NULL.  */
+/* 2026 (P124): the value of a RISC OS variable is a buffer from
+   __getenv_from_os that the next call frees.  It was one buffer for the
+   whole program: two threads calling getenv freed each other's (and freed
+   it twice), corrupting the heap.  Found with mwcruntest regcheck on the
+   ARMX6 (three threads on other cores reading Wimp$ScrapDir: the bytes
+   "SCSI" in a freed block's links, and a data abort freeing a thread's
+   malloc cache at pthread_join); a thread switch on core 0 between the
+   free and the store could do the same.  Once threads exist, each thread
+   has its own buffer (thread-specific data, freed when the thread ends),
+   so a value stays valid until the same thread's next call, as before for
+   a single thread.  Before any thread exists, the one buffer is used as
+   before.  */
+/* 2026 (P157): the key is made under UnixLib's hold, not with
+   pthread_once.  getenv is called with the hold already taken (by
+   __pwddefault, the own mmap area's set-up, mmap's logging, riscosify's
+   first call), and pthread_once may wait on a mutex or condition: on a
+   thread on another core that wait slept owning the big lock, so the
+   thread making the key, which needs the lock, never finished (review
+   of GTK's report, 20 Dec).  The hold is taken again here (it nests), so
+   two threads can't both make it.  0 not yet, 1 made, -1 failed.  */
+static pthread_key_t getenv_key;
+static int getenv_key_ok;
+
+static void
+getenv_key_make (void)
+{
+  if (__atomic_load_n (&getenv_key_ok, __ATOMIC_ACQUIRE) != 0)
+    return;
+  __pthread_disable_ints ();
+  if (getenv_key_ok == 0)
+    {
+      pthread_key_t k;
+      int ok = pthread_key_create (&k, free) == 0;
+      /* (review) If making it called getenv again (malloc's logging),
+	 that call made one: keep it, give this one back.  */
+      if (getenv_key_ok != 0)
+	{
+	  if (ok)
+	    pthread_key_delete (k);
+	}
+      else
+	{
+	  if (ok)
+	    getenv_key = k;
+	  __atomic_store_n (&getenv_key_ok, ok ? 1 : -1, __ATOMIC_RELEASE);
+	}
+    }
+  __pthread_enable_ints ();
+}
+
 char *
 getenv (const char *name)
 {
   if (strchr (name, '$'))
     {
       static char *buf = NULL;
+      char *val = __getenv_from_os (name, NULL, 0, NULL);
 
-      free (buf);
-      buf = __getenv_from_os (name, NULL, 0, NULL);
-
-      return buf;
+      if (!__ul_global.pthread_system_running)
+	{
+	  free (buf);
+	  buf = val;
+	  return val;
+	}
+      getenv_key_make ();
+      if (getenv_key_ok > 0)
+	{
+	  char *old = pthread_getspecific (getenv_key);
+	  if (pthread_setspecific (getenv_key, val) == 0)
+	    free (old);
+	}
+      /* (Without a key the value is never freed: a small leak, not a
+	 buffer another thread may still be reading.)  */
+      return val;
     }
   else
     return __getenv_from_env (name);

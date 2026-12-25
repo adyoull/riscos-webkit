@@ -109,7 +109,8 @@ enum
 /* (P54) Free for a new mapping.  */
 #define PG_AVAIL(k) ((k) == PG_FREE || (k) == PG_CACHED)
 
-#define PMP_AREAS 8
+/* (web76) 24, not 8: areas may be smaller than 48 MB now (pmp_add).  */
+#define PMP_AREAS 24
 
 struct pmp
 {
@@ -213,6 +214,7 @@ pmp_add (unsigned pages)
 {
   if (pmp_count >= PMP_AREAS)
     return NULL;
+  unsigned least = pages;
   if (pages < pmp_default_pages)
     pages = pmp_default_pages;
 
@@ -243,11 +245,23 @@ pmp_add (unsigned pages)
   void *base;
   int max;
   unsigned phys = 256;
-  pst.swis++;
-  if (_swix (OS_DynamicArea, _INR (0, 9) | _OUT (1) | _OUT (3) | _OUT (5),
-	     0, -1, 0, -1, (1 << 7) | (1 << 8) | (1 << 20), pages * PAGE,
-	     pmp_handler, 0, name, phys, &area, &base, &max))
+  /* (web76) If there aren't that many addresses together, ask for fewer,
+     down to what is needed now: a full address space used to end in
+     ARMEABISupport's 100 MB areas, or in no memory at all.  */
+  for (;;)
     {
+      pst.swis++;
+      if (!_swix (OS_DynamicArea, _INR (0, 9) | _OUT (1) | _OUT (3) | _OUT (5),
+		  0, -1, 0, -1, (1 << 7) | (1 << 8) | (1 << 20), pages * PAGE,
+		  pmp_handler, 0, name, phys, &area, &base, &max))
+	break;
+      if (pages > least)
+	{
+	  pages /= 2;
+	  if (pages < least)
+	    pages = least;
+	  continue;
+	}
       _swix (OS_Module, _INR (0, 2), 7, 0, kind);
       adding = 0;
       return NULL;
@@ -533,9 +547,11 @@ pmp_back (int out, struct pmp *a, unsigned first, unsigned n)
    are zeroed and used as they are (given PROT if it isn't read/write).
    (P77) So are KEPT pages; STALE ones are mapped in and zeroed.  The
    SWIs and the zeroing are made with the lock let go of (if it may be),
-   the pages BUSY meanwhile (P78).  The range is settled.  */
+   the pages BUSY meanwhile (P78).  The range is settled.
+   (P152) Without ZERO, pages new to the range aren't zeroed: for malloc,
+   whose memory needn't be (calloc zeroes its own).  */
 static int
-pmp_commit (struct pmp *a, unsigned first, unsigned n, int prot)
+pmp_commit (struct pmp *a, unsigned first, unsigned n, int prot, int zero)
 {
   if (!pmp_grow_phys (a, first + n))
     return 0;
@@ -639,8 +655,9 @@ pmp_commit (struct pmp *a, unsigned first, unsigned n, int prot)
 		}
 	      else
 		{
-		  memset (a->base + (size_t) (first + i) * PAGE, 0,
-			  run * PAGE);
+		  if (zero)
+		    memset (a->base + (size_t) (first + i) * PAGE, 0,
+			    run * PAGE);
 		  if (ap != ap_fill)
 		    {
 		      for (unsigned k = 0; k < run; k++)
@@ -689,7 +706,8 @@ pmp_commit (struct pmp *a, unsigned first, unsigned n, int prot)
 	      list[k][2] = ap;
 	    }
 	  int out = pmp_let_go ();
-	  memset (a->base + (size_t) (first + i) * PAGE, 0, run * PAGE);
+	  if (zero)
+	    memset (a->base + (size_t) (first + i) * PAGE, 0, run * PAGE);
 	  /* (P112, from Strada, 11 Dec: a prefetch abort in JIT code)  The
 	     test was ap == ap_fill, which holds for PROT_READ|PROT_WRITE|
 	     PROT_EXEC too: cached pages kept read/write, not executable.
@@ -726,7 +744,8 @@ pmp_commit (struct pmp *a, unsigned first, unsigned n, int prot)
 	  int ok = in;
 	  if (in)
 	    {
-	      memset (a->base + (size_t) (first + i) * PAGE, 0, run * PAGE);
+	      if (zero)
+		memset (a->base + (size_t) (first + i) * PAGE, 0, run * PAGE);
 	      if (ap != ap_fill)
 		{
 		  for (unsigned k = 0; k < run; k++)
@@ -981,7 +1000,18 @@ pmp_refix (struct pmp *a, unsigned first, unsigned n, int prot)
 }
 
 /* (P54) Cached pages beyond the limit go back to RISC OS, the highest
-   first, down to three quarters of it.  */
+   first, down to three quarters of it.
+
+   2026 (P129, from 0 A.D. on the ARMX6, M8: a memset into a page of a
+   new mapping faulted)  At most BATCH pages a pmp_release.  The pages
+   trimmed aren't the caller's: they were cached when this scan saw them.
+   A release of more than BATCH pages lets the lock go between batches
+   (P77, on another core), and meanwhile another thread's mmap could take
+   the cached pages of a later batch (KEPT, then MAPPED, zeroed and in
+   use); that batch then read them as the new mapping's and gave them
+   back, so the new mapping had pages with nothing behind them.  One
+   batch is read and made BUSY with the lock held, and the scan goes on
+   from what the pages are when the lock is back.  */
 static void
 pmp_trim (void)
 {
@@ -1001,7 +1031,8 @@ pmp_trim (void)
 	    }
 	  unsigned end = p;
 	  while (p > 0 && a->kind[p - 1] == PG_CACHED
-		 && end - (p - 1) <= pmp_cached - target)
+		 && end - (p - 1) <= pmp_cached - target
+		 && end - (p - 1) <= BATCH)
 	    p--;
 	  pmp_release (a, p, end - p, PG_FREE);
 	}
@@ -1064,8 +1095,29 @@ pmp_find (struct pmp *a, unsigned n)
 
 /* mmap for an anonymous private mapping, or (void *) -2 if it isn't
    ours to do (UnixLib then uses ARMEABISupport as before).  */
+static void *pmp_mmap_z (void *addr, size_t len, int prot, int flags,
+			 int zero);
+
 void *
 __pmp_mmap (void *addr, size_t len, int prot, int flags)
+{
+  return pmp_mmap_z (addr, len, prot, flags, 1);
+}
+
+/* 2026 (P152): for malloc (stdlib/alloc.c): anonymous read/write memory
+   whose new pages aren't zeroed.  A malloc of 64 KB or more comes from
+   here; every page was zeroed (cached ones too, from blocks this program
+   freed), under malloc's lock, and calloc then zeroed it all again:
+   about 4 ms a megabyte on the ARMX6.  Results as __pmp_mmap.  */
+void *
+__pmp_mmap_nozero (size_t len)
+{
+  return pmp_mmap_z (NULL, len, PROT_READ | PROT_WRITE,
+		     MAP_ANON | MAP_PRIVATE, 0);
+}
+
+static void *
+pmp_mmap_z (void *addr, size_t len, int prot, int flags, int zero)
 {
   /* W34: MAP_SHARED|MAP_ANON too.  Nothing else can reach an anonymous
      mapping (there is no descriptor to open it by, and RISC OS has no
@@ -1134,7 +1186,7 @@ __pmp_mmap (void *addr, size_t len, int prot, int flags)
 	 stay, mapped out).  */
       if (prot == PROT_NONE && kept)
 	pmp_release_kept (a, first, n);
-      if (prot == PROT_NONE || pmp_commit (a, first, n, prot))
+      if (prot == PROT_NONE || pmp_commit (a, first, n, prot, zero))
 	result = a->base + (size_t) first * PAGE;
       else
 	{
@@ -1218,7 +1270,7 @@ __pmp_mprotect (void *addr, size_t len, int prot, int *result)
 	}
     }
   else
-    ok = pmp_commit (a, first, n, prot);
+    ok = pmp_commit (a, first, n, prot, 1);
   __pthread_enable_ints ();
   *result = ok ? 0 : __set_errno (ENOMEM);
   return 1;
@@ -1283,7 +1335,8 @@ __pmp_mremap (void *addr, size_t old_len, size_t new_len, int may_move,
       if (pmp_claim_range (a, first + old_n, new_n - old_n)
 	  && prot == PROT_NONE)
 	pmp_release_kept (a, first + old_n, new_n - old_n);
-      if (prot == PROT_NONE || pmp_commit (a, first + old_n, new_n - old_n, prot))
+      if (prot == PROT_NONE
+	  || pmp_commit (a, first + old_n, new_n - old_n, prot, 1))
 	*result = addr;
       else
 	{
@@ -1299,14 +1352,18 @@ __pmp_mremap (void *addr, size_t old_len, size_t new_len, int may_move,
       *result = (void *) __set_errno (ENOMEM);
       return 1;
     }
-  void *moved = __pmp_mmap (NULL, new_len, prot | PROT_READ | PROT_WRITE,
-			    MAP_ANON | MAP_PRIVATE);
+  /* (P152) Not zeroed: the old pages are copied over the start, and only
+     the rest is zeroed (it was all zeroed, then mostly copied over).  */
+  void *moved = pmp_mmap_z (NULL, new_len, prot | PROT_READ | PROT_WRITE,
+			    MAP_ANON | MAP_PRIVATE, 0);
   if (moved == (void *) -1 || moved == (void *) -2)
     {
       *result = (void *) __set_errno (ENOMEM);
       return 1;
     }
   memcpy (moved, addr, old_n * PAGE);
+  memset ((char *) moved + (size_t) old_n * PAGE, 0,
+	  (size_t) (new_n - old_n) * PAGE);
   int dummy;
   if (!(prot & PROT_WRITE))
     __pmp_mprotect (moved, new_len, prot, &dummy);
@@ -1332,6 +1389,30 @@ __pmp_stats (unsigned int *out)
   out[5] = pst.swis;
   out[6] = pmp_cached;
   out[7] = pmp_count;
+  return 1;
+}
+
+/* 2026 (P130): for a fatal fault's report (signal/post.c): if ADDR is in
+   one of UnixLib's mmap areas, which, and what its page is.  0 if not
+   ours.  Reads only (no lock: the program is ending).  */
+int
+__pmp_describe (const void *addr, char *buf, size_t len)
+{
+  static const char *const kinds[] =
+    { "free (not mapped)", "reserved (no memory behind it)", "mapped",
+      "PROT_NONE (hidden)", "cached (freed, still mapped)",
+      "stale (not mapped in)", "busy (being given back)",
+      "kept (being mapped)" };
+  struct pmp *a = pmp_holds (addr, 1);
+  if (!a)
+    return 0;
+  unsigned pg = ((const char *) addr - a->base) / PAGE;
+  unsigned k = a->kind[pg];
+  snprintf (buf, len, "UnixLib's mmap area %d (base &%08X, %u pages, "
+	    "%u cached), page %u: %s, prot %u",
+	    (int) (a - pmps) + 1, (unsigned) a->base, a->pages, pmp_cached,
+	    pg, k < sizeof (kinds) / sizeof (kinds[0]) ? kinds[k] : "?",
+	    (unsigned) a->prot[pg]);
   return 1;
 }
 

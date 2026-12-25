@@ -5,6 +5,158 @@ Versions are UnixLib version numbers, continuing from GCCSDK's UnixLib 5.0
 repo were numbered 0.1.x: 0.1.0, and 0.1.1-rc1, the pre-release of 5.0.1.
 How to release: docs/MAINTAINING.md.
 
+## 5.0.3.18-rc1-web78 (unreleased, experimental, browser only; branch mwc)
+
+- **`__ul_last_exit`**: a function pointer a program can set, called once as it
+  ends, however it ends, just before its memory goes. For what RISC OS doesn't
+  tie to a program: Strada closes its SharedSoundBuffer streams there.
+
+## 5.0.3.18-rc1-web77 (unreleased, experimental, browser only; branch mwc)
+
+- **Merged riscos-unixlib 5.0.3.18-rc1:** P181 (a wait for a lock that can't be
+  let go of says which and who asked), P182 (a fault on another core is always
+  reported, instead of the desktop stopping now and then).
+- Conflicts: version strings, CHANGELOG; patches regenerated.
+
+## 5.0.3.17-web76 (unreleased, experimental, browser only; branch mwc)
+
+- **malloc uses the task's own mmap area when no heap area can be made.** With
+  the heap in dynamic areas it gave up there, so a request of a few bytes
+  failed while megabytes of freed pages were held in "<task> mmap" areas.
+- **A new mmap area asks for less when 48 MB of addresses can't be had**, by
+  halves down to what's needed, before ARMEABISupport's mmap is used. Up to 24
+  areas (8 before).
+
+## 5.0.3.17-web75 (unreleased, experimental, browser only; branch mwc)
+
+- **The heap's further areas ask for 32 MB of addresses each, not 128.** An
+  area's maximum is taken from the addresses all programs share even when it
+  isn't used. With four tabs open on a Pi 4 (Wikipedia, BBC, Guardian,
+  YouTube) Strada's tasks ran out of addresses with 900 MB of memory free.
+
+## 5.0.3.17-web74 (unreleased, experimental, browser only; branch mwc)
+
+- **Merged riscos-unixlib 5.0.3.17** (rc4 and the release): P178 (a join whose
+  thread is just ending), P179 (web73's poll and select on worker cores, their
+  version taken in place of ours), P180 (sigsuspend and a signal that came just
+  before). web73's own change was taken out first.
+- Conflicts: version strings, the test list, CHANGELOG; patches regenerated.
+
+## 5.0.3.17-web72 (unreleased, experimental, browser only; branch mwc)
+
+- riscos-unixlib 5.0.3.17-rc3 merged: P176 (a mutex or rwlock of zeros works, as on Linux), P177 (pthread_mutex_unlock in a signal handler no longer yields).
+
+## 5.0.3.17-web71 (unreleased, experimental, browser only; branch mwc)
+
+- riscos-unixlib 5.0.3.17-rc2 merged: P172 (this branch's web70 fix, now upstream), P173, P174 (core 0 gets the big lock ahead of a worker that keeps taking it), P175 (core 0's fast clock no longer turns itself off after one slow moment).
+
+## 5.0.3.16-web70 (unreleased, experimental, browser only; branch mwc)
+
+- **Each program has its own exception register block** (environment handler
+  13). It was left as RISC OS's own, which every task shares: another task's
+  fault between a program's fault and UnixLib's reading of the block gave the
+  program that task's registers. A repaired unaligned access (the ARMX6) then
+  ended the program (seen: aligntest while another task was crashing), and a
+  crash report could show another program's registers. The caller's block is
+  put back at exit, as the other handlers are.
+- alignthr says where the block is, and does 50,000 loads a thread.
+
+## 5.0.3.16-web69 (unreleased, experimental, browser only; branch mwc)
+
+- **Merged riscos-unixlib 5.0.3.16** (and the 5.0.3.15 release): P167 (the
+  shared library's exports), P168 (a thread that carries on from a fault
+  handler keeps its own registers), P169 (web68's thread naming, its version
+  taken), P170 and P171 (a second thread's fault, and smaller gaps).
+- **web58's unaligned-access repair (the ARMX6) had P168's fault too:** on
+  core 0 it let go of the switcher's hold on the signal handler stack before
+  carrying on. It uses P168's way out now. Test: tests/riscos/alignthr.c.
+- Conflicts: version strings, web68's naming code, CHANGELOG; patches
+  regenerated.
+
+## 5.0.3.15-rc10-web68 (unreleased, experimental, browser only; branch mwc)
+
+- pthread_setname_np on a thread of one's own on a worker core always reaches
+  MWC (!Cores shows it). Called before the creator had stored the thread's
+  MWC handle, the name was lost.
+
+## 5.0.3.15-rc10-web67 (unreleased, experimental, browser only; branch mwc)
+
+- **Merged riscos-unixlib 5.0.3.15-rc10:** P164 (lrint, llrint of 0.5: 0, was
+  2; web66 had it already), P165 (vasprintf with %lld before %s), P166 (rint
+  and nearbyint between 2^18 and 2^19, floats 2^21 and 2^22).
+- Conflicts: version strings, the four lrint files (rc10's taken), the test
+  list, CHANGELOG; patches regenerated.
+
+## 5.0.3.15-rc9-web65 (unreleased, experimental, browser only; branch mwc)
+
+- **Merged riscos-unixlib 5.0.3.15-rc8 and rc9:** P163 (SCHED_FIFO/RR
+  and nice fold into MWC's bands); P162 (with MWC 1.17, thread
+  priorities -16..15 for threads on worker cores; core 0 keeps taking turns;
+  nothing changes on one core).
+- web63/web64 (not listed before): the unaligned-access list records each
+  place's instruction, address, size and direction, and the 32 bytes of code
+  round the first 16 places.
+- Conflicts: version strings, CHANGELOG; patches regenerated.
+
+## 5.0.3.15-rc7-web62 (unreleased, experimental, browser only; branch mwc)
+
+- **Merged riscos-unixlib 5.0.3.15-rc7** (rc4-rc7): P158/P160 (malloc's large
+  blocks zeroed again by default; UnixLib$MallocZero 0 for unzeroed), P159
+  (UnixLib$MallocCheck), P161 (core-0 threads take turns again: a release of
+  the outermost hold yields when the ticker has moved).
+- Conflicts: version strings, the test list (mchktest added), patches
+  regenerated.
+
+## 5.0.3.15-rc3-web61 (unreleased, experimental, browser only; branch mwc)
+
+- **Merged riscos-unixlib 5.0.3.15-rc3:** P156 (a worker thread no longer
+  sleeps owning the big lock: it lets go at any depth for a block or join,
+  at depth 1 for a plain sleep, and takes it back at the same depth; counted
+  in UnixLib$LockStats), P157 (getenv of a "$" name under the hold: the key
+  made without pthread_once).
+- Conflicts: version strings, patches regenerated.
+
+## 5.0.3.15-rc2-web60 (unreleased, experimental, browser only; branch mwc)
+
+- **Merged riscos-unixlib 5.0.3.15-rc2** (the 20 Dec audit fixes): P140
+  (strtod/atof against printf's float conversions: gdtoa's free list, a race
+  between any two threads), P141 (qsort_r), P142 (aligned_alloc), P143 (POSIX
+  poll), P144 (suffix directories), P145-P149 (fewer filing-system SWIs), P150
+  (console output), P151 (O_RDONLY|O_TRUNC reads), P152 (large malloc blocks
+  not zeroed), P153 (sem_post with nobody waiting), P154 (vsqrt in libm), P155
+  (UnixLib$LockStats per caller).
+- Conflicts: version strings, the test list (rc2iotest added beside this
+  branch's own), patches regenerated.
+
+## 5.0.3.15-rc1-web59 (unreleased, experimental, browser only; branch mwc)
+
+- **Merged riscos-unixlib 5.0.3.15-rc1** (5.0.3.14-rc15, -rc16 and the 5.0.3.14
+  release before it): P134 (declarations GCC 14 and later need), P135 (key
+  destructors at thread exit as POSIX has them), P136 (no StackOp for a read
+  into the thread's own stack), P137 (a core-0 thread's sleep is a timed
+  wait, so MWC's Core0Wait can be used), P138 (getenv of a RISC OS variable
+  with one OS_ReadVarVal), P139 (recursive mutex relock and unlock without
+  the hold). The web changes (web50-web58) are kept as they were.
+
+## 5.0.3.14-rc14-web58 (unreleased, experimental, browser only; branch mwc)
+
+- **Unaligned loads and stores done after the fault** (`signal/align.c`).
+  RISC OS on the ARMX6 (i.MX6) traps them (SCTLR.A set); the Pi's allows
+  ARMv7's unaligned LDR/STR/LDRH/STRH. WebKit stored a halfword at an odd
+  address and ended there. An LDR, STR, LDRH, STRH or LDRSH (ARM or Thumb,
+  every addressing mode, unprivileged forms too) whose address isn't a
+  multiple of its size is now done a byte at a time and the thread
+  carries on after it: on core 0 from the error handler
+  (`__ul_exception_from_error`, undoing what `__h_error` did, errno too),
+  on other cores from MWC's fault entry (FSR 0b00001; MWC_ResumeContext).
+  MWC's fault entry is now always set for this; the program's own
+  handlers still run there only with `UnixLib$MWCFaults` "1".
+  Each place is counted and listed on stderr at exit and after a fatal
+  signal, to be fixed in the source. On core 0 an access in the middle
+  of a multi-instruction IT block is left to the signal (the way back
+  can't restore the IT bits; GCC's -mrestrict-it never makes those).
+  Tested against the CPU under QEMU (48 encodings, tests/host/align).
+
 ## 5.0.3.14-rc1-web56 (unreleased, experimental, browser only; branch mwc)
 
 - **Merged riscos-unixlib 5.0.3.14-rc1** (5.0.3.13, the same code as rc69,
@@ -407,6 +559,393 @@ How to release: docs/MAINTAINING.md.
     Strada needed D2 too. The check passes on the web build's library,
     `crt0.o` and `gcrt0.o`, its own assembler files included.
 - Conflicts: version strings only.
+
+## 5.0.3.18-rc1 (2026-12-25, pre-release, tag v5.0.3.18-rc1)
+
+- **P182:** a fault in a thread on another core could go unreported, about once in 1,000 or more, and a program waiting for that thread then stopped the desktop. It's now always reported, and ends the program as it should. Found by riscos-ffmpeg. In every version that uses MWC.
+  - A fault left behind by an earlier access is now described as one, as the thread named may not be to blame.
+- **P181:** when a signal handler waits for a lock that can't be let go of, the message says which lock and who asked for it. Asked for by OpenJDK.
+- **New test:** `StartFlt`. `JoinGap` no longer fails now and then for no reason: that was the test, not `pthread_join`.
+
+**Tested** on the Pi 4 and the ARMX6 with MWC 1.20: the new test, the fault, mutex and join tests and RB pass. The shared library passes the symbol check.
+
+## 5.0.3.17 (2026-12-23, tag v5.0.3.17)
+
+5.0.3.17-rc4 with two more fixes (P179, P180). libtool `-version-info` 23:2:18 (no new functions; the shared library is still `libunixlib.so.5`).
+
+**New since 5.0.3.17-rc4:**
+- **`poll` and `select` on another core** keep time, and a write to an eventfd or a pipe ends them at once (P179). A 1 ms wait took about 21 ms, and a write was seen up to 10 ms late. Found and first fixed by Strada.
+- **`sigsuspend` no longer waits for ever** if its signal came just before the wait (P180). From Multicore.
+
+**Also new since 5.0.3.16:**
+- **`pthread_join` could wait for ever** if it was called just as the other thread was ending (P178). openQ4 stopped this way. **Found and fixed by David Sharp** (pull request #7).
+- **Two programs that fault at almost the same moment** no longer get each other's registers (P172). Found and fixed by Strada.
+- **The desktop no longer stops** while a thread on another core reads a file without a pause (P174). From Multicore.
+- **A mutex or read-write lock left as all zeros works,** as on Linux (P176). It gave an error that few programs look at, so they ran with no lock. From riscos-mesa.
+- **A signal handler can unlock a mutex** that another thread is waiting for (P177). It used to end the program. From OpenJDK.
+- **Core 0's fast clock** (with MWC) no longer turns itself off after one slow moment (P175).
+- **RISC OS on Linux:** interrupts are off while the signal handler stack is set up (P173).
+
+**Please note:**
+- A lock that used to be ignored is now really taken. A program that never unlocks such a lock can now wait for ever, as on Linux.
+- With MWC 1.18, a thread on another core can read files in blocks of 16 KB or more about a quarter slower than with 5.0.3.16 while core 0 is busy in UnixLib. With MWC 1.19, Multicore found it faster than 5.0.3.16.
+
+**New tests:** `PollWait`, `SigSusp`, `FaultPair`, `LockFair`, `ZeroLock`, `HandlerLock`, `JoinEnd` (David Sharp) and `JoinGap`.
+
+**Tested:**
+- **Pi 4 and ARMX6, MWC 1.18:** the regression sets RA and RB, all the new tests except `FaultPair`, and a minute of `JoinEnd` pass on both. RB gives the same results as before. `FaultPair` passed on the Pi 4 with rc1.
+- **MWC 1.19:** Multicore ran rc4's join tests on both machines, and they pass. It has since run this release's `poll`, `sigsuspend` and join tests, and they pass too.
+- **Strada** has used rc3 since 0.0.0.330, and its own version of P179 since 0.0.0.332.
+- **Shared library:** passes the check against GCCSDK's symbols. Not run on RISC OS.
+- **Java (OpenJDK)** hasn't been run since rc2, when one stack-overflow run in nine ended with the error that P177 is about.
+
+## 5.0.3.17-rc4 (2026-12-23, pre-release, tag v5.0.3.17-rc4)
+
+- **P178:** `pthread_join` could wait for ever if it was called just as the other thread was ending. **Found and fixed by David Sharp** (pull request #7), with a test. In every version so far.
+  - The fix now looks for a joiner once, at the thread's very end, so there's no gap left.
+  - Joining the main thread after it called `pthread_exit`, with threads on other cores, also waited for ever. Fixed too.
+- **New tests:** `JoinEnd` (David Sharp) and `JoinGap`. `Sem` no longer stops at its last step in a task window: the step is skipped, as UnixLib has no timers there.
+
+**Tested** on the Pi 4 and the ARMX6 with MWC 1.18: the new tests, the mutex and fault tests and RB pass. The shared library passes the symbol check. Not run with MWC 1.19.
+
+## 5.0.3.17-rc3 (2026-12-23, pre-release, tag v5.0.3.17-rc3)
+
+- **P176:** a mutex or read-write lock left as all zeros now works, as on Linux. Before, it gave `EINVAL` and the program ran with no lock. From riscos-mesa.
+- **P177:** a signal handler that unlocks a mutex another thread is waiting for no longer ends the program ("pthread_yield called with context switching disabled"). From the OpenJDK port. A handler that has to wait for a mutex another thread holds still can't work, and the message now says so.
+- **New tests:** `ZeroLock`, `HandlerLock`.
+
+**Tested** on the Pi 4 and the ARMX6 with MWC 1.18: the new tests, the fault tests, the mutex and read-write lock tests and RB pass, and mutexes are as fast as before. The shared library passes the symbol check. Strada found rc2 no slower than 5.0.3.16.
+
+## 5.0.3.17-rc2 (2026-12-23, pre-release, tag v5.0.3.17-rc2)
+
+- **P174:** a thread on another core that calls `pread` without a pause no longer keeps core 0 from UnixLib's lock, which could stop the desktop until the reads ended. From Multicore; MWC 1.19 needs this.
+- **P175:** core 0's fast clock (with MWC) no longer turns itself off for good after one slow moment. After that, each clock read took UnixLib's lock and two or three SWIs. In every version since 5.0.3.14.
+- **New test:** `LockFair`.
+
+**Tested:** on the Pi 4 with MWC 1.18, core 0's longest wait fell from 2,870 ms to 45 ms, and RB gives the same results as before. The thread tests pass on the ARMX6, except `clocktest`'s check against RISC OS's own clock, which fails there with rc1 too. Not yet run with MWC 1.19. The shared library passes the symbol check.
+
+## 5.0.3.17-rc1 (2026-12-22, pre-release, tag v5.0.3.17-rc1)
+
+- **P172:** two programs that fault at almost the same moment no longer get each other's registers. It matters most to programs that carry on after a fault (Java, Strada's unaligned-access repair). Crash reports were affected too. Every earlier version has this fault. Found and fixed by Strada.
+- **P173:** on RISC OS on Linux only, interrupts are off while UnixLib sets up its signal handler stack. This is for a rare fault inside ShareFS that Strada saw; a cure isn't confirmed.
+- **New test:** `FaultPair`.
+
+**Tested:** on the Pi 4 (MWC 1.18), two fault-test programs at once pass 6 of 6 runs; 5.0.3.16 passes 2 of 6. RB gives the same results as before, and `FaultPair` passes. Not run on the ARMX6. The shared library passes the symbol check.
+
+## 5.0.3.16 (2026-12-22, tag v5.0.3.16)
+
+The same code as 5.0.3.16-rc1. libtool `-version-info` 23:1:18 (no new functions; the shared library is still `libunixlib.so.5`).
+
+**Please use this in place of 5.0.3.15,** which can crash programs that carry on after a SIGSEGV or SIGILL handler, such as Java.
+
+- **Carrying on after a fault:** a thread keeps its own registers, whether another thread is running (P168, broken in 5.0.3.15) or faulting too (P170, broken in every earlier version).
+- **Thread names:** a thread on another core that names itself at its start shows that name in !Cores (P169).
+- **Smaller gaps closed:** a worker thread's fault report, and unlocking a lock that is freed straight after (P171).
+
+**Tested (with rc1's code):**
+- **Java (OpenJDK) on the Pi 4, MWC 1.18:** its null-check and stack-overflow tests, which crashed with 5.0.3.15, pass on one core and on the worker cores.
+- **ARMX6, MWC 1.18:** the new `FaultThr` tests pass, and the regression sets RA and RB give the same results as before.
+- **Shared library:** passes the check against GCCSDK's symbols. Not run on RISC OS.
+
+## 5.0.3.16-rc1 (2026-12-22, pre-release, tag v5.0.3.16-rc1)
+
+Fixes a serious fault in 5.0.3.15. **Programs that carry on after a SIGSEGV or SIGILL handler, such as Java, shouldn't use 5.0.3.15 or its rc7 to rc10.**
+
+- **P168:** a thread that carries on after a fault handler keeps its registers. With 5.0.3.15 it could crash at a small address such as 0x30, if other threads were running on the same core. From OpenJDK.
+- **P170:** two threads faulting at about the same time no longer get each other's registers. 5.0.3.14 and earlier have this fault too.
+- **P169:** a thread on another core that names itself at its start shows that name in !Cores. From Strada and Octave.
+- **P171:** two smaller gaps of the same kind, in a worker thread's fault report and in unlocking a lock that is freed straight after.
+- **New test:** `FaultThr`.
+
+**Tested:** on the ARMX6 (MWC 1.18), the new tests and the other fault tests pass, and RB gives the same results as before. 5.0.3.15 crashes in the new tests. The shared library passes the symbol check. The Pi 4 and Java were still to be tried when this was tagged.
+
+## 5.0.3.15 (2026-12-22, tag v5.0.3.15)
+
+The code of 5.0.3.15-rc10; the static library is the same. P167 affects the shared library only. libtool `-version-info` 23:0:18 (`aligned_alloc` is new; the shared library is still `libunixlib.so.5`).
+
+**Tested:**
+- **Pi 4 and ARMX6 (native RISC OS, MWC 1.18):** `cvttest` and `mwcruntest prio` pass on both. On the Pi, the regression sets RA and RB give the same results as before.
+- **RISC OS on Linux (emulated, 5.31-39):** the thread, signal, clock, string and file tests pass without MWC. The exceptions are old limits of that system: `attest`'s access check, and `shmtest` with ARMEABISupport 1.05.
+- **Shared library:** builds and passes the check against GCCSDK's symbols. Not run on RISC OS.
+- **Ports:** Strada 0.0.0.316 is linked with rc10 and runs on both machines. 0 A.D. ran on rc9; no other port has run on rc10 yet.
+
+**Since 5.0.3.14, in short:**
+- **Threads on one core:**
+  - A thread that spends its time inside UnixLib can no longer keep the others waiting for up to a second (P161).
+  - `sleep` in a Wimp task is a timed wait, not a loop of yields, so the core can idle (P137).
+- **Threads on other cores (MWC):**
+  - Thread priorities, including `SCHED_FIFO`/`SCHED_RR` and nice, with MWC 1.17 or later (P162, P163). Nothing changes without it.
+  - A thread no longer sleeps holding UnixLib's lock, which could stop the desktop (P156, P157).
+  - Fewer SWIs sent to core 0: `getenv` (P138), reads and writes into the stack (P136), and stat and open (P145–P149, P151).
+- **Maths and formatting:**
+  - `lrint` and its family give 0 for 0.5, not 2 (P164).
+  - `rint` and `nearbyint` are right from 262144 to 524288 (P166).
+  - `asprintf` no longer crashes on `%lld` before `%s` (P165).
+  - `strtod` and printf's floats are thread-safe (P140).
+  - Square roots use the VFP instruction (P154).
+- **Memory:**
+  - `aligned_alloc` (P142); `qsort_r` is declared, and safe when memory runs out (P141).
+  - Large mallocs are zeroed, as in 5.0.3.14. `UnixLib$MallocZero 0` turns that off for speed (P152, P158, P160).
+- **Files:**
+  - `poll` follows POSIX (P143).
+  - A failed open for writing no longer leaves an empty directory (P144).
+  - A read can't extend a file opened with `O_RDONLY|O_TRUNC` (P151).
+- **Speed:** semaphores (P153), recursive mutexes (P139) and console output (P150).
+- **Diagnostics, off unless set:** `UnixLib$MallocCheck` checks the heap (P159); `UnixLib$LockStats` reports lock waits (P155).
+- **Shared library:** exports `__dtoa_result_D2A` again (P167; missing since rc2).
+
+**Known limit:** on RISC OS on Linux with MWC, `CLOCK_MONOTONIC` can differ between core 0 and other cores (P120's check, since 5.0.3.14).
+
+## 5.0.3.15-rc10 (2026-12-22, pre-release, tag v5.0.3.15-rc10)
+
+- **P164:** `lrint`, `llrint`, `lrintf` and `llrintf` of 0.5 and -0.5 give 0 (they gave 2 and -2). From Strada.
+- **P165:** `asprintf` and `vasprintf` no longer crash when a `%lld` or `%llx` comes before a `%s`, and handle every conversion `printf` does. From riscos-mesa.
+- **P166:** `rint` and `nearbyint` are right for values from 262144 to 524288 (float versions: 2097152 to 4194304). `rint (262144.75)` gave 262144.
+- **New test:** `cvttest`, also run on the host by `make check`.
+
+**Tested:** Pi 4 and ARMX6 with MWC 1.18. RA and RB on the Pi are the same as before.
+
+## 5.0.3.15-rc9 (2026-12-21, pre-release, tag v5.0.3.15-rc9)
+
+- **P163:** with MWC 1.17 and worker-core threads, Linux-style real-time and nice requests are mapped onto MWC's priorities instead of being refused or ignored.
+  - **SCHED_FIFO/SCHED_RR 1–99** (used by audio and media threads) give +4 or +8.
+  - **`nice`/`setpriority`** on a worker-core thread give -4 or -8 (or more for negative nice, if allowed).
+  - **Single-core safe:** nothing changes without MWC priorities.
+
+**Tested:** Pi 4 and ARMX6. `mwcruntest prio` passes on both, and RA and RB are the same as before.
+
+## 5.0.3.15-rc8 (2026-12-21, pre-release, tag v5.0.3.15-rc8)
+
+- **P162:** with MWC 1.17, `pthread_setschedparam`, `pthread_getschedparam` and `pthread_create`'s attribute give threads on the worker cores a priority from -16 to 15. Higher-priority threads get most of the time, and lower ones still run.
+  - **Threads on core 0** accept a priority but keep taking turns equally, so the desktop can't be starved on one core.
+  - **Single-core safe:** without MWC 1.17, or in a program that hasn't made a worker-core thread yet, nothing changes. The priority range is 0 to 0, as before.
+- **New test:** `mwcruntest prio`.
+
+**Tested:** Pi 4 and ARMX6 (MWC 1.17). `prio` passes on both, and RA and RB are the same as before.
+
+## 5.0.3.15-rc7 (2026-12-21, pre-release, tag v5.0.3.15-rc7)
+
+- **P161:** core-0 threads take turns properly again when one of them spends most of its time inside UnixLib.
+  - Before, a tick that came while UnixLib held thread switching off was dropped. A thread calling `clock_gettime`, malloc or stdio in a loop could keep core 0 for up to a second.
+  - Now the switch happens as soon as switching is allowed again.
+  - This was the cause of TickerSolo's occasional failure.
+- **New tests:** `mwcruntest cbgap` and `perftest zfill` (zero-fill bandwidth).
+
+**Tested:** Pi 4 and ARMX6. TickerSolo passes every run on both, and RA and RB are the same as before.
+
+## 5.0.3.15-rc6 (2026-12-21, pre-release, tag v5.0.3.15-rc6)
+
+- **P160:** malloc's blocks of 64 KB and over are zeroed again by default, as before P152. Ported code that wrongly relies on zeroed memory is common, so this is the safer default.
+  - `*Set UnixLib$MallocZero 0` before starting a program gives rc2's faster unzeroed blocks.
+  - Large mallocs cost what they did before rc2.
+
+**Tested:** Pi 4. RA and RB are the same as before, apart from TickerSolo, a timing flake in that test that rc5's behaviour shows too.
+
+## 5.0.3.15-rc5 (2026-12-21, pre-release, tag v5.0.3.15-rc5)
+
+- **P159:** `*Set UnixLib$MallocCheck 1` before starting a program to check its heap use.
+  - A bad free, a double free, or a free of a written-over block is reported with the caller, then the program aborts.
+  - New memory is filled with &AA and freed memory with &55.
+  - It is slow, for testing only. GTK and Strada asked for it, for Strada's fontconfig crash.
+- **New test:** `mchktest`.
+
+**Tested:** Pi 4. RA and RB are the same as 5.0.3.14, and `mchktest` behaves as expected with the check on and off.
+
+## 5.0.3.15-rc4 (2026-12-21, pre-release, tag v5.0.3.15-rc4)
+
+- **P158:** `*Set UnixLib$MallocZero 1` before starting a program makes malloc's large blocks (64 KB and over) zeroed again, as before P152. It's a test switch, for crashes that might come from code wrongly relying on that (Strada asked for it).
+- **New test:** `perftest mzero`.
+
+**Tested:** Pi 4, with and without the variable. Nothing else changed since rc3.
+
+## 5.0.3.15-rc3 (2026-12-21, pre-release, tag v5.0.3.15-rc3)
+
+From GTK's report (20 Dec): with `UnixLib$MWC 1`, a GLib thread on a worker slept owning UnixLib's big lock, and the desktop stopped.
+- **P156:** a thread on another core no longer sleeps owning the big lock. Waits for another thread let go of it whole and take it back at the same depth; a plain sleep does so only at depth 1. Each such sleep is counted in `UnixLib$LockStats`.
+- **P157:** `getenv`'s thread key is made under the hold, not with `pthread_once`. `getenv` is called with the hold taken (from `getpwuid` and others), and `pthread_once` could wait.
+- **New test:** `perftest held`.
+
+**Tested:** Pi 4 (MWC 1.16).
+- RA and RB are the same as 5.0.3.14.
+- `perftest held` passes. With rc2, core 0 spun 64.5 million times and the condition wait timed out.
+
+## 5.0.3.15-rc2 (2026-12-20, pre-release, tag v5.0.3.15-rc2)
+
+From the 20 Dec performance audit (three audits, each reviewed by another agent; the fixes reviewed twice). libtool `-version-info` still 22:0:17 (`aligned_alloc` is new; the version moves at the release).
+- **Correctness:**
+  - `strtod`/`atof` and printf's float conversions are thread-safe (P140); before, they shared gdtoa's free list unlocked.
+  - `qsort_r` no longer writes through NULL when memory runs out, and is declared (P141).
+  - `aligned_alloc` exists (P142).
+  - `poll` follows POSIX: revents always set, POLLNVAL for bad fds, count by entry (P143).
+  - A write-mode open of a missing `foo.c` no longer makes an empty `c` directory (P144).
+  - `read`/`pread` on an O_RDONLY|O_TRUNC file can't extend it (P151).
+- **Speed:**
+  - Malloc's blocks of 64 KB and over aren't zeroed (calloc zeroes once) (P152).
+  - Fewer filing-system SWIs in `open`, `stat`, `access`, `fstat` and `readdir` (P145–P149, P151).
+  - Console output uses OS_WriteN (P150).
+  - Semaphores don't take the lock to take one, nor yield when nobody was woken (P153).
+  - libm's square roots use `vsqrt` (P154).
+- **Diagnostics:** `UnixLib$LockStats` reports spins, hold times and core 0's waits (P155).
+- **Tests:** `perftest alloc|numeric|sem`; `rc2iotest`.
+
+**Tested:** Pi 4 (MWC 1.16).
+- `rc2iotest` all ok; `perftest` passes.
+- RA and RB are the same as 5.0.3.14.
+- The 5.0.3.15-rc1 build of `perftest numeric` printed nothing (the dtoa race).
+
+| Timing (Pi 4) | rc1 | rc2 |
+|---|---|---|
+| 200 × malloc (1 MB) + free | 67.0 ms | 2.4 ms |
+| 200 × calloc (1 MB) | 91.1 ms | 61.8 ms |
+| 100,000 sem_post | 164.8 ms | 4.4 ms |
+
+## 5.0.3.15-rc1 (2026-12-20, pre-release, tag v5.0.3.15-rc1)
+
+Performance: fewer SWIs sent to core 0 from threads on other cores (MWC), and less use of UnixLib's program-wide lock. No interface changes (libtool `-version-info` 22:0:17, as 5.0.3.14).
+- **P136:** a read or write into the calling thread's own stack makes no `ARMEABISupport_StackOp` call (it was two per call).
+- **P137:** a core-0 thread's `sleep`/`usleep`/`nanosleep` in a Wimp task (and `nanosleep`'s last 20 ms) is a timed wait rather than a loop of yields, so with MWC core 0 can idle. Sleeps no longer end up to a centisecond early.
+- **P138:** `getenv` of a RISC OS variable takes one OS_ReadVarVal, not two (values under 255 bytes).
+- **P139:** relocking a recursive mutex the thread holds, and unlocking it while held more than once, take nothing (P74 did this for the first lock and last unlock).
+- **New test** `perftest` (`getenv`, `mutex`, `read`, `sleep`).
+
+**Tested:** Pi 4 (RISC OS 5.31, MWC 1.16): `perftest` passes (5.0.3.14 fails two of its sleep checks); the regression set (`RA`, the MWC set `RB` with `mwcruntest regcheck`, `regcheckwimp`, `lseekread`) gives the same results as 5.0.3.14. Timings (5.0.3.14 → rc1): 2,000 `getenv` on core 0 3.2 → 1.4 ms, on a worker 16-26 → 8-11 ms; 100,000 recursive relocks 22.9 → 2.9 ms; four threads sharing a recursive mutex 504 → 28 ms; 2,000 reads into a stack buffer on a worker 1,172 → 1,084 ms (StackOp calls 2,001 → 0); regcheck sender rounds 37,899 → 40,465. Not yet run on the ARMX6.
+
+## 5.0.3.14 (2026-12-17, tag v5.0.3.14)
+
+The same code as 5.0.3.14-rc16. libtool `-version-info` 22:0:17 (functions added since 5.0.3.13: `fegetexceptflag`, `feupdateenv`; the shared library is still `libunixlib.so.5`).
+
+**Tested:** on the owner's Pi 4 (native RISC OS 5.31, MWC loaded), rc16's regression set passes:
+- the `UnixLibTests.zip` programs: clock, errno, eventfd, the exit, fork, fault and heap tests, fenv, keys, locks, `pthread_once`, scheduling, semaphores, shared memory, socket pairs, strings, suspend, timed waits and the ticker;
+- the MWC set: `MWCAsk`, `MWCRun`, `MWCStack`, `MWCModes`, `Stage2`, `TrimRace`, `TickerSolo`, `UpCall6`, and `mwcruntest regcheck`, `regcheckwimp` and `lseekread`.
+
+The deliberate faults (`Fault`, `Stage2`'s `free` and `lock`, `MWCModes`' guard page) end as they should. Each rc was also run on the ARMX6 (i.MX6, MWC) or RISC OS on Linux as it came out; rc1–rc5 on the Pi 4 as well. Ports built on the rcs include 0 A.D., the web browser (Strada), OpenJDK, Octave and riscos-mesa.
+
+**Since 5.0.3.13, in short:**
+- **Threads on other cores (MWC):**
+  - `pthread_join` after `Wimp_CloseDown` returns (P115).
+  - A Wimp task closing down while such a thread held UnixLib's lock no longer stops the desktop (P125).
+  - `getenv` of a `$` variable from two threads at once no longer corrupts the heap (P124).
+  - File reads there take one SWI to core 0, not four (P122). `pread`/`pwrite` take fewer SWIs (P117).
+  - The mmap page cache's trim can't take pages from another thread's new mapping (P129).
+  - The monotonic clock on core 0 doesn't run ahead of OS_ReadMonotonicTime (P120).
+- **Threads in general:**
+  - Key destructors at thread exit follow POSIX: other keys keep their values, and values set again are handled in further rounds (P135).
+  - A main thread's `pthread_exit` no longer crashes at exit without MWC (P119).
+- **Faults:**
+  - A fatal SIGSEGV/SIGBUS report names the data address and what holds it (P130).
+  - A Thumb undefined instruction's pc is right (P121).
+- **New functions:** `fegetexceptflag`, `feupdateenv` (P123).
+- **Other fixes:**
+  - `/dev/dsp` refuses read-only opens and missing sound modules with ENODEV (P123).
+  - Anonymous `mmap` of 2 GB or more fails at once (P116).
+  - The `UpCall 6` handler isn't installed on RISC OS on Linux (P127).
+  - Builds with GCC 14 and later (P134).
+- **Diagnostics, off unless set:** `UnixLib$CtxCheck` checks every step of the thread switch (P126, P128, P131); `UnixLib$TickerSolo` keeps the ticker off while one thread is on core 0 (P132); `UnixLib$MWCTrace` notes core-0 threads made from other cores (P118).
+
+## 5.0.3.14-rc16 (2026-12-17, pre-release, tag v5.0.3.14-rc16)
+
+5.0.3.14-rc15 plus P135. libtool `-version-info` 21:1:16 (unchanged). Tested on the ARMX6 with MWC.
+
+- **Key destructors at thread exit follow POSIX** (P135, from riscos-mesa and OpenJDK):
+  - a destructor now sees the thread's other keys' values, which before were NULL if set after its own key;
+  - values a destructor sets again are handled in later rounds;
+  - more than 50 keys with destructors all get them.
+- **New host test:** `tests/host/keydest`.
+
+## 5.0.3.14-rc15 (2026-12-17, pre-release, tag v5.0.3.14-rc15)
+
+5.0.3.14-rc14 plus P134. libtool `-version-info` 21:1:16 (unchanged). The code is the same as rc14's (every object disassembles the same), so no new hardware run was needed.
+
+- **Builds with GCC 14 and later:** five missing declarations, which those compilers treat as errors (P134, from Strada).
+
+## 5.0.3.14-rc14 (2026-12-16, pre-release, tag v5.0.3.14-rc14)
+
+5.0.3.14-rc13 plus P132. libtool `-version-info` 21:1:16 (unchanged). Tested on the ARMX6 with MWC (0.47, A9 build 89).
+
+- **New opt-in `UnixLib$TickerSolo`:** with threads on other cores, the thread ticker doesn't run while only one of the program's threads is on core 0. UnixLib's callback handler then doesn't interrupt that thread at all (P132, for 0 A.D.'s crash hunt). Off unless the variable is set.
+- **New test:** `mwcruntest tickersolo`.
+
+## 5.0.3.14-rc13 (2026-12-16, pre-release, tag v5.0.3.14-rc13)
+
+5.0.3.14-rc12 plus P131. libtool `-version-info` 21:1:16 (unchanged). Tested on the ARMX6 with MWC (0.47, A9 build 89).
+
+- **`UnixLib$CtxCheck` now also checks the copy of the callback register block into the thread's save area** (P131, for 0 A.D.'s r2-took-r10 crash, a word 8 words on). With the earlier checks, it now covers every step from `__h_cback` to the final restore. Off unless the variable is set.
+
+## 5.0.3.14-rc12 (2026-12-16, pre-release, tag v5.0.3.14-rc12)
+
+5.0.3.14-rc11 plus P129 and P130. libtool `-version-info` 21:1:16 (unchanged). Tested on the ARMX6 with MWC (0.47, A9 build 88).
+
+- **The mmap cache's trim gives back one batch of pages at a time** (P129). A longer run, on another core, could give back pages that another thread's new mapping had just taken.
+- **A fatal SIGSEGV/SIGBUS report names the data address and what holds it** (P130): UnixLib's mmap area with the page's state, or a dynamic area by name.
+- **New tests:** `mwcruntest trimrace` and `mwcruntest fatalmap`.
+
+## 5.0.3.14-rc11 (2026-12-16, pre-release, tag v5.0.3.14-rc11)
+
+5.0.3.14-rc10 plus P128. libtool `-version-info` 21:1:16 (unchanged). Tested on the ARMX6 with MWC (0.47, A9 build).
+
+- **`UnixLib$CtxCheck` now also checks the callback register block** (between the kernel writing it and UnixLib using it) **and what the final restore loads** (P128, for 0 A.D.'s M5b). Off unless the variable is set.
+- **New test:** `mwcruntest cbcorrupt`.
+
+## 5.0.3.14-rc10 (2026-12-16, pre-release, tag v5.0.3.14-rc10)
+
+5.0.3.14-rc9 plus P127. libtool `-version-info` 21:1:16 (unchanged). Tested on the ARMX6 (MWC) and on RISC OS on Linux.
+
+- **Fixed: on RISC OS on Linux, an `OS_UpCall 6` (V3DRender's GPU wait) in a threaded program gave "Illegal Instruction".** UnixLib's UpCall 6 handler is no longer installed there; that system has no V3DRender (P127).
+
+## 5.0.3.14-rc9 (2026-12-16, pre-release, tag v5.0.3.14-rc9)
+
+5.0.3.14-rc8 plus P125, P126. libtool `-version-info` 21:1:16 (unchanged). Tested on the ARMX6 with MWC (0.47, A9 build).
+
+- **Fixed: a Wimp task closing down while its threads on other cores held UnixLib's big lock left core 0 waiting for ever** (the desktop stopped) (P125).
+- **New: `UnixLib$CtxCheck`.** When set, a thread's saved registers are checked when it is switched back in. A change made while it was switched out is reported to `<Wimp$ScrapDir>.ULCtxCheck`, and the program stops (P126, for 0 A.D.'s M5b).
+- **New tests:** `mwcruntest regcheckwimp` and `ctxcorrupt`.
+
+## 5.0.3.14-rc8 (2026-12-16, pre-release, tag v5.0.3.14-rc8)
+
+5.0.3.14-rc7 plus P124. libtool `-version-info` 21:1:16 (unchanged). Tested on the ARMX6 with MWC (0.47, A9 build) and on RISC OS on Linux (5.31-39).
+
+- **Fixed: `getenv` of a RISC OS variable (a name with a `$`) from two threads at once could corrupt the heap.** The value was one buffer for the whole program; each thread now has its own (P124).
+- **New test `mwcruntest regcheck`:** core-0 threads check their registers at every step while threads on other cores send SWIs.
+
+## 5.0.3.14-rc7 (2026-12-16, pre-release, tag v5.0.3.14-rc7)
+
+5.0.3.14-rc6 plus P123, from the GNU Octave port's gaps 28-32. libtool `-version-info` 21:1:16 (unchanged; two functions added that the header already declared). Tested on RISC OS on Linux (5.31-39) and on the host.
+
+- **Added: `fegetexceptflag` and `feupdateenv`** (C99 `<fenv.h>`, needed by HDF5). The header declared them but the library didn't have them; both now return `int`, as C99 says.
+- **`/dev/dsp` opened for reading alone now fails with ENODEV** (it only plays; PortAudio used to list an input device that never recorded).
+- **`/dev/dsp` with no sound modules now fails with ENODEV,** not the RISC OS error "File 'System:Modules.DRenderer' not found".
+
+## 5.0.3.14-rc6 (2026-12-15, pre-release, tag v5.0.3.14-rc6)
+
+5.0.3.14-rc5 plus P122. libtool `-version-info` 21:1:16 (unchanged). Tested on the owner's Pi 4 with MWC 0.47b (level 15).
+
+- **Faster file reads on another core (MWC): `lseek` + `read` sends one SWI to core 0, not four.** `lseek` there only remembers the position; `read` reads at it with OS_GBPB 3; a read into the heap or an mmap no longer asks ARMEABISupport whether the buffer is a stack (P122).
+
+## 5.0.3.14-rc5 (2026-12-12, pre-release, tag v5.0.3.14-rc5)
+
+5.0.3.14-rc4 plus P121. libtool `-version-info` 21:1:16 (unchanged). Tested on the owner's Pi 4 with MWC 0.47b.
+
+- **Fixed: for an undefined instruction in Thumb code that RISC OS reports as an error, the pc a SIGILL handler (and the "Fatal signal" report) got was 2 bytes before the instruction** (P121). New test `illpctest`.
+
+## 5.0.3.14-rc4 (2026-12-12, pre-release, tag v5.0.3.14-rc4)
+
+5.0.3.14-rc3 plus P120. libtool `-version-info` 21:1:16 (unchanged). Tested on the owner's Pi 4 with MWC 0.47b.
+
+- **Fixed: `clock_gettime (CLOCK_MONOTONIC)` on core 0 with MWC could be a few microseconds into a centisecond OS_ReadMonotonicTime hadn't reached yet** (`Clock` failed with MWC 0.47b, about 30 reads in 100,000). Near a centisecond, the time is now kept within OS_ReadMonotonicTime's; elsewhere reads are as cheap as before (P120).
+
+## 5.0.3.14-rc3 (2026-12-12, pre-release, tag v5.0.3.14-rc3)
+
+5.0.3.14-rc2 plus P118, P119. libtool `-version-info` 21:1:16 (unchanged). Tested on the owner's Pi 4, with and without MWC (0.47b). `Clock`'s check against OS_ReadMonotonicTime fails with MWC 0.47b in rc2 too, so the cause is MWC 0.47b, not this release.
+
+- **Fixed: a program whose main thread called `pthread_exit` crashed at its exit without MWC** ("Application may have gone wrong", an abort in ARMEABISupport). The main thread's stack was freed twice (P119).
+- **`UnixLib$MWCTrace` now notes when a thread asking for core 0 is made from a thread on another core,** which makes it a worker thread whatever the attribute says (OpenJDK's Wimp thread) (P118).
+
+## 5.0.3.14-rc2 (2026-12-12, pre-release, tag v5.0.3.14-rc2)
+
+5.0.3.14-rc1 plus P117. libtool `-version-info` 21:1:16 (unchanged). Tested on the owner's Pi 4 with MWC 0.46c.
+
+- **`pread` is two SWIs instead of four, and `pwrite` one instead of three, for a run of them.** The file position is remembered and set only when something needs it, instead of being read and put back around every call. On a thread on another core each SWI waits for core 0. 2,000 preads used to need 6,000 `OS_Args` calls and now need 2,001 (OpenJDK's font scan: `OS_Args` waited 26.9 s) (P117).
+
 ## 5.0.3.14-rc1 (2026-12-11, pre-release, tag v5.0.3.14-rc1)
 
 5.0.3.13 plus P115, P116. libtool `-version-info` 21:1:16. Tested on the owner's Pi 4 with MWC 0.46c.

@@ -30,6 +30,7 @@
 #endif
 #include <internal/machine-gmon.h>
 #include <pthread.h>
+#include "../signal/align.h"
 
 /*#define DEBUG 1*/
 #ifdef DEBUG
@@ -631,6 +632,9 @@ _Exit (int status)
   __ul_mwc_exit_if_aux (2, status);	/* (P17) */
   __ul_exit_begun = 1;		/* (P31) */
 #endif
+  /* 2026 (web58): where unaligned accesses were done after the fault
+     (signal/align.c), while stderr is still open.  */
+  __ul_align_report ();
   /* Close all open streams, write out buffered output data and
      delete tmpfile() temporary files.  */
   __stdioexit ();

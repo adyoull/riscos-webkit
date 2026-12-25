@@ -79,6 +79,8 @@ create_aux (pthread_t *threadin, const pthread_attr_t *attr,
   thread->start_routine = start_routine;
   thread->arg = arg;
   thread->magic = PTHREAD_MAGIC;
+  /* (P162) Set in MWC as it starts.  */
+  thread->__param.sched_priority = __ul_sched_initial_priority (attr);
 
   int r = __ul_mwc_start_thread (thread);
   if (r != 0)
@@ -118,7 +120,21 @@ pthread_create (pthread_t *threadin, const pthread_attr_t *attr,
      is made instead.  */
   int mwc;
   if (__ul_mwc_on && __ul_mwc_thread () != NULL)
-    return create_aux (threadin, attr, start_routine, arg);
+    {
+      /* 2026 (P118, from OpenJDK, 12 Dec): an attribute asking for core 0
+	 (pthread_attr_setmwc_np (attr, 0)) can't be honoured from here:
+	 say so in UnixLib$MWCTrace (OpenJDK's Wimp thread, made from a
+	 worker, ran as one and stalled in a forwarded Wimp_PollIdle).
+	 What happens is unchanged.  */
+      if (attr != NULL && __PTHREAD_ATTR_NO_MWC (attr->detachstate))
+	{
+	  extern volatile unsigned int __ul_mwc_core0_from_aux;
+	  extern unsigned int __ul_mwc_core0_from_aux_fn;
+	  __ul_mwc_core0_from_aux_fn = (unsigned int) start_routine;
+	  __atomic_fetch_add (&__ul_mwc_core0_from_aux, 1, __ATOMIC_RELEASE);
+	}
+      return create_aux (threadin, attr, start_routine, arg);
+    }
   mwc = __pthread_mwc_wanted (attr) && !__ul_mwc_parked ();
   if (mwc && __ul_mwc_activate ())
     {
@@ -165,6 +181,10 @@ create_core0 (pthread_t *threadin, const pthread_attr_t *attr,
       __pthread_enable_ints ();
       return EAGAIN;
     }
+#if defined(__ARM_EABI__) && !defined(__TARGET_SCL__)
+  /* (P162) Recorded only: core 0 keeps the round robin.  */
+  thread->__param.sched_priority = __ul_sched_initial_priority (attr);
+#endif
 
 #if __UNIXLIB_CHUNKED_STACK
   thread->stack_size = PTHREAD_STACK_MIN;
@@ -222,6 +242,7 @@ create_core0 (pthread_t *threadin, const pthread_attr_t *attr,
     thread->detachstate = attr->detachstate & PTHREAD_CREATE_DETACHED;
 
   __pthread_init_save_area (thread->saved_context);
+  thread->saved_context->ul_sumset = 0;	/* (P126) nothing saved yet */
 
   /* Initialise stack frame registers, ready for the first context switch.  */
 

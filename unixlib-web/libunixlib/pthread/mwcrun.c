@@ -52,6 +52,7 @@
 #include <kernel.h>
 #include <internal/identity.h>
 #include <ucontext.h>
+#include "../signal/align.h"
 
 #if defined(__ARM_EABI__) && !defined(__TARGET_SCL__)
 
@@ -77,6 +78,7 @@
 #define MWC_ThreadResume 23	/* level 6 */
 #define MWC_SetFaultEntry 26	/* level 14 */
 #define MWC_ResumeContext 27	/* level 14, on the worker */
+#define MWC_SetPriority  28	/* level 16 (P162) */
 
 #define FUTEX_WOKEN    0
 #define FUTEX_DIFFERED 1
@@ -106,6 +108,7 @@ static struct
 {
   int failed;			/* activation failed: no aux threads */
   int fault_entry;		/* (P92) MWC_SetFaultEntry set */
+  int faults_wanted;		/* (web58) UnixLib$MWCFaults "1" */
   pthread_t idle;		/* the core-0 idle thread */
   uint32_t cnt0_lo, cnt0_hi;	/* the counter ... */
   uint64_t mono0;		/* ... and __ul_monotonic_ns at the same time */
@@ -131,8 +134,34 @@ static int trace_state;		/* 0 not read, 1 off, 2 on */
 #define trace __ul_mwc_trace
 void __ul_mwc_trace (const char *what, unsigned int a, unsigned int b);
 
+/* 2026 (P118, from OpenJDK, 12 Dec): pthread_create on an aux thread
+   with an attribute asking for core 0 (pthread_attr_setmwc_np (attr, 0))
+   makes an aux thread all the same; counted here, and noted in the trace
+   from core 0.  */
+volatile unsigned int __ul_mwc_core0_from_aux;
+unsigned int __ul_mwc_core0_from_aux_fn;
+
+static void trace_line (const char *, unsigned int, unsigned int);
+
 void
 __ul_mwc_trace (const char *what, unsigned int a, unsigned int b)
+{
+  /* (P118) Notes made on aux threads (which can't write the trace),
+     written by the next core-0 line.  */
+  if (__ul_mwc_thread () == NULL
+      && __atomic_load_n (&__ul_mwc_core0_from_aux, __ATOMIC_ACQUIRE))
+    {
+      unsigned int n = __atomic_exchange_n (&__ul_mwc_core0_from_aux, 0,
+					    __ATOMIC_ACQ_REL);
+      if (n)
+	trace_line ("create: core 0 asked from an aux thread: aux (times, fn)",
+		    n, __ul_mwc_core0_from_aux_fn);
+    }
+  trace_line (what, a, b);
+}
+
+static void
+trace_line (const char *what, unsigned int a, unsigned int b)
 {
   if (trace_state == 0)
     {
@@ -410,6 +439,9 @@ print_hex (unsigned int v)
   __os_print (hex);
 }
 
+static unsigned int bkl_slept_held, bkl_slept_held_pc;	/* (P156) */
+static inline volatile int *work_semaphore (void);
+
 /* After a report of a wait for the big lock: what its owner (an aux
    thread) is doing, without taking any lock (P22, test builds).  */
 static void
@@ -418,13 +450,16 @@ report_owner (unsigned int owner)
   for (pthread_t t = aux_list; t; t = t->mwc_next)
     if ((unsigned int) t == owner)
       {
-	__os_print ("UnixLib: the owner: MWC state, suspended, count, pc, lr:");
+	__os_print ("UnixLib: the owner: MWC state, suspended, count, pc, lr,"
+		    " core 0's semaphore, slept holding:");
 	print_hex (t->mwc_state ? (unsigned int) *t->mwc_state : 99);
 	print_hex (t->suspended);
 	print_hex (bkl.count);
 	const unsigned int *ctx = t->mwc_ctx;
 	print_hex (ctx ? ctx[15] : 0);
 	print_hex (ctx ? ctx[14] : 0);
+	print_hex ((unsigned int) *work_semaphore ());	/* (P156) */
+	print_hex (bkl_slept_held);
 	__os_print ("\r\n");
 	return;
       }
@@ -459,9 +494,20 @@ work_semaphore (void)
 /* -------------------------------------------------------------------- */
 /* The big lock.  */
 
+/* (P155) LockStats' extra counts, kept from here (state below).  */
+static int ls_state;		/* 0 not read, 1 off, 2 on */
+static unsigned int bkl_spun;	/* the last aux taking's spins */
+static unsigned int ls_c0_contended;
+static unsigned long long ls_c0_spins;
+static int ls_cur = -1;		/* the slot whose hold is being timed */
+static void ls_stop (void);
+
 static void
 bkl_release (void)
 {
+  /* (P155) An aux thread's timed hold ends, whichever way it lets go.  */
+  if (ls_cur >= 0 && bkl.owner != BKL_CORE0)
+    ls_stop ();
   bkl.count = 0;
   /* 2026 (P74, from Multicore's review, 9 Dec): a release store, then
      one full barrier before the waiter count is read (the store must be
@@ -490,14 +536,30 @@ owner_dead (unsigned int owner)
   int handle = t->mwc_handle;
   if (handle == 0)
     return 0;
-  if (_swix (MWC_SWI (MWC_ThreadInfo), _IN(0) | _OUT(0), handle, &state)
-      != NULL)
-    return 0;
+  /* 2026 (P125): an error means MWC no longer knows the thread: at
+     Wimp_CloseDown (and Service_NewApplication) it ends a task's threads
+     and frees their records (P115, for joins).  One that held the lock
+     then never lets go, and core 0 waited for ever (found on the ARMX6:
+     mwcruntest regcheckwimp, a Wimp task closing down while its worker
+     threads were in forwarded SWIs; the desktop stopped, "core 0 still
+     waiting for the big lock").  It's as dead as a killed one.  */
+  int gone = _swix (MWC_SWI (MWC_ThreadInfo), _IN(0) | _OUT(0), handle,
+		    &state) != NULL;
   if (__atomic_load_n (&bkl.owner, __ATOMIC_ACQUIRE) != owner
       || t->mwc_handle != handle || t->magic != PTHREAD_MAGIC)
     return 0;
-  return state == 4 || state == 5;
+  return gone || state == 4 || state == 5;
 }
+
+/* 2026 (P174, from Multicore, 23 Dec): core 0 has tried for the lock and
+   not got it.  A thread on another core that calls pread again and again
+   asks for each SWI with the lock held, and core 0 runs it in a callback
+   from its own wait: by the time core 0 was back from that callback, the
+   thread had let go of the lock and taken it again.  Core 0 waited as long
+   as the reads went on (157 s on a Pi 4; the desktop stopped).  An aux
+   thread about to take the lock afresh now lets core 0 have it first
+   (bkl_give_way).  */
+static volatile unsigned int bkl_c0_wants;
 
 /* Take the lock for core 0 (if it hasn't got it), at semaphore DEPTH.  */
 static void
@@ -513,6 +575,13 @@ bkl_lock_core0 (int depth)
 				       __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
 	{
 	  bkl.c0_depth = depth;
+	  if (spins > 1)
+	    bkl_c0_wants = 0;
+	  if (spins > 1 && ls_state == 2)	/* (P155) held now */
+	    {
+	      ls_c0_contended++;
+	      ls_c0_spins += spins - 1;
+	    }
 	  return;
 	}
       /* An aux thread that faulted holding the lock never lets go: take
@@ -525,11 +594,30 @@ bkl_lock_core0 (int depth)
 					  __ATOMIC_RELAXED))
 	{
 	  bkl.c0_depth = depth;
+	  bkl_c0_wants = 0;
+	  ls_cur = -1;		/* (P155) the dead thread's hold isn't timed */
 	  return;
 	}
+      /* (P174) Said again if a thread gave up giving way.  */
+      if (bkl_c0_wants == 0)
+	bkl_c0_wants = 1;
       if ((spins & 63) == 0)
 	{
 	  unsigned int was = start;
+	  /* (P174) MWC pauses the serving of SWIs after 4 ms in each 10, to
+	     leave core 0 to the program.  The lock's owner may be waiting
+	     for its SWI in such a pause, and then this only spins.
+	     MWC_Core0Wait says that core 0 is only waiting for its threads:
+	     what is served within the next 10 ms isn't paused.  The word
+	     is never the value asked for, so it returns at once.  From MWC
+	     1.19, which then ends a pause at once.  1.18 ends it only at
+	     the next tick, and counts what it served: core 0's next wait
+	     was then for a longer pause (Pi 4: 32 ms a call, against 15).  */
+	  if (__ul_mwc.version >= 119)
+	    {
+	      static volatile unsigned int word;
+	      (void) _swix (MWC_SWI (MWC_Core0Wait), _INR(0,3), &word, 1, 0, 0);
+	    }
 	  core0_report_wait (&start, core0_let_callbacks_run (),
 			     "the big lock", expected);
 	  if (was != 2 && start == 2)
@@ -554,6 +642,27 @@ bkl_core0_sem_falls (int newsem)
    on the big lock.  */
 #define BKL_AUX_SPINS 4000
 
+/* (P174) Core 0 is waiting for the lock: leave it free until core 0 has
+   had it.  For 2 ms at most, and then not again until core 0 asks again:
+   core 0's program may have been paged out while it waited (a task
+   window's), and mustn't hold these threads up.  A yield loop, not a
+   sleep: core 0 needs only the end of a callback, microseconds.  */
+static void __attribute__ ((noinline))
+bkl_give_way (void)
+{
+  uint64_t t0 = read_counter ();
+  uint64_t limit = __ul_mwc.freq / 500;
+  while (bkl_c0_wants != 0)
+    {
+      if (read_counter () - t0 > limit)
+	{
+	  bkl_c0_wants = 0;
+	  return;
+	}
+      __asm__ volatile ("yield" ::: "memory");
+    }
+}
+
 /* Takes the lock for SELF; returns how many times it slept for it
    (P42), or -1 if SELF already held it.  */
 static int
@@ -574,14 +683,18 @@ bkl_lock_aux (pthread_t self)
      call ended in a futex sleep and wake (CuraEngine, 5 Dec: 1.1 million
      a slice, 4 threads slower per item than 1).  When core 0 holds the
      lock it may be descheduled, so sleep sooner then.  */
-  unsigned int spins = 0;
+  unsigned int spins = 0, spun = 0;
   for (;;)
     {
       unsigned int expected = 0;
+      if (bkl_c0_wants != 0)	/* (P174) */
+	bkl_give_way ();
       if (__atomic_compare_exchange_n (&bkl.owner, &expected, me, 0,
 				       __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
 	{
 	  bkl.count = 1;
+	  if (ls_state == 2)
+	    bkl_spun = spun + spins;	/* (P155) with the lock held */
 	  return sleeps;
 	}
       /* (P74) 1000 when core 0 holds it (was 100, under a microsecond):
@@ -605,8 +718,53 @@ bkl_lock_aux (pthread_t self)
 	  sleeps++;
 	}
       __atomic_fetch_sub (&bkl.waiters, 1, __ATOMIC_SEQ_CST);
+      spun += spins;
       spins = 0;
     }
+}
+
+/* 2026 (P156): an aux thread about to sleep (a futex wait) while it still
+   owns the big lock.  Nothing that waits for another thread should hold
+   it (on core 0 the same would be the fatal "pthread_yield called with
+   context switching disabled"), but if a caller does, every other
+   thread, core 0's included, then waits for it for good: GTK, 20 Dec, a
+   GLib thread on a worker found in MWC's state 2 (futex wait) owning the
+   lock, core 0 spinning for it, the desktop stopped.  So the lock is let
+   go of, whole, for the sleep, and taken back at the same depth after
+   it; and it's counted, with the caller, for UnixLib$LockStats (and
+   report_owner).  MAX_DEPTH: deeper holds are only counted, not let go
+   of (review: a plain sleep with a nested hold ends by itself, and
+   another thread could otherwise run into a half-changed section).
+   The PTHREAD_UNSAFE return address (one global, used only by the
+   lock's owner) is kept as __pthread_held_wait keeps it (review).
+   0 if it wasn't let go of.  */
+struct bkl_sleep { unsigned int depth; void *ret; };
+
+static void
+bkl_drop_for_sleep (pthread_t self, unsigned int caller,
+		    unsigned int max_depth, struct bkl_sleep *bs)
+{
+  bs->depth = 0;
+  if (bkl.owner != (unsigned int) self || bkl.count == 0)
+    return;
+  bkl_slept_held++;
+  bkl_slept_held_pc = caller;
+  if (bkl.count > max_depth)
+    return;
+  bs->depth = bkl.count;
+  bs->ret = __ul_global.pthread_return_address;
+  __ul_global.pthread_return_address = NULL;
+  bkl_release ();
+}
+
+static void
+bkl_take_after_sleep (pthread_t self, const struct bkl_sleep *bs)
+{
+  if (bs->depth == 0)
+    return;
+  (void) bkl_lock_aux (self);
+  bkl.count = bs->depth;
+  __ul_global.pthread_return_address = bs->ret;
 }
 
 static void
@@ -627,10 +785,16 @@ bkl_unlock_aux (pthread_t self)
    library calls threads on other cores still queue for (CuraEngine,
    5 Dec).  */
 #define LS_SLOTS 128
-static int ls_state;		/* 0 not read, 1 off, 2 on */
 static char ls_file[200];
-static struct { unsigned int caller, count, sleeps; } ls_tab[LS_SLOTS];
+/* (P155) spins: yields spun before taking it; hold: counter ticks from
+   the outermost taking to the release (or to a let-go for a SWI, P77:
+   the rest isn't counted).  */
+static struct { unsigned int caller, count, sleeps;
+		unsigned long long spins, hold; } ls_tab[LS_SLOTS];
 static unsigned int ls_total, ls_sleeps, ls_lost;
+static unsigned long long ls_spins;
+static unsigned long long ls_hold;
+static uint64_t ls_t0;
 
 int __ul_lock_stats_on;		/* read by the malloc cache (stdlib/alloc.c) */
 
@@ -680,6 +844,7 @@ ls_note (unsigned int caller, int sleeps)
     return;			/* not the outermost taking */
   ls_total++;
   ls_sleeps += sleeps;
+  ls_spins += bkl_spun;		/* (P155) */
   unsigned int h = (caller >> 2) % LS_SLOTS;
   for (int i = 0; i < LS_SLOTS; i++, h = (h + 1) % LS_SLOTS)
     if (ls_tab[h].caller == caller || ls_tab[h].caller == 0)
@@ -687,9 +852,26 @@ ls_note (unsigned int caller, int sleeps)
 	ls_tab[h].caller = caller;
 	ls_tab[h].count++;
 	ls_tab[h].sleeps += sleeps;
+	ls_tab[h].spins += bkl_spun;
+	/* (P155) The hold is timed from now (on a worker the counter is
+	   read directly).  */
+	ls_cur = (int) h;
+	ls_t0 = read_counter ();
 	return;
       }
   ls_lost++;
+}
+
+/* (P155) The timed hold ends (with the lock still held).  */
+static void
+ls_stop (void)
+{
+  if (ls_cur < 0)
+    return;
+  uint64_t d = read_counter () - ls_t0;
+  ls_tab[ls_cur].hold += d;
+  ls_hold += d;
+  ls_cur = -1;
 }
 
 static void
@@ -724,6 +906,20 @@ ls_dec (char *p, unsigned int v)
   return p;
 }
 
+#define LS_CLAMP(v) ((v) > 0xFFFFFFFFull ? 0xFFFFFFFFu : (unsigned int) (v))
+
+/* (P155) Counter ticks as microseconds (at most 2^32-1).  */
+static unsigned int
+ls_us (unsigned long long ticks)
+{
+  uint32_t f = __ul_mwc.freq;
+  if (f == 0)
+    return 0;
+  unsigned long long us = ticks / f * 1000000ull
+			  + ticks % f * 1000000ull / f;
+  return us > 0xFFFFFFFFull ? 0xFFFFFFFFu : (unsigned int) us;
+}
+
 /* At exit (pthread/pthinit.c), with the file SWIs (no stdio, no heap).  */
 void
 __ul_lock_stats_write (void)
@@ -749,6 +945,26 @@ __ul_lock_stats_write (void)
   p = ls_dec (p, ls_sleeps);
   for (const char *t = ", callers not counted "; *t; t++) *p++ = *t;
   p = ls_dec (p, ls_lost);
+  *p++ = '\n';
+  *p = '\0';
+  ls_put (fh, &ext, line);
+  /* (P155) */
+  p = line;
+  for (const char *t = "lockstats: aux spins before taking "; *t; t++)
+    *p++ = *t;
+  p = ls_dec (p, LS_CLAMP (ls_spins));
+  for (const char *t = ", held "; *t; t++) *p++ = *t;
+  p = ls_dec (p, ls_us (ls_hold));
+  for (const char *t = " us; slept holding it "; *t; t++)	/* (P156) */
+    *p++ = *t;
+  p = ls_dec (p, bkl_slept_held);
+  for (const char *t = " (last from "; *t; t++) *p++ = *t;
+  p = ls_hex (p, bkl_slept_held_pc);
+  for (const char *t = "); core 0 takings that waited "; *t; t++)
+    *p++ = *t;
+  p = ls_dec (p, ls_c0_contended);
+  for (const char *t = ", spins "; *t; t++) *p++ = *t;
+  p = ls_dec (p, LS_CLAMP (ls_c0_spins));
   *p++ = '\n';
   *p = '\0';
   ls_put (fh, &ext, line);
@@ -808,6 +1024,10 @@ __ul_lock_stats_write (void)
       p = ls_dec (p, ls_tab[best].count);
       for (const char *t = " slept "; *t; t++) *p++ = *t;
       p = ls_dec (p, ls_tab[best].sleeps);
+      for (const char *t = " spun "; *t; t++) *p++ = *t;	/* (P155) */
+      p = ls_dec (p, LS_CLAMP (ls_tab[best].spins));
+      for (const char *t = " held us "; *t; t++) *p++ = *t;
+      p = ls_dec (p, ls_us (ls_tab[best].hold));
       *p++ = '\n';
       *p = '\0';
       ls_put (fh, &ext, line);
@@ -821,6 +1041,8 @@ __ul_lock_stats_write (void)
    lock is taken only in user mode (in SVC mode, as in a signal's set-up,
    spinning would stop MWC's callbacks, so there only the semaphore is
    kept, as for the signal code that changes it directly).  */
+extern void __ul_hold_released_check (void);	/* (P161) ticker.c */
+
 void
 __ul_bkl_disable_slow (void)
 {
@@ -855,6 +1077,8 @@ __ul_bkl_enable_slow (void)
   bkl_core0_sem_falls (sem - 1);
   __asm__ volatile ("" ::: "memory");
   *work_semaphore () = sem - 1;
+  if (sem == 1)
+    __ul_hold_released_check ();	/* (P161) */
 }
 
 /* 1 if this is the outermost hold: _ints.s then diverts the caller's
@@ -912,7 +1136,11 @@ __ul_bkl_unprotect_slow (void)
   bkl_core0_sem_falls (sem - 1);
   __asm__ volatile ("" ::: "memory");
   *work_semaphore () = sem > 0 ? sem - 1 : 0;	/* (0 before: one level) */
-  return sem <= 1 && __ul_global.pthread_callback_missed != 0;
+  if (sem <= 1 && __ul_global.pthread_callback_missed != 0)
+    return 1;
+  if (sem <= 1)
+    __ul_hold_released_check ();	/* (P161) */
+  return 0;
 }
 
 /* Whether the calling thread is in a signal handler: never on another
@@ -1184,11 +1412,83 @@ __ul_mwc_sleep_ns (uint64_t ns)
     return 0;
   uint64_t deadline = read_counter () + ns_to_ticks (ns);
   volatile int word = 0;
+  /* (P156) Not owning the big lock while asleep: let go of only at a
+     depth of 1 (the sleep ends by itself anyway).  */
+  pthread_t self = aux_self ();
+  struct bkl_sleep held;
+  bkl_drop_for_sleep (self, (unsigned int) __builtin_return_address (0),
+		      1, &held);
   while (read_counter () < deadline)
     if (futex_wait (&word, 0, (uint32_t) deadline,
 		    (uint32_t) (deadline >> 32)) == FUTEX_TIMEDOUT)
       break;
+  bkl_take_after_sleep (self, &held);
   return 1;
+}
+
+/* 2026 (P179, from Strada): select () on an aux thread slept 1 to 10 ms
+   between its looks at the descriptors, so what another thread wrote to an
+   eventfd or a pipe (GLib's wake-up: WebKit's compositor and Web Workers
+   wait in one) was seen up to 10 ms late.  Those writes are counted here,
+   and end the sleep.  Either the writer sees the sleeper or the sleeper
+   sees the new count (both sequentially consistent).  A thread that ends
+   in its sleep leaves fd_sleepers one too high: only a needless wake.  */
+static volatile int fd_event, fd_pipe_event;
+static volatile unsigned int fd_sleepers;
+
+int
+__ul_mwc_fd_events (int *pipes)
+{
+  /* The pipes' last (it's counted first): a write between the two is then
+     either looked at now or ends the sleep, and never missed.  */
+  int events = __atomic_load_n (&fd_event, __ATOMIC_SEQ_CST);
+  *pipes = __atomic_load_n (&fd_pipe_event, __ATOMIC_SEQ_CST);
+  return events;
+}
+
+void
+__ul_mwc_fd_event (int pipe)
+{
+  if (!__ul_mwc_on)
+    return;
+  if (pipe)
+    __atomic_fetch_add (&fd_pipe_event, 1, __ATOMIC_SEQ_CST);
+  __atomic_fetch_add (&fd_event, 1, __ATOMIC_SEQ_CST);
+  if (__atomic_load_n (&fd_sleepers, __ATOMIC_SEQ_CST))
+    (void) futex_wake (&fd_event, 0x7FFFFFFF);
+}
+
+int
+__ul_mwc_fd_sleep (int seen, uint64_t ns)
+{
+  pthread_t self = __ul_mwc_on ? aux_self () : NULL;
+  if (self == NULL)
+    return 0;
+  uint64_t deadline = read_counter () + ns_to_ticks (ns);
+  struct bkl_sleep held;	/* (P156, as __ul_mwc_sleep_ns) */
+  bkl_drop_for_sleep (self, (unsigned int) __builtin_return_address (0),
+		      1, &held);
+  __atomic_fetch_add (&fd_sleepers, 1, __ATOMIC_SEQ_CST);
+  while (__atomic_load_n (&fd_event, __ATOMIC_SEQ_CST) == seen
+	 && read_counter () < deadline)
+    if (futex_wait (&fd_event, seen, (uint32_t) deadline,
+		    (uint32_t) (deadline >> 32)) == FUTEX_TIMEDOUT)
+      break;
+  __atomic_fetch_sub (&fd_sleepers, 1, __ATOMIC_SEQ_CST);
+  bkl_take_after_sleep (self, &held);
+  return 1;
+}
+
+/* (P137) The counter NS nanoseconds from now (signal/sleep.c: a core-0
+   thread's sleep, as a timed wait to the microsecond); 0 while MWC isn't
+   in use, or the counter can't be read.  */
+uint64_t
+__ul_mwc_ticks_after_ns (uint64_t ns)
+{
+  if (!__ul_mwc_on)
+    return 0;
+  uint64_t c = now_ticks ();
+  return c == 0 ? 0 : c + ns_to_ticks (ns);
 }
 
 /* -------------------------------------------------------------------- */
@@ -1288,6 +1588,11 @@ __pthread_block (void)
   if (st == STATE_COND_TIMED_WAIT)
     deadline = self->mwc_deadline ? self->mwc_deadline	/* (P20) */
 	       : clock_to_ticks (self->condtimeout);
+  /* (P156) Not owning the big lock while asleep: this wait is for
+     another thread, which may need it.  */
+  struct bkl_sleep held;
+  bkl_drop_for_sleep (self, (unsigned int) __builtin_return_address (0),
+		      ~0u, &held);
   unsigned int runs = 0;
   while (self->state == st && st != STATE_RUNNING)
     {
@@ -1298,6 +1603,7 @@ __pthread_block (void)
       blk_note (r, err);
       if (r == FUTEX_TIMEDOUT)
 	{
+	  bkl_take_after_sleep (self, &held);
 	  __pthread_disable_ints ();
 	  if (self->state == st)
 	    __pthread_cond_timeout (self);
@@ -1322,6 +1628,7 @@ __pthread_block (void)
 	    (void) __ul_mwc_sleep_ns (1000000);
 	}
     }
+  bkl_take_after_sleep (self, &held);
   __atomic_thread_fence (__ATOMIC_ACQUIRE);
 }
 
@@ -1463,6 +1770,9 @@ __ul_mwc_start_thread (pthread_t thread)
 	  parent = (int) __pthread_running_thread;
 	}
     }
+  /* (P162) Read before it starts: a detached thread could end and be
+     freed before ThreadCreate returns.  */
+  int prio = thread->__param.sched_priority;
   trace ("ThreadCreate", (unsigned) thread, sp);
   if (_swix (MWC_SWI (MWC_ThreadCreate), _INR(0,6) | _OUT(0),
 	     (int) aux_entry, (int) thread, sp, flags, (int) thread,
@@ -1477,6 +1787,12 @@ __ul_mwc_start_thread (pthread_t thread)
       return from_aux ? EAGAIN : -1;
     }
 
+  /* (P162) Its priority, straight away (MWC doesn't inherit one).  With
+     the handle, never 0, which from core 0 is an error; if the thread
+     has already ended, MWC says so and that's no matter.  */
+  if (prio != 0 && __ul_mwc.level >= 16)
+    (void) _swix (MWC_SWI (MWC_SetPriority), _INR(0,1), handle, prio);
+
   volatile int *state = NULL;
   trace ("ThreadCreate done", (unsigned) thread, handle);
   (void) _swix (MWC_SWI (MWC_ThreadInfo), _IN(0) | _OUT(8), handle, &state);
@@ -1488,17 +1804,66 @@ __ul_mwc_start_thread (pthread_t thread)
   return 0;
 }
 
+/* 2026 (P162, from Multicore, 21 Dec): thread priorities, MWC 1.17
+   (interface level 16).  Only threads on the worker cores have one: MWC
+   runs the highest ready one there, and one passed over 16 times runs
+   once, so none starves.  Threads on core 0 keep UnixLib's round robin,
+   whatever their recorded priority (a busy high one could otherwise stop
+   the Wimp_Poll loop on a single core).  Whether priorities exist: MWC
+   level 16 with at least one worker core, and only once the program
+   uses MWC (its first thread on a worker core has been made: MWC is
+   looked for at the first clock read too, so "asked" isn't enough).  So
+   a program that runs on one core sees no priorities at all (range 0..0,
+   only 0 accepted), and nothing here looks for MWC (mwctest's "looked
+   for only when asked").  */
+int
+__ul_mwc_prio_known (void)
+{
+  return __ul_mwc_on && __ul_mwc.present && __ul_mwc.level >= 16;
+}
+
+/* Set (SET 1, *PRIO given) or read (SET 0, *PRIO given back) THREAD's
+   priority in MWC.  0 done; ESRCH MWC no longer has the thread; EINVAL
+   another error; -1 THREAD isn't on a worker core, or there are no
+   priorities (nothing done).  */
+int
+__ul_mwc_priority (pthread_t thread, int set, int *prio)
+{
+  if (!__ul_mwc_on || !thread->mwc_aux || !__ul_mwc_prio_known ())
+    return -1;
+  /* r0 = 0 only for an aux thread itself (from core 0 it's an error).  */
+  pthread_t self = aux_self ();
+  int handle = thread == self ? 0 : thread->mwc_handle;
+  if (thread != self && handle == 0)
+    return -1;
+  int old = 0;
+  const _kernel_oserror *e
+    = _swix (MWC_SWI (MWC_SetPriority), _INR(0,1) | _OUT(0), handle,
+	     set ? *prio : (int) 0x80000000, &old);
+  if (e != NULL)
+    return (e->errnum & 0xFFFFFF) == 0x824408 ? ESRCH : EINVAL;
+  if (!set)
+    *prio = old;
+  return 0;
+}
+
 /* pthread_setname_np on an aux thread (P18): tell MWC too (level 3).  */
 void
 __ul_mwc_set_name (pthread_t thread)
 {
-  if (__ul_mwc_on && thread->mwc_aux && thread->mwc_handle != 0
+  if (!__ul_mwc_on)
+    return;
+  /* 2026 (P169, from Strada): a thread may name itself before its creator
+     has stored its handle: 0 is the calling thread, as in
+     __ul_mwc_priority.  */
+  int self = thread == aux_self ();
+  if (thread->mwc_aux && (self || thread->mwc_handle != 0)
       && __ul_mwc.level >= 3)
     {
       char name[16];
       short_name (name, thread->name);
       (void) _swix (MWC_SWI (MWC_SetThreadName), _INR(0,1),
-		    thread->mwc_handle, name);
+		    self ? 0 : thread->mwc_handle, name);
     }
 }
 
@@ -1584,7 +1949,11 @@ __ul_mwc_join (pthread_t tojoin, void **status)
 	  /* MWC wakes waiters on the state word when the thread ends; a
 	     deadline as well, in case (review).  */
 	  uint64_t d = read_counter () + __ul_mwc.freq / 100;
+	  struct bkl_sleep held;	/* (P156) */
+	  bkl_drop_for_sleep (self, (unsigned int)
+			      __builtin_return_address (0), ~0u, &held);
 	  (void) futex_wait (st, v, (uint32_t) d, (uint32_t) (d >> 32));
+	  bkl_take_after_sleep (self, &held);
 	}
       else
 	{
@@ -1810,6 +2179,28 @@ __ul_mwc_worker_fault (unsigned int *blk, int handle)
   int kind = blk[0];
   int signo = kind == 1 ? SIGILL : SIGSEGV;
   unsigned int pc = blk[3];
+  /* 2026 (web58): an alignment fault (FSR 0b00001: the ARMX6 traps
+     them) is done a byte at a time and the thread carries on after it
+     (signal/align.c); MWC_ResumeContext puts the IT bits back too.  */
+  if (kind == 4 && (blk[1] & 0x40f) == 0x001)
+    {
+      unsigned int r[17];
+      memcpy (r, blk + 4, 16 * 4);
+      r[15] = pc;
+      r[16] = blk[20];
+      if (__ul_align_fix (r, 1))
+	{
+	  memcpy (blk + 4, r, 16 * 4);
+	  blk[20] = r[16];
+	  mwc_resume_context (blk);
+	  /* Only if MWC couldn't: end as before.  */
+	  worker_fault_end (self, blk, handle);
+	}
+    }
+  /* (web58) The fault entry is always set now, for the above; the
+     program's own handler runs here only when asked (P92).  */
+  if (!rt.faults_wanted)
+    worker_fault_end (self, blk, handle);
   unsigned int addr = kind == 4 ? blk[2] : pc;
   struct sigaction *act = &__u->sigstate.actions[signo];
   __sighandler_t h = act->sa_handler;
@@ -1872,11 +2263,22 @@ handle_faults (void)
   unsigned int sig_pc = 0, sig_far = 0;
   char buf[160];
 
-  fault_word = 0;
+  /* 2026 (P182, from riscos-ffmpeg): the word may be here before the rest.
+     MWC writes it first, and only then makes the thread's state 5; and a
+     thread that faults as it starts may do so before __ul_mwc_start_thread
+     has stored its handle.  Such a fault was forgotten: nothing was said,
+     and a program that waited for the thread stopped the desktop.  EARLY:
+     put the word back, and look again.  */
+  const int word = __atomic_exchange_n (&fault_word, 0, __ATOMIC_SEQ_CST);
+  int early = 0, met = 0;
   __pthread_disable_ints ();
   for (pthread_t t = aux_list; t; t = t->mwc_next)
     {
-      int state, kind, fsr, far, pc;
+      int state = 0, kind, fsr, far, pc;
+      if (t->mwc_handle == 0)
+	early = 1;		/* perhaps this one: unless WORD is met */
+      if (t->mwc_handle != 0 && t->mwc_handle == word)
+	met = 1;
       if (t->mwc_handle == 0 || t->mwc_exited == 2)
 	continue;
       if (__atomic_load_n (&t->mwc_fault_rec, __ATOMIC_ACQUIRE))
@@ -1887,9 +2289,14 @@ handle_faults (void)
 	  far = t->mwc_fault_far, pc = t->mwc_fault_pc;
 	}
       else if (_swix (MWC_SWI (MWC_ThreadInfo), _IN(0) | _OUT(0) | _OUTR(2,5),
-		      t->mwc_handle, &state, &kind, &fsr, &far, &pc) != NULL
-	       || state != 5)
+		      t->mwc_handle, &state, &kind, &fsr, &far, &pc) != NULL)
 	continue;
+      else if (state != 5)
+	{
+	  if (t->mwc_handle == word && !MWC_ENDED (state))
+	    met = 2;		/* it will be 5 soon */
+	  continue;
+	}
       t->mwc_exited = 2;	/* reported once */
       if (t->joined != NULL && !t->joined->mwc_aux)
 	__pthread_wake (t->joined);	/* (P19: a blocked core-0 joiner) */
@@ -1900,6 +2307,10 @@ handle_faults (void)
 		" (address &%08X, FSR &%X)\r\n",
 		(void *) t, t->name, fault_name (kind), pc, far, fsr);
       __os_print (buf);
+      /* (P182) FSR's status 10110: an asynchronous external abort.  */
+      if (kind == 4 && (fsr & 0x40F) == 0x406)
+	__os_print ("(from an earlier access, perhaps another program's:"
+		    " not that instruction)\r\n");
       trace ("fault: pc, address", pc, far);
       trace ("fault: kind, FSR", kind, fsr);
       trace ("fault: thread", (unsigned int) t, 0);
@@ -1910,6 +2321,12 @@ handle_faults (void)
 	}
     }
   __pthread_enable_ints ();
+  if (word != 0 && (met == 2 || (met == 0 && early)))
+    {
+      int none = 0;		/* (not over a newer one) */
+      (void) __atomic_compare_exchange_n (&fault_word, &none, word, 0,
+					  __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    }
   /* 2026 (P91, the OpenJDK port): with that thread's fault pc and
      address as the handler's arm_pc and si_addr (raise () gave core 0's
      own interrupted registers).  */
@@ -2110,7 +2527,11 @@ __ul_mwc_activate (void)
   /* 2026 (P92): MWC 0.45 (level 14) hands an aux thread's fault to the
      thread itself (__ul_mwc_fault_entry), so its signal handler can run
      there and carry on.  */
-  if (__ul_mwc.level >= 14 && fault_entry_wanted ())
+  /* (web58) Set whenever MWC can, so that unaligned accesses on other
+     cores are done after the fault (signal/align.c); the program's own
+     handlers run there only with UnixLib$MWCFaults "1", as before.  */
+  rt.faults_wanted = fault_entry_wanted ();
+  if (__ul_mwc.level >= 14)
     {
       if (_swix (MWC_SWI (MWC_SetFaultEntry), _IN(0),
 		 (unsigned int) __ul_mwc_fault_entry) == NULL)
@@ -2162,8 +2583,10 @@ __ul_mwc_task_exit (void)
     }
   rt.failed = 1;
   __atomic_store_n (&__ul_mwc_on, 0, __ATOMIC_SEQ_CST);
+  ls_cur = -1;			/* (P155) */
   bkl.count = 0;
   bkl.owner = 0;
+  bkl_c0_wants = 0;
 }
 
 /* Around vfork: park the aux threads (none holding the lock), and resume

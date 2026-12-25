@@ -197,6 +197,13 @@ struct __pthread_thread
      its start (perhaps 0).  At the end.  */
   int own_stack;
   size_t own_stack_guard;
+
+  /* 2026 (P136): the bounds of this thread's own ARMEABISupport stack
+     ('stack'), asked for once, the first time unix/dev.c needs them
+     (touch_stack_pages), so a read into a buffer on the thread's own
+     stack makes no ARMEABISupport_StackOp call: on another core each is
+     a round trip to core 0.  0, 0 until then.  At the end.  */
+  unsigned int stack_lo, stack_hi;
 };
 
 extern pthread_t __pthread_running_thread; /* Currently running thread */
@@ -271,6 +278,13 @@ struct __pthread_saved_context
   int fpstatus; /* Floating point status register */
 #  endif
 #endif
+  /* 2026 (P126): UnixLib$CtxCheck: a checksum and copy of r[0..15] and
+     spsr made when the thread was switched out, checked before it is
+     switched back in (pthread/context.c).  Internal, after everything the
+     assembler uses.  */
+  unsigned int ul_sum;
+  unsigned int ul_sumset;
+  int ul_copy[17];
 };
 
 /* A pointer to this structure (allocated from RMA) is passed to
@@ -360,6 +374,11 @@ extern void __pthread_prog_fini (void);
 
 /* Called if a non recoverable error is detected */
 extern void __pthread_fatal_error (const char *msg);
+/* 2026 (P181): the same for a wait for a lock that can't end.  CALLER asked
+   for it.  */
+extern void __pthread_lock_fatal (const pthread_mutex_t *mutex,
+				  const void *caller)
+     __attribute__ ((__noreturn__));
 
 /* Initialise a new node, allocating it if node is NULL */
 extern pthread_t __pthread_new_node (pthread_t node);
@@ -367,6 +386,11 @@ extern pthread_t __pthread_new_node (pthread_t node);
 /* Common routines used by mutex/rwlock/cond functions */
 extern int __pthread_lock_lock (pthread_mutex_t *mutex, const enum __pthread_locktype, const int trylock);
 extern int __pthread_lock_unlock (pthread_mutex_t *mutex, const int yield);
+/* 2026 (P176): 1 if LOCK, whose type isn't a valid one, is all zeros: it's
+   now as PTHREAD_MUTEX_INITIALIZER (TYPE LOCK_MUTEX) or
+   PTHREAD_RWLOCK_INITIALIZER (LOCK_READ) makes it.  0 if it isn't.  */
+extern int __pthread_lock_from_zeros (pthread_mutex_t *lock,
+				      const enum __pthread_locktype type);
 
 #if defined(__ARM_EABI__) && !defined(__TARGET_SCL__)
 /* 2026 (P74): take a free mutex for the running thread with one atomic

@@ -147,6 +147,16 @@ extern uint64_t __ul_mwc_ticks_ns (uint64_t ticks);
 extern int __ul_monotonic_anchor (uint64_t *ticks, uint64_t *ns);
 extern int __ul_mwc_clock (clock_t *cs);
 extern int __ul_mwc_sleep_ns (uint64_t ns);
+/* 2026 (P179, from Strada): select's sleep on an aux thread, ended by a
+   write to an eventfd or a pipe.  The count of those writes (*PIPES: of
+   pipes' alone); a sleep of up to NS while the count is still SEEN (0 on
+   core 0); a write has been made (PIPE: to a pipe).  */
+extern int __ul_mwc_fd_events (int *pipes);
+extern int __ul_mwc_fd_sleep (int seen, uint64_t ns);
+extern void __ul_mwc_fd_event (int pipe);
+/* 2026 (P137): the MWC counter NS nanoseconds from now, for a core-0
+   sleep's mwc_deadline; 0 while MWC isn't in use.  */
+extern uint64_t __ul_mwc_ticks_after_ns (uint64_t ns);
 /* 2026 (P47): the time of day in ns since 1970 on an aux thread, from an
    anchor; 0 on core 0 (read the clock as usual).  */
 extern int __ul_mwc_realtime_ns (int64_t *ns);
@@ -164,6 +174,12 @@ extern int __ul_mwc_resume_thread (pthread_t thread);
 extern int __ul_mwc_thread_registers (pthread_t thread, int *regs);
 extern void __ul_mwc_suspend_core0 (pthread_t thread);
 extern int __ul_mwc_aux_self (void);
+/* (P162) Thread priorities on the worker cores (MWC level 16).  */
+extern int __ul_mwc_prio_known (void);
+extern int __ul_mwc_priority (pthread_t thread, int set, int *prio);
+extern int __ul_sched_initial_priority (const pthread_attr_t *attr);
+extern int __ul_sched_band (int rt);	/* (P163) */
+extern int __ul_sched_nice_band (int n);
 /* 2026 (P91): signal/post.c; raise SIGNO for an aux thread's fault.  */
 extern void __ul_exception_from_worker (int signo, unsigned int pc,
 					unsigned int far, int kind);

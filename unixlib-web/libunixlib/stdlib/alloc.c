@@ -1319,6 +1319,11 @@ ul_map_on (void)
     ul_map_state = __pmp_available () ? 1 : -1;
   return ul_map_state > 0;
 }
+/* 2026 (P152): the block's pages from the own area without zeroing them
+   (malloc's memory needn't be zero; calloc zeroes what it hands out).
+   If the area can't, mmap as before (which zeroes).  */
+extern void *__pmp_mmap_nozero (size_t len);
+static void *ul_map_nozero (size_t size);	/* below MMAP */
 #endif
 
 #ifndef DEFAULT_MMAP_MAX
@@ -1405,6 +1410,23 @@ static int dev_zero_fd = -1; /* Cached file descriptor for /dev/zero. */
 
 
 #endif /* HAVE_MMAP */
+
+#ifdef UL_BIG_AREAS
+static int ul_malloc_zero_wanted (void);	/* (P158) below */
+
+static void *
+ul_map_nozero (size_t size)
+{
+  /* (P160) Zeroed, as before P152, unless *Set UnixLib$MallocZero 0
+     (P158 made it a switch; P160 makes zeroed the default again).  */
+  if (ul_malloc_zero_wanted ())
+    return MMAP(0, size, PROT_READ|PROT_WRITE, MAP_PRIVATE);
+  void *p = __pmp_mmap_nozero (size);
+  if (p != (void *) -1 && p != (void *) -2)
+    return p;
+  return MMAP(0, size, PROT_READ|PROT_WRITE, MAP_PRIVATE);
+}
+#endif
 
 
 /*
@@ -2557,7 +2579,7 @@ static void *sysmalloc(INTERNAL_SIZE_T nb, mstate av)
 #ifdef UL_BIG_AREAS
       mm = ul_big ? (char*)__heap_big_map(size) : (char*)(MORECORE_FAILURE);
       if (mm == (char*)(MORECORE_FAILURE) && ul_map_on ())
-        mm = (char*)(MMAP(0, size, PROT_READ|PROT_WRITE, MAP_PRIVATE));
+        mm = (char*)(ul_map_nozero(size));	/* (P152) */
 #else
       mm = (char*)(MMAP(0, size, PROT_READ|PROT_WRITE, MAP_PRIVATE));
 #endif
@@ -2690,6 +2712,30 @@ static void *sysmalloc(INTERNAL_SIZE_T nb, mstate av)
     and threshold limits, since the space will not be used as a
     segregated mmap region.
   */
+
+#ifdef UL_BIG_AREAS
+  /* 2026 (web76): no addresses left for another heap area, but there may be
+     room in UnixLib's own mmap area (freed pages it keeps included): use
+     that before giving up. Zeroed, as calloc takes new memory to be.  */
+  if (fst_brk == (char*)(MORECORE_FAILURE)
+      && __ul_global.dynamic_num != -1 && ul_map_on ()) {
+    extern void *__pmp_mmap (void *, size_t, int, int);
+
+    if (contiguous(av))
+      size = (size + old_size + pagemask) & ~pagemask;
+    if ((CHUNK_SIZE_T)(size) < (CHUNK_SIZE_T)(MMAP_AS_MORECORE_SIZE))
+      size = MMAP_AS_MORECORE_SIZE;
+    if ((CHUNK_SIZE_T)(size) > (CHUNK_SIZE_T)(nb)) {
+      void *own = __pmp_mmap (0, size, PROT_READ|PROT_WRITE,
+			      MAP_PRIVATE|MAP_ANON);
+      if (own != (void *) -1 && own != (void *) -2) {
+	fst_brk = (char *) own;
+	snd_brk = fst_brk + size;
+	set_noncontiguous(av);
+      }
+    }
+  }
+#endif
 
 #if HAVE_MMAP
   /* 2026: not when the heap is in dynamic areas: __internal_sbrk carries
@@ -4374,6 +4420,31 @@ tc_room (const struct __ul_tcache *tc, int idx, CHUNK_SIZE_T size)
 	 && tc->bytes + size <= TC_BYTES_CAP * tc_depth;
 }
 
+#ifdef UL_BIG_AREAS
+/* 2026 (P158, from Strada, 21 Dec): UnixLib$MallocZero chooses whether
+   malloc's blocks from the own mmap area are zeroed, as before P152.
+   (P160, 21 Dec) Zeroed is the default again, because code that wrongly
+   relies on it is common in ported software; *Set UnixLib$MallocZero 0
+   when the program starts gives P152's faster unzeroed blocks.  Read once
+   (with malloc's lock held).  */
+static int ul_malloc_zero = -1;
+
+static int
+ul_malloc_zero_wanted (void)
+{
+  if (ul_malloc_zero < 0)
+    {
+      char v[4];
+      int len = 0;
+      ul_malloc_zero = _swix (OS_ReadVarVal, _INR(0,4) | _OUT(2),
+			      "UnixLib$MallocZero", v, sizeof (v) - 1, 0, 3,
+			      &len) == NULL
+		       && len == 1 && v[0] == '0' ? 0 : 1;
+    }
+  return ul_malloc_zero;
+}
+#endif
+
 /* With the lock held: make the thread's cache if it has none yet.  */
 static struct __ul_tcache *
 tc_make_unlocked (mstate av, pthread_t t)
@@ -4488,6 +4559,141 @@ __ul_tcache_release_unlocked (pthread_t t)
 }
 #endif
 
+
+/* 2026 (P159, from Strada and GTK, 21 Dec): UnixLib$MallocCheck set to 1
+   when the program starts, to find heap corruption nearer its cause:
+   - the threads' malloc caches are off, so every free goes through the
+     checks below;
+   - fastbins are off (mallopt M_MXFAST 0), so every freed block is
+     marked free at once;
+   - a free checks the block's header: aligned, a sane size, and marked
+     in use by the next chunk.  A bad pointer, a block freed twice, or a
+     header written over makes it report (on stderr: the pointer, the
+     size word, the caller) and abort, whose signal report gives the
+     backtrace;
+   - freed memory is filled with &55 and new memory with &AA, so a read
+     after a free, or of memory never written, gives the same wrong
+     values each time instead of whatever was there.
+   Slow (every byte of every block is written twice); for testing only.
+   calloc still zeroes what it returns.  Read once, at the first malloc
+   or free (before main).  */
+static int ul_mcheck = -1;
+
+static void
+ul_mcheck_read (void)
+{
+#if defined(__ARM_EABI__) && !defined(__TARGET_SCL__)
+  char v[4];
+  int len = 0;
+  ul_mcheck = _swix (OS_ReadVarVal, _INR(0,4) | _OUT(2), "UnixLib$MallocCheck",
+		     v, sizeof (v) - 1, 0, 3, &len) == NULL
+	      && len == 1 && v[0] == '1';
+  if (ul_mcheck)
+    {
+      extern int __mallopt (int, int);
+      tc_state = 1;		/* the caches off */
+      /* No fastbins either: a block in one still looks in use to the
+	 next chunk, so a second free of it wasn't seen (Pi 4, 21 Dec).  */
+      (void) __mallopt (M_MXFAST, 0);
+    }
+#else
+  ul_mcheck = 0;
+#endif
+}
+
+static size_t
+ul_mcheck_usable (mchunkptr p)
+{
+  return chunksize (p) - (chunk_is_mmapped (p) ? 2 * SIZE_SZ : SIZE_SZ);
+}
+
+static void *
+ul_mcheck_malloc (size_t bytes)
+{
+  struct ul_global *gbl = &__ul_global;
+  void *ptr;
+  if (gbl->pthread_system_running)
+    __pthread_disable_ints ();
+  ptr = malloc_unlocked (gbl->malloc_state, bytes);
+  if (gbl->pthread_system_running)
+    __pthread_enable_ints ();
+  if (ptr != NULL)
+    memset (ptr, 0xAA, ul_mcheck_usable (mem2chunk (ptr)));
+  return ptr;
+}
+
+static char *
+ul_mcheck_hex (char *o, unsigned int v)
+{
+  *o++ = '&';
+  for (int i = 28; i >= 0; i -= 4)
+    *o++ = "0123456789ABCDEF"[(v >> i) & 15];
+  return o;
+}
+
+static void __attribute__ ((noreturn))
+ul_mcheck_bad (void *ptr, unsigned int size_word, unsigned int caller,
+	       const char *why)
+{
+  char line[240], *o = line;
+  for (const char *t = "UnixLib$MallocCheck: free of a bad block "; *t; )
+    *o++ = *t++;
+  o = ul_mcheck_hex (o, (unsigned int) ptr);
+  for (const char *t = " (size word "; *t; )
+    *o++ = *t++;
+  o = ul_mcheck_hex (o, size_word);
+  for (const char *t = ") from "; *t; )
+    *o++ = *t++;
+  o = ul_mcheck_hex (o, caller);
+  *o++ = ':';
+  *o++ = ' ';
+  while (*why && o < line + sizeof (line) - 2)
+    *o++ = *why++;
+  *o++ = '\n';
+  (void) write (2, line, o - line);
+  abort ();
+}
+
+static void
+ul_mcheck_free (void *ptr, unsigned int caller)
+{
+  struct ul_global *gbl = &__ul_global;
+  mchunkptr p = mem2chunk (ptr);
+  if (!aligned_OK (ptr))
+    ul_mcheck_bad (ptr, 0, caller, "not aligned (not from malloc)");
+  CHUNK_SIZE_T size = chunksize (p);
+  if (size < MINSIZE || (size & MALLOC_ALIGN_MASK) != 0
+      || size > 0x40000000u)
+    ul_mcheck_bad (ptr, p->size, caller,
+		   "size isn't sane (not from malloc, or written over)");
+  if (gbl->pthread_system_running)
+    __pthread_disable_ints ();
+  mstate av = (mstate) gbl->malloc_state;
+  if (!chunk_is_mmapped (p)
+      && (p == av->top
+	  || ((char *) p < (char *) av->top
+	      && (char *) p + size > (char *) av->top)))
+    {
+      if (gbl->pthread_system_running)
+	__pthread_enable_ints ();
+      ul_mcheck_bad (ptr, p->size, caller,
+		     "freed already (it is the heap's free top now), or its"
+		     " header written over");
+    }
+  if (!chunk_is_mmapped (p) && !inuse_bit_at_offset (p, size))
+    {
+      if (gbl->pthread_system_running)
+	__pthread_enable_ints ();
+      ul_mcheck_bad (ptr, p->size, caller,
+		     "not in use (freed already, or its neighbour's header"
+		     " written over)");
+    }
+  memset (ptr, 0x55, ul_mcheck_usable (p));
+  free_unlocked (gbl->malloc_state, ptr);
+  if (gbl->pthread_system_running)
+    __pthread_enable_ints ();
+}
+
 /* Standard C malloc interface functions.  Note that we explicitly
    disable contexting switching rather than use a mutex here, because
    the internal pthread code uses the malloc functions to reserve space
@@ -4497,6 +4703,15 @@ __ul_tcache_release_unlocked (pthread_t t)
 void *__malloc (size_t bytes)
 {
   struct ul_global *gbl = &__ul_global;
+
+  /* (P159) */
+  if (__builtin_expect (ul_mcheck != 0, 0))
+    {
+      if (ul_mcheck < 0)
+	ul_mcheck_read ();
+      if (ul_mcheck > 0)
+	return ul_mcheck_malloc (bytes);
+    }
 
   void *ptr;
 #if defined(__ARM_EABI__) && !defined(__TARGET_SCL__)
@@ -4556,6 +4771,18 @@ void __free (void *ptr)
      of null pointers).  */
   if (ptr == NULL)
     return;
+
+  /* (P159) */
+  if (__builtin_expect (ul_mcheck != 0, 0))
+    {
+      if (ul_mcheck < 0)
+	ul_mcheck_read ();
+      if (ul_mcheck > 0)
+	{
+	  ul_mcheck_free (ptr, (unsigned int) __builtin_return_address (0));
+	  return;
+	}
+    }
 
 #if defined(__ARM_EABI__) && !defined(__TARGET_SCL__)
   /* (P39) An aux thread keeps a small block in its own cache.  */
@@ -4678,6 +4905,12 @@ void *__memalign (size_t alignment, size_t bytes)
   void *ptr;
   struct ul_global *gbl = &__ul_global;
 
+  /* 2026 (P142): an alignment malloc gives anyway (memalign_unlocked would
+     call it): through __malloc, so it uses the thread's cache and, on a
+     hit, takes no lock.  C++'s aligned new and NEON code ask for 8.  */
+  if (alignment <= MALLOC_ALIGNMENT)
+    return __malloc (bytes);
+
   if (gbl->pthread_system_running)
     __pthread_disable_ints ();
   ptr = memalign_unlocked (gbl->malloc_state, alignment, bytes);
@@ -4702,6 +4935,22 @@ int __posix_memalign(void **memptr, size_t alignment, size_t size)
   return ptr ? 0 : ENOMEM;
 }
 weak_alias (__posix_memalign, posix_memalign)
+
+/* 2026 (P142): C11's aligned_alloc (it was declared for the SharedCLibrary
+   build only, and defined nowhere).  ALIGNMENT must be a power of 2;
+   C17 dropped the rule that SIZE be a multiple of it.  */
+void *__aligned_alloc (size_t alignment, size_t size)
+{
+  if (alignment == 0 || (alignment & (alignment - 1)) != 0)
+    {
+      errno = EINVAL;
+      return NULL;
+    }
+  return __memalign (alignment, size);
+}
+/* Weak, as malloc's other names: a program with its own aligned_alloc
+   (a common shim for C libraries without one) still links (review).  */
+weak_alias (__aligned_alloc, aligned_alloc)
 
 void *__valloc (size_t bytes)
 {

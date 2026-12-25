@@ -30,6 +30,10 @@
 #include "internal/asm_dec.s"
 #include "internal/ticker.s"
 
+@ 2026 (P128): offset of ul_copy in struct __pthread_saved_context (VFP;
+@ pthread/context.c checks it).
+.set	CTX_UL_COPY, 80
+
 
 	.syntax unified
 	.text
@@ -85,6 +89,43 @@ __pthread_ticker_call:
 	NAME	__pthread_callback
 __pthread_callback:
 	PIC_LOAD v1
+#if defined(__ARM_EABI__) && !defined(__SOFTFP__) && defined(__VFP_FP__)
+	@ 2026 (P128): with UnixLib$CtxCheck, the callback register block
+	@ must still be as the kernel wrote it (__h_cback copied it; a yield
+	@ writes it itself and finds no copy).  ip = the block.
+	LDR	a3, .L2+8		@ =__ul_ctx_dbg
+ PICEQ "LDR	a3, [v1, a3]"
+	LDR	a2, [a3, #4]
+	TEQ	a2, #0
+	BEQ	63f
+	MOV	a2, #0
+	STR	a2, [a3, #4]		@ used
+	ADD	v2, a3, #28
+	MOV	a4, #0
+61:	LDR	a1, [ip, a4, LSL #2]
+	LDR	a2, [v2, a4, LSL #2]
+	TEQ	a1, a2
+	BNE	62f
+	ADD	a4, a4, #1
+	CMP	a4, #17
+	BLO	61b
+	MOV	a2, #2			@ (P131) as written: context.c compares
+	STR	a2, [a3, #4]		@ the save area with it after the copy
+	B	63f
+62:	STR	a4, [a3, #12]
+	STR	a2, [a3, #16]
+	STR	a1, [a3, #20]
+	STR	ip, [a3, #24]
+	MOV	a1, #1
+	STR	a1, [a3, #8]
+	LDR	a1, .L2+12		@ =__ul_ctx_check_stop (ARM code)
+ PICEQ "LDR	a1, [v1, a1]"
+	STR	a1, [ip, #15*4]
+	LDR	a1, [ip, #16*4]
+	BIC	a1, a1, #0x20
+	STR	a1, [ip, #16*4]
+63:
+#endif
  
 	LDR	a3, .L2			@=__ul_global
  PICEQ "LDR	a3, [v1, a3]"
@@ -229,6 +270,39 @@ __pthread_callback:
 	LDR	r14, [r14]
 	LDR	r14, [r14, #__PTHREAD_CONTEXT_OFFSET]	@ __pthread_running_thread->saved_context
 
+#if defined(__ARM_EABI__) && !defined(__SOFTFP__) && defined(__VFP_FP__)
+	@ 2026 (P128): with UnixLib$CtxCheck, what is about to be loaded must
+	@ be what the switcher left (ul_copy, made at its end).  r14 = the
+	@ save area; a2 (__ul_global) and v1 are kept.
+	LDR	a3, .L2+8		@ =__ul_ctx_dbg
+ PICEQ "LDR	a3, [v1, a3]"
+	LDR	a4, [a3]
+	TEQ	a4, #0
+	BEQ	68f
+	ADD	v2, r14, #CTX_UL_COPY
+	MOV	a4, #0
+66:	LDR	a1, [r14, a4, LSL #2]
+	LDR	ip, [v2, a4, LSL #2]
+	TEQ	a1, ip
+	BNE	67f
+	ADD	a4, a4, #1
+	CMP	a4, #17
+	BLO	66b
+	B	68f
+67:	STR	a4, [a3, #12]
+	STR	ip, [a3, #16]
+	STR	a1, [a3, #20]
+	STR	r14, [a3, #24]
+	MOV	a1, #2
+	STR	a1, [a3, #8]		@ found at the restore
+	LDR	a1, .L2+12		@ =__ul_ctx_check_stop (ARM code)
+ PICEQ "LDR	a1, [v1, a1]"
+	STR	a1, [r14, #15*4]
+	LDR	a1, [r14, #16*4]
+	BIC	a1, a1, #0x20
+	STR	a1, [r14, #16*4]
+68:
+#endif
 	@ Restore thread's registers
 	LDR	ip, [a2, #GBL_PVOPS]
 	TEQ	ip, #0
@@ -258,6 +332,27 @@ pv_return_to_usr:
 	@ On entry, a3 = __ul_global
 	@	    ip = ptr to fast access RMA block
 skip_contextswitch:
+#if defined(__ARM_EABI__) && !defined(__SOFTFP__) && defined(__VFP_FP__)
+	@ (P131) No copy into a save area here: drop the mark.
+	LDR	a1, .L2+8		@ =__ul_ctx_dbg
+ PICEQ "LDR	a1, [v1, a1]"
+	MOV	a2, #0
+	STR	a2, [a1, #4]
+#endif
+#if defined(__ARM_EABI__) && !defined(__SOFTFP__) && defined(__VFP_FP__)
+	@ 2026: count them (__ul_cb_stats[2], for tests).
+	LDR	a1, .L2+16		@ =__ul_cb_stats
+ PICEQ "LDR	a1, [v1, a1]"
+	LDR	a2, [a1, #8]
+	ADD	a2, a2, #1
+	STR	a2, [a1, #8]
+	LDR	a2, [ip, #PTHREAD_CALLEVERY_RMA_WORKSEMAPHORE]
+	STR	a2, [a1, #16]		@ [4] the semaphore then
+	LDR	a2, [ip, #PTHREAD_CALLEVERY_RMA_CALLBACK_SEMAPHORE]
+	STR	a2, [a1, #20]		@ [5] the callback semaphore then
+	LDR	a2, [ip, #15*4]
+	STR	a2, [a1, #24]		@ [6] the pc it would have switched at
+#endif
 	@ Indicate that this context switch did not occur
 	MOV	a1, #1
 	STR	a1, [a3, #GBL_PTH_CALLBACK_MISSED]
@@ -277,6 +372,11 @@ skip_contextswitch:
 .L2:
 	WORD	__ul_global
 	WORD	__pthread_running_thread
+	WORD	__ul_ctx_dbg		@ 2026 (P128)
+	WORD	__ul_ctx_check_stop
+#if defined(__ARM_EABI__) && !defined(__SOFTFP__) && defined(__VFP_FP__)
+	WORD	__ul_cb_stats		@ 2026 (.L2+16)
+#endif
 	DECLARE_FUNCTION __pthread_callback
 
 @ entry:

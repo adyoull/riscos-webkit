@@ -84,7 +84,12 @@
    __dynamic_area_exit in _syslib.s).  RLIMIT_DATA still gives the first
    area's maximum.  */
 #define HEAP_AREAS_MAX 64
-#define HEAP_AREA_MIN_MAX (128u << 20)
+/* web75: 32 MB, not 128 as in riscos-unixlib. An area takes its whole
+   maximum from the 4 GB of addresses every program shares, used or not, and
+   with three tasks and a few pages open the browser ran out of addresses
+   with 900 MB of memory free (Pi 4, 25 Dec 2026). 64 areas of 32 MB are
+   still 2 GB.  */
+#define HEAP_AREA_MIN_MAX (32u << 20)
 
 struct heap_area
 {
@@ -154,7 +159,7 @@ heap_make_area (int base)
   heap_area_name[i++] = '0' + n % 10;
   heap_area_name[i] = '\0';
 
-  /* Ask for the first area's maximum (at least 128 MB); if RISC OS
+  /* Ask for the first area's maximum (at least HEAP_AREA_MIN_MAX); if RISC OS
      refuses (older systems with less address space), ask for less, down
      to 1 MB.  At a given base, once a maximum has worked before, a
      refusal means the space is taken: don't go on halving.  */
@@ -488,6 +493,12 @@ __heap_big_remap (void *addr, unsigned int new_size)
   return addr;
 }
 
+/* 2026 (web78): called once as the program ends, however it ends (exit, a
+   signal, Task Manager's Quit), just before its memory goes: for what RISC OS
+   doesn't tie to a program and so would keep, such as a SharedSoundBuffer
+   stream. It may call SWIs and nothing else: no malloc, no files, no locks.  */
+void (*__ul_last_exit) (void);
+
 /* Called by __dynamic_area_exit: remove the heap's other areas (the
    current one, __ul_global.dynamic_num, is removed by the caller).  */
 void
@@ -496,6 +507,11 @@ __dynamic_area_extra_exit (void)
   int i;
 
   extern void __unixlib_exit_trace (const char *, int);	/* W47 temporary */
+  void (*last) (void) = __ul_last_exit;
+
+  __ul_last_exit = 0;		/* first: a fault in it comes back here */
+  if (last)
+    last ();
   __unixlib_exit_trace ("heap areas", heap_area_count);
   for (i = 0; i < heap_area_count; i++)
     if (heap_areas[i].num != __ul_global.dynamic_num)
