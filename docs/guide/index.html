@@ -5,6 +5,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Strada User Guide</title>
+<meta name="claude:search" content="The user guide for Strada, a WebKit web browser for RISC OS. Twenty illustrated chapters on installing it, tabs, bookmarks, saving, video, passwords, extra security, choices, speed, keys, and what to do about problems. Dark blue cover, contents list, screenshots and tip boxes.">
 <style>
 :root { --ink:#1d1d1f; --paper:#fffdf7; --accent:#0f7f7c; --soft:#f1f0ea; --line:#d6d3c7;
         --tip:#2f7d4f; --rem:#2a5d9f; --warn:#b3261e; --tech:#6b4fa0; --try:#9a6a00; }
@@ -152,7 +153,7 @@ pre code { background:none; padding:0; }
 <tr><td>Back and Forward</td><td>Go through the pages you have been to in this tab. Press Menu on either for a list of them.</td></tr>
 <tr><td>Reload</td><td>Fetches the page again. While a page is loading it becomes <b>Stop</b>.</td></tr>
 <tr><td>Home</td><td>Opens your home page.</td></tr>
-<tr><td>The padlock</td><td>Closed: the connection is secure. Open: it isn't, so don't type passwords there. A warning sign: the site's certificate can't be trusted.</td></tr>
+<tr><td>The padlock</td><td>Closed: the connection is secure. Open: it isn't, so don't type passwords there. A warning sign: the site's certificate can't be trusted. Click it for the site's details, cookies and settings (<a href="#ch14">Chapter 14</a>).</td></tr>
 <tr><td>The address</td><td>Where you are. The site's own name is in black and the rest in grey, so you can see whose page it is.</td></tr>
 <tr><td>The star</td><td>Bookmarks the page, or removes the bookmark.</td></tr>
 <tr><td>The menu button</td><td>Strada's main menu.</td></tr>
@@ -189,7 +190,7 @@ pre code { background:none; padding:0; }
 </ul>
 <p>To have the same tabs back next time, tick <b>Open the pages from last time</b> in Choices, under General.</p>
 <p>Press <kbd>F11</kbd> to fill the screen with the page, and again to go back.</p>
-<div class="box rem"><b class="label">REMEMBER</b>Every open page uses memory, and a busy one uses the processor even when you can't see it. On a slower computer, or one with less memory, close the tabs you've finished with.</div>
+<div class="box rem"><b class="label">REMEMBER</b>Every open page uses memory, and a busy one uses the processor even when you can't see it. On a slower computer, or one with less memory, close the tabs you've finished with. Three busy pages and a playing video are about as much as there's room for.</div>
 
 <h3 class="chapter" id="ch6"><span>6</span> Bookmarks and history</h3>
 <h4>Bookmarks and the Hotlist</h4>
@@ -269,8 +270,8 @@ pre code { background:none; padding:0; }
 
 <h3 class="chapter" id="ch12"><span>12</span> Adverts and trackers</h3>
 <p>Strada blocks adverts and trackers from the start. Pages load faster, and fewer companies follow you about.</p>
-<p>Now and then a site doesn't work with its adverts blocked, or asks you to allow them. To turn the blocker off, untick <b>Block adverts and trackers</b> in Choices, under Content, then reload the page. It stays off until you tick it again.</p>
-<div class="box try"><b class="label">TRY IT</b>If a page's buttons do nothing, or part of it is missing, turn the blocker off and reload. If that cures it, you've found the reason.</div>
+<p>Now and then a site doesn't work with its adverts blocked, or asks you to allow them. Click the padlock and untick <b>Block adverts and trackers</b>. That turns the blocker off for this site only, and Strada remembers it. To turn it off for every site, untick it in Choices, under Content.</p>
+<div class="box try"><b class="label">TRY IT</b>If a page's buttons do nothing, or part of it is missing, turn the blocker off for the site. If that cures it, you've found the reason.</div>
 
 <h3 class="chapter" id="ch13"><span>13</span> Passwords</h3>
 <p>When you log in to a site, Strada shows a bar asking whether to save the password. Next time, it fills it in for you.</p>
@@ -284,17 +285,26 @@ pre code { background:none; padding:0; }
 <div class="box warn"><b class="label">WARNING</b>A forgotten primary password can't be recovered. All you can do is remove every saved password and start again.</div>
 
 <h3 class="chapter" id="ch14"><span>14</span> Cookies, permissions and private windows</h3>
+<h4>The padlock's panel</h4>
+<figure><img src="images/site-panel.png" alt="The padlock's panel for Wikipedia"><figcaption>What the padlock shows for Wikipedia, with its certificate open.</figcaption></figure>
+<p>Click the padlock, or choose <b>About this site</b> from the toolbar menu, to see everything about the site you're on:</p>
+<ul>
+<li>whether the connection is secure, and under <b>Certificate</b>, who the site belongs to and who vouches for it;</li>
+<li>how many cookies and other data the site keeps here, with a button that deletes them. You'll be logged out of that site and no other;</li>
+<li>this site's own answers for the camera and notifications;</li>
+<li>the blocker and extra security, for this site.</li>
+</ul>
 <h4>Cookies</h4>
 <p>Cookies are small notes that sites leave with you, mostly to keep you logged in. In Choices, Privacy, you can accept <b>All</b>, refuse those from other sites (<b>No third-party</b>), or refuse them all (<b>None</b>, which stops you logging in to most sites).</p>
 <h4>What sites may use</h4>
-<p>A site has to ask before it uses your camera or sends you notifications. In Choices, Content, <b>Sites may use</b> sets the answer: Ask, Allow or Never.</p>
+<p>A site has to ask before it uses your camera or sends you notifications. In Choices, Content, <b>Sites may use</b> sets the answer for every site: Ask, Allow or Never. The padlock's panel sets it for one site.</p>
 <h4>Private windows</h4>
 <p><b>New private window</b> in the menu (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>) opens a window that starts with no cookies and keeps nothing when you close it: no cookies, history or passwords. It's handy on a computer you share. It doesn't hide you from the sites you visit.</p>
 
 <h3 class="chapter" id="ch15"><span>15</span> Extra security</h3>
 <p>Most attacks on browsers use faults in the part that compiles JavaScript. For a site you don't trust, you can do without it:</p>
-<ol class="steps"><li>Open the site's page.</li><li>From the toolbar menu, choose <b>Extra security for this site</b>. The page loads again, and the item is ticked.</li></ol>
-<p>The site's pages then run in a task of their own, without the compiler and without WebAssembly. Scripts run about 25 times slower without the compiler. You'll hardly notice on a page of text, but don't use it for YouTube or web mail. Choose the item again to go back.</p>
+<ol class="steps"><li>Open the site's page.</li><li>From the toolbar menu, choose <b>Extra security for this site</b>, or tick <b>Extra security</b> in the padlock's panel. The page loads again.</li></ol>
+<p>The site's pages then run in a task of their own, without the compiler and without WebAssembly. Scripts run about 25 times slower without the compiler. You'll hardly notice on a page of text, but don't use it for YouTube or web mail. Untick it to go back.</p>
 <p>To treat every site this way, set <b>Extra security for</b> to <b>All sites</b> in Choices, under Privacy.</p>
 <h4>The guard</h4>
 <p>You don't have to do anything about this one. The task that runs pages is refused if it tries to open your files, use the network directly or start another program. Other parts of Strada do those jobs, and only when they should.</p>
@@ -351,12 +361,13 @@ pre code { background:none; padding:0; }
 <tr><th>What you see</th><th>What to do</th></tr>
 <tr><td>Strada says it needs something</td><td>Install or update what it names with PackMan. After updating ARMEABISupport, restart the computer.</td></tr>
 <tr><td>The first page takes a long time</td><td>A program this big takes a while to load the first time after a restart. Later starts are quicker.</td></tr>
-<tr><td>Part of a page is missing, or a button does nothing</td><td>Turn the blocker off and reload (<a href="#ch12">Chapter 12</a>).</td></tr>
+<tr><td>Part of a page is missing, or a button does nothing</td><td>Click the padlock and untick <b>Block adverts and trackers</b> (<a href="#ch12">Chapter 12</a>).</td></tr>
 <tr><td>A page looks out of date</td><td><kbd>Ctrl</kbd>+<kbd>F5</kbd> fetches it afresh.</td></tr>
 <tr><td>No sound</td><td>Check that SharedSound, StreamManager and SharedSoundBuffer are in <code>System:Modules</code>, that the computer's volume is up, and that the player on the page isn't muted.</td></tr>
 <tr><td>Video stutters</td><td>Try a smaller size (<a href="#ch10">Chapter 10</a>), and close other tabs and programs.</td></tr>
-<tr><td>"Private connection" or certificate warnings</td><td>The site's certificate can't be checked. First see that your computer's date and time are right. If they are, don't type anything private into the site.</td></tr>
-<tr><td>A page goes blank or says it crashed</td><td>Reload it. The rest of Strada carries on.</td></tr>
+<tr><td>"This page stopped working"</td><td>Click <b>Try again</b>. The rest of Strada carries on.</td></tr>
+<tr><td>"This site can't be trusted"</td><td>Its certificate doesn't show that it's the site it says it is. If it happens on every site, check the computer's date and time.</td></tr>
+<tr><td>"There isn't room in memory for this page"</td><td>The page needed a task of its own and it couldn't start. Close some tabs or other programs, then click <b>Try again</b>.</td></tr>
 <tr><td>A site asks you to prove you're human, again and again</td><td>Some sites distrust browsers they don't know. Turn the blocker off for a moment and try again.</td></tr>
 <tr><td>On an ARMX6, parts of pages turn black, or their pictures go, with several tabs open</td><td>The graphics chip's memory is full. Close a tab or two, starting with any that play video, then reload the page.</td></tr>
 <tr><td>Pages are drawn wrongly: blocks, stripes or missing parts</td><td>Update !MesaLibs and !RISC3D. If it goes on, untick <b>Draw pages with the GPU</b> in Choices, Performance, restart Strada, and please report it.</td></tr>
@@ -422,6 +433,7 @@ pre code { background:none; padding:0; }
 <tr><td><code>Strada$MWC</code></td><td><code>off</code>: only the first core.</td></tr>
 <tr><td><code>Strada$MainCore</code></td><td><code>worker</code> or <code>core0</code> (<a href="#ch17">Chapter 17</a>).</td></tr>
 <tr><td><code>Strada$JSWorkers</code></td><td><code>off</code>: pages' web workers on the first core.</td></tr>
+<tr><td><code>Strada$HiddenTiles</code></td><td>How many seconds a hidden tab keeps its drawing in the graphics chip's memory (5 unless set), or <code>keep</code>.</td></tr>
 <tr><td><code>Strada$Guard</code></td><td><code>off</code> or <code>log</code> (<a href="#ch15">Chapter 15</a>).</td></tr>
 </table>
 <h4>Files</h4>
