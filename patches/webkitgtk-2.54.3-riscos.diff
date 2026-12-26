@@ -35081,7 +35081,7 @@ index 64bcde96..47986f65 100644
      static const char* execDirectory = g_getenv("WEBKIT_EXEC_PATH");
      if (execDirectory) {
 diff --git a/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp b/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
-index 7d054a56..82939dbc 100644
+index 7d054a56..3de84227 100644
 --- a/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
 +++ b/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
 @@ -24,6 +24,7 @@
@@ -35327,7 +35327,7 @@ index 7d054a56..82939dbc 100644
          return false;
  
      if (!m_parameters.processIdentifier->toRawValue() || m_parameters.connectionIdentifier.handle.value() <= 0)
-@@ -94,6 +300,851 @@ bool AuxiliaryProcessMainCommon::parseCommandLine(int argc, char** argv)
+@@ -94,6 +300,879 @@ bool AuxiliaryProcessMainCommon::parseCommandLine(int argc, char** argv)
      return true;
  }
  
@@ -35369,6 +35369,8 @@ index 7d054a56..82939dbc 100644
 +            uintptr_t end = reinterpret_cast<uintptr_t>(base) + size, here = reinterpret_cast<uintptr_t>(sp);
 +            if (here < end && here >= reinterpret_cast<uintptr_t>(base))
 +                words = std::min<size_t>(words, (end - here) / 4);
++            else // (0.0.0.399) on the signal handlers' stack: not past this page, which may be its last
++                words = (4096 - (here & 4095)) / 4;
 +        }
 +        pthread_attr_destroy(&attributes);
 +    }
@@ -36159,6 +36161,31 @@ index 7d054a56..82939dbc 100644
 +}
 +#endif
 +
++// For testing (0.0.0.394): what Strada does when one of its tasks ends.
++// *Set Strada$TestTaskEnd network start 1: the next network task ends before
++// it has taken its end of the socket. "network 20 1": it crashes 20 s after
++// it starts. "web" for a page task. The last number is how many tasks end so.
++static void riscosTestTaskEnd(const char* kind)
++{
++    const char* value = strada_variable("TestTaskEnd");
++    char which[16], when[16];
++    int count = 0;
++    if (!value || sscanf(value, "%15s %15s %d", which, when, &count) != 3 || count < 1 || strcmp(which, kind))
++        return;
++    char left[48] = "";
++    if (count > 1)
++        snprintf(left, sizeof(left), "%s %s %d", which, when, count - 1);
++    _kernel_setenv("Strada$TestTaskEnd", count > 1 ? left : nullptr); // (for every task: a system variable)
++    if (!strcmp(when, "start"))
++        _exit(EXIT_FAILURE);
++    g_timeout_add_seconds(std::max(1, atoi(when)), [](gpointer) -> gboolean {
++        fprintf(stderr, "Strada$TestTaskEnd: crashing now\n");
++        *reinterpret_cast<volatile int*>(4) = 0; // (page zero isn't the program's to write)
++        abort();
++        return G_SOURCE_REMOVE;
++    }, nullptr);
++}
++
 +extern "C" WK_EXPORT int riscos_webkit_process_main(int argc, char** argv)
 +{
 +#if defined(STRADA_PGO_GENERATE)
@@ -36168,6 +36195,7 @@ index 7d054a56..82939dbc 100644
 +    if (argc < 3 || strcmp(argv[1], "--webkit-process"))
 +        return -1;
 +    const char* kind = argv[2];
++    riscosTestTaskEnd(kind);
 +    argv[2] = argv[0];
 +    if (!strcmp(kind, "web"))
 +        return WebProcessMain(argc - 2, argv + 2);
@@ -36502,7 +36530,7 @@ index 3b2efc39..258f24fb 100644
      if (!inspectedPage)
          return false;
 diff --git a/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp b/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp
-index b20208ab..744ba231 100644
+index b20208ab..14b16e7c 100644
 --- a/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp
 +++ b/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp
 @@ -25,6 +25,7 @@
@@ -36526,7 +36554,7 @@ index b20208ab..744ba231 100644
  #include <fcntl.h>
  #include <glib.h>
  #include <sys/socket.h>
-@@ -48,7 +55,17 @@
+@@ -48,7 +55,18 @@
  #include "ProcessProviderLibWPE.h"
  #endif
  
@@ -36539,13 +36567,14 @@ index b20208ab..744ba231 100644
 +// child adopts it (AuxiliaryProcessMain.cpp).
 +#include "AuxiliaryProcessMain.h"
 +#include <gdk/gdkriscos.h>
++#include <gtk/gtk.h>
 +#include <swis.h>
 +#include <unixlib/local.h>
 +#elif OS(ANDROID)
  #include <wpe/wpe-platform.h>
  #endif
  
-@@ -58,6 +75,45 @@
+@@ -58,6 +76,45 @@
  #include <wtf/unix/UnixFileDescriptor.h>
  #endif
  
@@ -36591,7 +36620,7 @@ index b20208ab..744ba231 100644
  namespace WebKit {
  
  #if OS(LINUX)
-@@ -101,8 +157,83 @@ static int connectionOptions()
+@@ -101,8 +158,104 @@ static int connectionOptions()
      return IPC::PlatformConnectionOptions::SetCloexecOnClient | IPC::PlatformConnectionOptions::SetCloexecOnServer;
  }
  
@@ -36667,6 +36696,27 @@ index b20208ab..744ba231 100644
 +}
 +#endif
 +
++#if OS(RISCOS)
++// Four network tasks in a row have ended without serving a page
++// (NetworkProcessProxy.cpp). A box, once until it's closed; trying goes on.
++void riscosReportNetworkTaskFailing()
++{
++    static bool open;
++    WTFLogAlways("Four network tasks in a row have ended: telling the user");
++    if (open)
++        return;
++    open = true;
++    GtkWidget* dialog = gtk_message_dialog_new(nullptr, static_cast<GtkDialogFlags>(0), GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE, "Pages can't load");
++    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "Strada's network task keeps ending as it starts. The computer may be short of memory: try closing other programs, or quit Strada and start it again.");
++    gtk_window_set_title(GTK_WINDOW(dialog), "Strada");
++    g_signal_connect(dialog, "response", G_CALLBACK(+[](GtkWidget* widget, gint, gpointer) {
++        open = false;
++        gtk_widget_destroy(widget);
++    }), nullptr);
++    gtk_widget_show(dialog);
++}
++#endif
++
  void ProcessLauncher::launchProcess()
  {
 +#if OS(RISCOS)
@@ -36675,7 +36725,7 @@ index b20208ab..744ba231 100644
  #if ENABLE(BUBBLEWRAP_SANDBOX)
      RELEASE_ASSERT(m_launchOptions.processType != ProcessLauncher::ProcessType::DBusProxy);
  #endif
-@@ -110,7 +241,19 @@ void ProcessLauncher::launchProcess()
+@@ -110,7 +263,19 @@ void ProcessLauncher::launchProcess()
      GUniquePtr<gchar> processIdentifier(g_strdup_printf("%" PRIu64, m_launchOptions.processIdentifier.toUInt64()));
  
      IPC::SocketPair webkitSocketPair = IPC::createPlatformConnection(SOCK_SEQPACKET, connectionOptions());
@@ -36695,7 +36745,7 @@ index b20208ab..744ba231 100644
  
  #if OS(ANDROID)
      if (auto* processManager = wpe_process_manager_get_default()) {
-@@ -190,6 +333,11 @@ void ProcessLauncher::launchProcess()
+@@ -190,6 +355,11 @@ void ProcessLauncher::launchProcess()
  
      realExecutablePath = FileSystem::fileSystemRepresentation(executablePath);
      unsigned nargs = 4; // size of the argv array for g_spawn_async()
@@ -36707,7 +36757,7 @@ index b20208ab..744ba231 100644
  
  #if ENABLE(DEVELOPER_MODE)
      Vector<CString> prefixArgs;
-@@ -216,6 +364,10 @@ void ProcessLauncher::launchProcess()
+@@ -216,6 +386,10 @@ void ProcessLauncher::launchProcess()
      argv[i++] = const_cast<char*>(realExecutablePath.data());
      argv[i++] = processIdentifier.get();
      argv[i++] = webkitSocket.get();
@@ -36718,7 +36768,7 @@ index b20208ab..744ba231 100644
  #if ENABLE(DEVELOPER_MODE)
      if (configureJSCForTesting)
          argv[i++] = const_cast<char*>("--configure-jsc-for-testing");
-@@ -231,6 +383,23 @@ void ProcessLauncher::launchProcess()
+@@ -231,6 +405,23 @@ void ProcessLauncher::launchProcess()
      // must not use a child setup fuction.
      //
      // Please keep this comment in sync with the duplicate comment in XDGDBusProxy::launch.
@@ -36742,7 +36792,7 @@ index b20208ab..744ba231 100644
      GRefPtr<GSubprocessLauncher> launcher = adoptGRef(g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_INHERIT_FDS));
      int webkitClientSocketValue = webkitSocketPair.client.release();
      g_subprocess_launcher_take_fd(launcher.get(), webkitClientSocketValue, webkitClientSocketValue);
-@@ -320,6 +489,9 @@ void ProcessLauncher::terminateProcess()
+@@ -320,6 +511,9 @@ void ProcessLauncher::terminateProcess()
      if (!m_processID)
          return;
  
@@ -36752,7 +36802,7 @@ index b20208ab..744ba231 100644
  #if OS(ANDROID)
      if (auto* processManager = wpe_process_manager_get_default()) {
          wpe_process_manager_terminate(processManager, m_processID);
-@@ -347,6 +519,7 @@ void ProcessLauncher::terminateProcess()
+@@ -347,6 +541,7 @@ void ProcessLauncher::terminateProcess()
  #endif
  
  #endif
@@ -36761,7 +36811,7 @@ index b20208ab..744ba231 100644
      m_processID = 0;
  }
 diff --git a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp
-index bf0084e1..6063fd0b 100644
+index bf0084e1..9a384602 100644
 --- a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp
 +++ b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp
 @@ -126,6 +126,23 @@
@@ -36788,7 +36838,44 @@ index bf0084e1..6063fd0b 100644
  namespace WebKit {
  using namespace WebCore;
  
-@@ -646,6 +663,9 @@ void NetworkProcessProxy::logDiagnosticMessage(WebPageProxyIdentifier pageID, co
+@@ -326,6 +343,11 @@ void NetworkProcessProxy::processWillShutDown(IPC::Connection& connection)
+     ASSERT_UNUSED(connection, &this->connection() == &connection);
+ }
+ 
++#if OS(RISCOS)
++static unsigned riscosNetworkTasksLostInARow;
++void riscosReportNetworkTaskFailing(); // ProcessLauncherGLib.cpp
++#endif
++
+ void NetworkProcessProxy::getNetworkProcessConnection(WebProcessProxy& webProcessProxy, CompletionHandler<void(NetworkProcessConnectionInfo&&)>&& reply)
+ {
+     RELEASE_LOG(ProcessSuspension, "%p - NetworkProcessProxy::getNetworkProcessConnection: Taking a background assertion because web process pid %i (core identifier %" PRIu64 ") is requesting a connection", this, webProcessProxy.processID(), webProcessProxy.coreProcessIdentifier().toUInt64());
+@@ -357,6 +379,9 @@ void NetworkProcessProxy::getNetworkProcessConnection(WebProcessProxy& webProces
+             RELEASE_LOG_ERROR(Process, "NetworkProcessProxy::getNetworkProcessConnection: connection identifier is empty");
+             return reply({ });
+         }
++#if OS(RISCOS)
++        riscosNetworkTasksLostInARow = 0; // it works
++#endif
+ 
+ #if USE(UNIX_DOMAIN_SOCKETS) || OS(WINDOWS)
+         reply(NetworkProcessConnectionInfo { WTF::move(*identifier), cookieAcceptPolicy });
+@@ -488,6 +513,14 @@ void NetworkProcessProxy::networkProcessDidTerminate(ProcessTerminationReason re
+ {
+     Ref protectedThis { *this };
+ 
++#if OS(RISCOS)
++    // (0.0.0.396) One that ends is replaced at the next request, unseen. But
++    // when each new one ends as well, a page's task asks for over a minute
++    // with nothing said: the page only loaded, and loaded.
++    if (reason == ProcessTerminationReason::Crash && ++riscosNetworkTasksLostInARow == 4)
++        riscosReportNetworkTaskFailing();
++#endif
++
+     if (RefPtr downloadProxyMap = m_downloadProxyMap.get())
+         downloadProxyMap->invalidate();
+ #if ENABLE(LEGACY_CUSTOM_PROTOCOL_MANAGER)
+@@ -646,6 +679,9 @@ void NetworkProcessProxy::logDiagnosticMessage(WebPageProxyIdentifier pageID, co
  
  void NetworkProcessProxy::terminateWebProcess(WebCore::ProcessIdentifier webProcessIdentifier)
  {
@@ -36798,7 +36885,7 @@ index bf0084e1..6063fd0b 100644
      if (auto process = WebProcessProxy::processForIdentifier(webProcessIdentifier))
          process->requestTermination(ProcessTerminationReason::RequestedByNetworkProcess);
  }
-@@ -2069,10 +2089,24 @@ void NetworkProcessProxy::addAllowedFirstPartyForCookies(WebProcessProxy& webPro
+@@ -2069,10 +2105,24 @@ void NetworkProcessProxy::addAllowedFirstPartyForCookies(WebProcessProxy& webPro
          madeChange = true;
          pair.first = LoadedWebArchive::Yes;
      }
@@ -50994,7 +51081,7 @@ index e7cc9235..e4d922e9 100644
 +    target_link_options(MiniBrowser PRIVATE "-Wl,--wrap=open" "-Wl,--wrap=open64" "-Wl,--wrap=unlink" "-Wl,--wrap=rename" "-Wl,--wrap=connect" "-Wl,--wrap=execve" "-Wl,--wrap=system")
 +endif ()
 diff --git a/Tools/MiniBrowser/gtk/main.c b/Tools/MiniBrowser/gtk/main.c
-index 8722194f..fb793db0 100644
+index 8722194f..60dbd304 100644
 --- a/Tools/MiniBrowser/gtk/main.c
 +++ b/Tools/MiniBrowser/gtk/main.c
 @@ -26,8 +26,19 @@
@@ -51117,14 +51204,15 @@ index 8722194f..fb793db0 100644
      { "enable-itp", 0, 0, G_OPTION_ARG_NONE, &enableITP, "Enable Intelligent Tracking Prevention (ITP)", NULL },
  #if !GTK_CHECK_VERSION(3, 98, 0)
      { "enable-sandbox", 0, 0, G_OPTION_ARG_NONE, &enableSandbox, "Enable web process sandbox support", NULL },
-@@ -641,6 +696,162 @@ static void aboutITPHandleRequest(WebKitURISchemeRequest *request)
+@@ -641,6 +696,163 @@ static void aboutITPHandleRequest(WebKitURISchemeRequest *request)
      webkit_website_data_manager_get_itp_summary(manager, NULL, (GAsyncReadyCallback)gotITPSummaryCallback, itpRequest);
  }
  
 +#ifdef __riscos__
 +/* riscos (0.0.0.292): the UnixLib Strada is linked with (Strada's own
-+   branch of riscos-unixlib; see its CHANGELOG). Kept in step by hand. */
-+#define STRADA_UNIXLIB "5.0.3.18-rc1-web78"
++   branch of riscos-unixlib; see its CHANGELOG). Set by hand; from 0.0.0.397
++   build/link-split.sh stops if it isn't the library's own version. */
++#define STRADA_UNIXLIB "5.0.3.19-rc2-web81"
 +
 +/* A module's help string ("Name  1.23 (21 Dec 2026)"), or NULL if it isn't
 +   loaded */
@@ -51280,7 +51368,7 @@ index 8722194f..fb793db0 100644
  static void aboutURISchemeRequestCallback(WebKitURISchemeRequest *request, gpointer userData)
  {
      GInputStream *stream;
-@@ -650,8 +861,24 @@ static void aboutURISchemeRequestCallback(WebKitURISchemeRequest *request, gpoin
+@@ -650,8 +862,24 @@ static void aboutURISchemeRequestCallback(WebKitURISchemeRequest *request, gpoin
      GError *error;
  
      path = webkit_uri_scheme_request_get_path(request);
@@ -51306,7 +51394,7 @@ index 8722194f..fb793db0 100644
              webkit_get_major_version(),
              webkit_get_minor_version(),
              webkit_get_micro_version());
-@@ -660,6 +887,59 @@ static void aboutURISchemeRequestCallback(WebKitURISchemeRequest *request, gpoin
+@@ -660,6 +888,59 @@ static void aboutURISchemeRequestCallback(WebKitURISchemeRequest *request, gpoin
  
          webkit_uri_scheme_request_finish(request, stream, streamLength, "text/html");
          g_object_unref(stream);
@@ -51366,7 +51454,7 @@ index 8722194f..fb793db0 100644
      } else if (!g_strcmp0(path, "data"))
          aboutDataHandleRequest(request);
      else if (!g_strcmp0(path, "itp"))
-@@ -734,9 +1014,134 @@ static void filterSavedCallback(WebKitUserContentFilterStore *store, GAsyncResul
+@@ -734,9 +1015,134 @@ static void filterSavedCallback(WebKitUserContentFilterStore *store, GAsyncResul
      g_main_loop_quit(data->mainLoop);
  }
  
@@ -51501,7 +51589,7 @@ index 8722194f..fb793db0 100644
          "win.reload", "F5", "<Ctrl>R", NULL,
          "win.reload-no-cache", "<Ctrl>F5", "<Ctrl><Shift>R", NULL,
          "win.toggle-inspector", "<Ctrl><Shift>I", "F12", NULL,
-@@ -755,12 +1160,142 @@ static void startup(GApplication *application)
+@@ -755,12 +1161,142 @@ static void startup(GApplication *application)
          "win.quit", "<Ctrl>Q", NULL,
          "find.next", "F3", "<Ctrl>G", NULL,
          "find.previous", "<Shift>F3", "<Ctrl><Shift>G", NULL,
@@ -51644,7 +51732,7 @@ index 8722194f..fb793db0 100644
  
  static void colorSchemeChanged(GtkSettings *settings)
  {
-@@ -803,8 +1338,56 @@ static void addUserScript(WebKitUserContentManager *userContentManager, const gc
+@@ -803,8 +1339,56 @@ static void addUserScript(WebKitUserContentManager *userContentManager, const gc
          g_printerr("Failed to load user script at path '%s': %s\n", userScriptPath, error->message);
  }
  
@@ -51701,7 +51789,7 @@ index 8722194f..fb793db0 100644
  #if GTK_CHECK_VERSION(3, 98, 0)
      WebKitWebContext *webContext = g_object_new(WEBKIT_TYPE_WEB_CONTEXT, "time-zone-override", timeZone, NULL);
      webkit_web_context_set_automation_allowed(webContext, automationMode);
-@@ -887,6 +1470,11 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
+@@ -887,6 +1471,11 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
      if (enableSandbox)
          webkit_web_context_set_sandbox_enabled(webContext, TRUE);
  
@@ -51713,7 +51801,7 @@ index 8722194f..fb793db0 100644
      if (cookiesPolicy) {
          WebKitCookieManager *cookieManager = webkit_web_context_get_cookie_manager(webContext);
          GEnumClass *enumClass = g_type_class_ref(WEBKIT_TYPE_COOKIE_ACCEPT_POLICY);
-@@ -896,6 +1484,21 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
+@@ -896,6 +1485,21 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
          g_type_class_unref(enumClass);
      }
  
@@ -51735,7 +51823,7 @@ index 8722194f..fb793db0 100644
      if (cookiesFile && !webkit_web_context_is_ephemeral(webContext)) {
          WebKitCookieManager *cookieManager = webkit_web_context_get_cookie_manager(webContext);
          WebKitCookiePersistentStorage storageType = g_str_has_suffix(cookiesFile, ".txt") ? WEBKIT_COOKIE_PERSISTENT_STORAGE_TEXT : WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE;
-@@ -909,6 +1512,16 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
+@@ -909,6 +1513,16 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
      webkit_web_context_register_uri_scheme(webContext, BROWSER_ABOUT_SCHEME, (WebKitURISchemeRequestCallback)aboutURISchemeRequestCallback, NULL, NULL);
  
      WebKitUserContentManager *userContentManager = webkit_user_content_manager_new();
@@ -51752,7 +51840,7 @@ index 8722194f..fb793db0 100644
      WebKitWebsiteDataManager *dataManager;
  #if GTK_CHECK_VERSION(3, 98, 0)
      dataManager = webkit_network_session_get_website_data_manager(networkSession);
-@@ -917,6 +1530,13 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
+@@ -917,6 +1531,13 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
  #endif
      g_signal_connect(userContentManager, "script-message-received::aboutData", G_CALLBACK(aboutDataScriptMessageReceivedCallback), dataManager);
  
@@ -51766,7 +51854,7 @@ index 8722194f..fb793db0 100644
      WebKitWebsitePolicies *defaultWebsitePolicies = webkit_website_policies_new_with_policies(
          "autoplay", autoplayPolicy,
          NULL);
-@@ -968,6 +1588,29 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
+@@ -968,6 +1589,29 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
          browser_window_set_background_color(mainWindow, backgroundColor);
  
      GtkWidget *firstTab = NULL;
@@ -51796,7 +51884,7 @@ index 8722194f..fb793db0 100644
      if (uriArguments) {
          int i;
  
-@@ -987,6 +1630,13 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
+@@ -987,6 +1631,13 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
          firstTab = GTK_WIDGET(webView);
  
          if (!editorMode) {
@@ -51810,7 +51898,7 @@ index 8722194f..fb793db0 100644
              if (sessionFile)
                  browser_window_load_session(mainWindow, sessionFile);
              else if (!automationMode) {
-@@ -997,6 +1647,24 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
+@@ -997,6 +1648,24 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
          }
      }
  
@@ -51835,7 +51923,7 @@ index 8722194f..fb793db0 100644
      g_clear_object(&webkitSettings);
      g_object_unref(webContext);
      g_object_unref(userContentManager);
-@@ -1007,10 +1675,368 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
+@@ -1007,10 +1676,368 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
  
      gtk_widget_grab_focus(firstTab);
      gtk_widget_show(GTK_WIDGET(mainWindow));
@@ -52204,7 +52292,7 @@ index 8722194f..fb793db0 100644
  #if ENABLE_DEVELOPER_MODE
      g_setenv("WEBKIT_INJECTED_BUNDLE_PATH", WEBKIT_INJECTED_BUNDLE_PATH, FALSE);
  #endif
-@@ -1019,6 +2045,19 @@ int main(int argc, char *argv[])
+@@ -1019,6 +2046,19 @@ int main(int argc, char *argv[])
      gtk_init();
  #else
      gtk_init(&argc, &argv);
@@ -52224,7 +52312,7 @@ index 8722194f..fb793db0 100644
  #endif
  
      GOptionContext *context = g_option_context_new(NULL);
-@@ -1026,14 +2065,88 @@ int main(int argc, char *argv[])
+@@ -1026,14 +2066,88 @@ int main(int argc, char *argv[])
  #if !GTK_CHECK_VERSION(3, 98, 0)
      g_option_context_add_group(context, gtk_get_option_group(TRUE));
  #endif
@@ -52314,7 +52402,7 @@ index 8722194f..fb793db0 100644
  
      if (!addSettingsGroupToContext(context, webkitSettings))
          g_clear_object(&webkitSettings);
-@@ -1081,7 +2194,14 @@ int main(int argc, char *argv[])
+@@ -1081,7 +2195,14 @@ int main(int argc, char *argv[])
          return 0;
      }
  
