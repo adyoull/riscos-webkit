@@ -1,0 +1,28 @@
+(module
+ (import "e" "m" (memory 256 65536 shared))
+ (func (export "add") (param $n i32)
+  (loop $l (drop (i32.atomic.rmw.add (i32.const 64) (i32.const 1)))
+   (br_if $l (local.tee $n (i32.sub (local.get $n) (i32.const 1))))))
+ (func (export "work") (param $n i32) (param $x i32) (result i32)
+  (loop $l (local.set $x (i32.add (i32.mul (local.get $x) (i32.const 1664525)) (i32.const 1013904223)))
+   (br_if $l (local.tee $n (i32.sub (local.get $n) (i32.const 1))))) (local.get $x))
+ ;; a mutex as Emscripten's: 0 free, 1 taken; wait and notify
+ (func (export "locked") (param $n i32)
+  (loop $l
+   (block $got (loop $t
+     (br_if $got (i32.eqz (i32.atomic.rmw.cmpxchg (i32.const 128) (i32.const 0) (i32.const 1))))
+     (drop (memory.atomic.wait32 (i32.const 128) (i32.const 1) (i64.const 100000000)))
+     (br $t)))
+   (i32.store (i32.const 192) (i32.add (i32.load (i32.const 192)) (i32.const 1)))
+   (i32.atomic.store (i32.const 128) (i32.const 0))
+   (drop (memory.atomic.notify (i32.const 128) (i32.const 1)))
+   (br_if $l (local.tee $n (i32.sub (local.get $n) (i32.const 1))))))
+ (func (export "wait") (param $a i32) (result i32) (memory.atomic.wait32 (local.get $a) (i32.const 0) (i64.const 5000000000)))
+ (func (export "wake") (param $a i32) (result i32) (i32.atomic.store (local.get $a) (i32.const 1)) (memory.atomic.notify (local.get $a) (i32.const 99)))
+ (func (export "a64") (param $n i32)
+  (loop $l (drop (i64.atomic.rmw.add (i32.const 256) (i64.const 4294967297)))
+   (br_if $l (local.tee $n (i32.sub (local.get $n) (i32.const 1))))))
+ (func (export "peek") (param $a i32) (result i32) (i32.load (local.get $a)))
+ (func (export "poke") (param $a i32) (param $v i32) (i32.store (local.get $a) (local.get $v)))
+ (func (export "grow") (param $n i32) (result i32) (memory.grow (local.get $n)))
+ (func (export "size") (result i32) (memory.size)))

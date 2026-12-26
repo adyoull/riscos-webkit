@@ -182,4 +182,4 @@ python3 -c "
 import struct,sys
 n=struct.unpack('<9I',open(sys.argv[1],'rb').read(36))[4]
 area=(4096+0x10000+n+0xfff)&~0xfff
-print('code area: %d bytes, %.1f MB of 128; %s' % (area, area/1048576, '%.1f MB left' % ((0x8000000-area)/1048576) if area<=0x8000000 else 'over RISC OS 5\'s usual limit'))" "$O/Code"
+print('code area: %d bytes, %.1f MB (no limit at 128: Starter and the loader lift DALimit for it)' % (area, area/1048576))" "$O/Code"
