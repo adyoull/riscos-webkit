@@ -25751,10 +25751,10 @@ index 00000000..bef46efa
 +#endif // ENABLE(VIDEO) && ENABLE(MEDIA_SOURCE) && USE(REEL)
 diff --git a/Source/WebCore/platform/graphics/reel/ReelOverlay.cpp b/Source/WebCore/platform/graphics/reel/ReelOverlay.cpp
 new file mode 100644
-index 00000000..69f53a39
+index 00000000..f6db8ef9
 --- /dev/null
 +++ b/Source/WebCore/platform/graphics/reel/ReelOverlay.cpp
-@@ -0,0 +1,609 @@
+@@ -0,0 +1,668 @@
 +/*
 + * riscos: a playing video shown through a hardware overlay (ReelOverlay.h).
 + *
@@ -25766,6 +25766,7 @@ index 00000000..69f53a39
 +#if USE(REEL)
 +
 +#include "StradaIPC.h"
++#include <wtf/HashMap.h>
 +#include <wtf/HashSet.h>
 +#include <wtf/Lock.h>
 +#include <wtf/MainThread.h>
@@ -25783,14 +25784,38 @@ index 00000000..69f53a39
 +// (0.0.0.361) and one more, for the second copy under way
 +static constexpr unsigned overlaySlots = 6;
 +
-+static std::atomic<uint64_t> s_compositeSerial { 1 };
-+static std::atomic<bool> s_usable { true };
-+static std::atomic<bool> s_around { false }; // (0.0.0.363) the route can blend captions into the picture
-+// counts the times the browser task said it can use the overlay again
-+static std::atomic<unsigned> s_usableGeneration { 0 };
++// (0.0.0.408) What each page surface (tab) has of its own: ReelOverlay.h.
++// Kept by whoever looks at it, as the surface may go meanwhile; the sink is
++// the main thread's.
++struct ReelOverlaySurface : public ThreadSafeRefCounted<ReelOverlaySurface> {
++    ReelOverlaySink* sink { nullptr };
++    std::atomic<uint64_t> serial { 1 };
++    std::atomic<bool> usable { true };
++    std::atomic<bool> around { false }; // (0.0.0.363) the route can blend captions into the picture
++    // counts the times the browser task said it can use the overlay again
++    std::atomic<unsigned> generation { 0 };
++};
++
++static Lock s_surfacesLock;
++static HashMap<uint64_t, RefPtr<ReelOverlaySurface>>& surfaces() WTF_REQUIRES_LOCK(s_surfacesLock)
++{
++    static NeverDestroyed<HashMap<uint64_t, RefPtr<ReelOverlaySurface>>> all;
++    return all.get();
++}
++
++static RefPtr<ReelOverlaySurface> surfaceFor(uint64_t id)
++{
++    if (!id)
++        return nullptr;
++    Locker locker { s_surfacesLock };
++    return surfaces().get(id);
++}
++
++// the surface this (compositor) thread composes now
++static thread_local uint64_t s_compositing;
++
 +static std::atomic<bool> s_underDesktop { false };
 +static std::atomic<uint32_t> s_keyColour { 0x080008 };
-+static ReelOverlaySink* s_sink;
 +
 +// The routes whose frames go to the overlay now (main thread adds and
 +// removes; the compositor thread looks), so that a video that stops being
@@ -25825,14 +25850,18 @@ index 00000000..69f53a39
 +
 +void reelOverlayCompositeDone()
 +{
-+    uint64_t serial = ++s_compositeSerial;
++    RefPtr surface = surfaceFor(s_compositing);
++    if (!surface)
++        return;
++    uint64_t serial = ++surface->serial;
 +    // (compositor thread) a route whose video the last two composites
 +    // didn't draw: stop it on the main thread, if it's still there then
 +    Vector<ReelOverlayRoute*> stale;
 +    {
 +        Locker locker { s_activeRoutesLock };
 +        for (auto* route : activeRoutes()) {
-+            if (route->state().placement().composite + 2 < serial)
++            auto placement = route->state().placement();
++            if (placement.surface == s_compositing && placement.composite + 2 < serial)
 +                stale.append(route);
 +        }
 +    }
@@ -25850,24 +25879,40 @@ index 00000000..69f53a39
 +    });
 +}
 +
-+uint64_t reelOverlayCompositeSerial()
++uint64_t reelOverlayCompositeSerial(uint64_t id)
 +{
-+    return s_compositeSerial.load();
++    RefPtr surface = surfaceFor(id);
++    return surface ? surface->serial.load() : 0;
 +}
 +
-+void reelSetOverlaySink(ReelOverlaySink* sink)
++void reelOverlayCompositing(uint64_t surface)
 +{
-+    s_sink = sink;
++    s_compositing = surface;
 +}
 +
-+void reelSetOverlayUsable(bool usable, bool around)
++void reelSetOverlaySink(uint64_t id, ReelOverlaySink* sink)
 +{
-+    s_around = around;
-+    bool was = s_usable.exchange(usable);
++    Locker locker { s_surfacesLock };
++    if (!sink) {
++        surfaces().remove(id);
++        return;
++    }
++    auto surface = adoptRef(*new ReelOverlaySurface);
++    surface->sink = sink;
++    surfaces().set(id, WTF::move(surface));
++}
++
++void reelSetOverlayUsable(uint64_t id, bool usable, bool around)
++{
++    RefPtr surface = surfaceFor(id);
++    if (!surface)
++        return;
++    surface->around = around;
++    bool was = surface->usable.exchange(usable);
 +    if (usable && !was)
-+        s_usableGeneration++;
++        surface->generation++;
 +    if (was != usable && overlayLogging())
-+        fprintf(stderr, "Overlay: the browser task says it can%s be used\n", usable ? "" : "'t");
++        fprintf(stderr, "Overlay: the browser task says it can%s be used (surface %llu)\n", usable ? "" : "'t", static_cast<unsigned long long>(id));
 +}
 +
 +void reelSetOverlayUnderDesktop(bool under, uint32_t keyColour)
@@ -25879,7 +25924,8 @@ index 00000000..69f53a39
 +
 +bool reelOverlayBlendsCaptions()
 +{
-+    return s_around.load();
++    RefPtr surface = surfaceFor(s_compositing);
++    return surface && surface->around.load();
 +}
 +
 +bool reelOverlayUnderDesktop(uint32_t* keyColour)
@@ -25926,7 +25972,7 @@ index 00000000..69f53a39
 +    // into its pictures (the GC320's way: captions, a logo, a player's
 +    // controls), it stays on that way and is told where they are. Before,
 +    // each caption sent the video back into the page, many times slower
-+    if (!s_around.load() || m_pending.coveredArea * 100 > seen * 40)
++    if (!reelOverlayBlendsCaptions() || m_pending.coveredArea * 100 > seen * 40)
 +        m_pending.covers.clear();
 +    else {
 +        auto& covers = m_pending.covers;
@@ -25960,7 +26006,8 @@ index 00000000..69f53a39
 +        if (area * 100 > seen * 45 || covers.size() > 12)
 +            covers.clear();
 +    }
-+    m_pending.composite = reelOverlayCompositeSerial();
++    m_pending.surface = s_compositing;
++    m_pending.composite = reelOverlayCompositeSerial(s_compositing);
 +    Locker locker { m_lock };
 +    m_published = m_pending;
 +}
@@ -25996,16 +26043,17 @@ index 00000000..69f53a39
 +{
 +    const char* why = nullptr;
 +    placement = m_state->placement();
++    RefPtr surface = surfaceFor(placement.surface);
 +    if (!overlayWanted())
 +        why = "WEBKIT_VIDEO_OVERLAY 0";
-+    else if (!s_sink)
++    else if (!surface)
 +        why = "no browser task to send to";
-+    else if (!s_usable.load())
++    else if (!surface->usable.load())
 +        why = "the browser task can't use it now";
 +    // the composite after the last one that drew it drew it again (or
 +    // didn't happen): else the video has gone from the page (scrolled
 +    // away, hidden), and where it was is out of date
-+    else if (placement.composite + 1 < reelOverlayCompositeSerial())
++    else if (placement.composite + 1 < surface->serial.load())
 +        why = "the video wasn't drawn in the last composite";
 +    else if (!placement.simple)
 +        why = "the video isn't an upright opaque rectangle in the page";
@@ -26036,8 +26084,9 @@ index 00000000..69f53a39
 +    ReelOverlayState::Placement placement;
 +    if (usableNow(placement) && placement.target == m_sentTarget && placement.clip == m_sentClip) {
 +        // a caption came, changed place or went with no new frame (paused)
-+        if (placement.covers != m_sentCovers && m_slotSent && s_sink && !m_slots.isEmpty()) {
-+            s_sink->showFrame((m_next + overlaySlots - 1) % overlaySlots, placement.target, placement.clip, placement.covers);
++        if (placement.covers != m_sentCovers && m_slotSent && !m_slots.isEmpty()) {
++            if (RefPtr surface = surfaceFor(m_surface))
++                surface->sink->showFrame((m_next + overlaySlots - 1) % overlaySlots, placement.target, placement.clip, placement.covers);
 +            m_sentCovers = placement.covers;
 +        }
 +        return true;
@@ -26049,7 +26098,7 @@ index 00000000..69f53a39
 +void ReelOverlayRoute::stopIfNotDrawn()
 +{
 +    ReelOverlayState::Placement placement = m_state->placement();
-+    if (m_active && placement.composite + 2 < reelOverlayCompositeSerial()) {
++    if (m_active && placement.composite + 2 < reelOverlayCompositeSerial(placement.surface)) {
 +        if (overlayLogging())
 +            fprintf(stderr, "Overlay: the video isn't in the page any more\n");
 +        stop();
@@ -26066,8 +26115,8 @@ index 00000000..69f53a39
 +        activeRoutes().remove(this);
 +    }
 +    m_state->overlayActive = false;
-+    if (s_sink)
-+        s_sink->hide();
++    if (RefPtr surface = surfaceFor(m_surface))
++        surface->sink->hide();
 +    if (overlayLogging())
 +        fprintf(stderr, "Overlay: hidden after %u frames (%u straight into the overlay, %u skipped with no buffer free); the compositor draws the video\n",
 +            m_shown, m_direct, m_directSkipped);
@@ -26159,7 +26208,17 @@ index 00000000..69f53a39
 +    IntSize size(width, height);
 +    const int rowBytes = reelOverlayPitch(width);
 +    size_t luma = static_cast<size_t>(rowBytes) * height;
-+    unsigned generation = s_usableGeneration.load();
++    RefPtr surface = surfaceFor(placement.surface);
++    if (!surface) {
++        stop();
++        return false;
++    }
++    if (m_surface != placement.surface) {
++        stop(); // (the page has a new surface: taken down in the old one)
++        m_surface = placement.surface;
++        m_slots.clear();
++    }
++    unsigned generation = surface->generation.load();
 +    if (size != m_size || static_cast<unsigned>(colour) != m_colour || m_slots.isEmpty() || generation != m_generation) {
 +        m_generation = generation;
 +        m_slots.clear();
@@ -26184,7 +26243,7 @@ index 00000000..69f53a39
 +        m_colour = colour;
 +        m_next = 0;
 +        m_key = newKey();
-+        s_sink->setBuffers(WTF::move(handles), size, colour, m_key);
++        surface->sink->setBuffers(WTF::move(handles), size, colour, m_key);
 +        if (overlayLogging())
 +            fprintf(stderr, "Overlay: %u buffers of %dx%d (BT.%s, %s range) for the browser task\n", overlaySlots, width, height,
 +                colour & REELCORE_YUV_709 ? "709" : "601", colour & REELCORE_YUV_FULL ? "full" : "video");
@@ -26199,14 +26258,14 @@ index 00000000..69f53a39
 +            stop();
 +            return false;
 +        }
-+        s_sink->showFrame(m_next, placement.target, placement.clip, placement.covers);
++        surface->sink->showFrame(m_next, placement.target, placement.clip, placement.covers);
 +        m_slotSent = true;
 +        m_next = (m_next + 1) % overlaySlots;
 +        m_sinceSent = 0;
 +    } else if (placement.target != m_sentTarget || placement.clip != m_sentClip || ++m_sinceSent >= 8) {
 +        // where it goes, when that changes and now and then (for the
 +        // browser task's check for windows in front)
-+        s_sink->showFrame(reelOverlayPlacementOnly, placement.target, placement.clip, { });
++        surface->sink->showFrame(reelOverlayPlacementOnly, placement.target, placement.clip, { });
 +        m_slotSent = false;
 +        m_sinceSent = 0;
 +    }
@@ -26224,7 +26283,7 @@ index 00000000..69f53a39
 +    }
 +    // (0.0.0.363) the page is then see-through where the video is: drawn
 +    // again once for that
-+    bool around = s_around.load();
++    bool around = surface->around.load();
 +    if (around != m_around) {
 +        m_around = around;
 +        if (around && m_active)
@@ -26350,7 +26409,7 @@ index 00000000..69f53a39
 +        if (overlayTrace() && !s_reelSkiaVideos->isEmpty()) {
 +            auto& clip = s_reelSkiaVideos->first().clip;
 +            fprintf(stderr, "OverlayTrace: composite %llu: video %d,%d %dx%d (active %d); %u layers after it, %u over it (biggest %d,%d %dx%d), %u into other canvases\n",
-+                static_cast<unsigned long long>(reelOverlayCompositeSerial()), clip.x(), clip.y(), clip.width(), clip.height(),
++                static_cast<unsigned long long>(reelOverlayCompositeSerial(s_compositing)), clip.x(), clip.y(), clip.width(), clip.height(),
 +                s_reelSkiaVideos->first().state->overlayActive.load() ? 1 : 0, s_traceLayers, s_traceOver,
 +                s_traceBiggest.x(), s_traceBiggest.y(), s_traceBiggest.width(), s_traceBiggest.height(), s_traceOther);
 +        }
@@ -26366,10 +26425,10 @@ index 00000000..69f53a39
 +#endif // USE(REEL)
 diff --git a/Source/WebCore/platform/graphics/reel/ReelOverlay.h b/Source/WebCore/platform/graphics/reel/ReelOverlay.h
 new file mode 100644
-index 00000000..10c5a47d
+index 00000000..45b9606b
 --- /dev/null
 +++ b/Source/WebCore/platform/graphics/reel/ReelOverlay.h
-@@ -0,0 +1,235 @@
+@@ -0,0 +1,244 @@
 +/*
 + * riscos: a playing video shown through a hardware overlay (the VideoOverlay
 + * module, as Reel does), not drawn into the page.
@@ -26429,6 +26488,7 @@ index 00000000..10c5a47d
 +        // the browser task may blend them into the picture
 +        Vector<IntRect> covers;
 +        uint64_t composite { 0 }; // the composite that drew it
++        uint64_t surface { 0 }; // (0.0.0.408) the page's surface (its tab) it was drawn in
 +    };
 +
 +    // compositor thread, while composing a frame
@@ -26489,7 +26549,7 @@ index 00000000..10c5a47d
 +// The compositor: a frame of the page has been composited (into the page's
 +// buffer, not an intermediate layer)
 +WEBCORE_EXPORT void reelOverlayCompositeDone();
-+uint64_t reelOverlayCompositeSerial();
++uint64_t reelOverlayCompositeSerial(uint64_t surface);
 +
 +// Skia composition (2.54, 0.0.0.219): the same bookkeeping TextureMapper
 +// does in beginPainting/draw/riscosVideoPainted/endPainting, for
@@ -26533,11 +26593,17 @@ index 00000000..10c5a47d
 +    virtual void showFrame(unsigned slot, const IntRect& target, const IntRect& clip, const Vector<IntRect>& covers) = 0;
 +    virtual void hide() = 0;
 +};
-+WEBCORE_EXPORT void reelSetOverlaySink(ReelOverlaySink*);
++// (0.0.0.408) One for each page surface (tab) of this task, by the surface's
++// number; null: it has gone. Until then there was one for the whole task, the
++// newest tab's: a video in an older tab sent its pictures to the newest one,
++// and its own place stayed black.
++WEBCORE_EXPORT void reelSetOverlaySink(uint64_t surface, ReelOverlaySink*);
++// (compositor thread) the frame composited next is this surface's
++WEBCORE_EXPORT void reelOverlayCompositing(uint64_t surface);
 +// From the browser task: the overlay can (or can't now) be used
 +// around: it blends what is over the video (captions) into the picture (the
 +// GC320's way)
-+WEBCORE_EXPORT void reelSetOverlayUsable(bool usable, bool around);
++WEBCORE_EXPORT void reelSetOverlayUsable(uint64_t surface, bool usable, bool around);
 +// From the browser task: its overlay is under the desktop ("Z-Order", shown
 +// where the desktop is the key colour, as on RISC OS on Linux): the page
 +// then paints the video's place in the key colour, and what is drawn over
@@ -26590,9 +26656,11 @@ index 00000000..10c5a47d
 +    bool m_underDesktop { false };
 +    bool m_around { false };
 +    uint64_t m_key { 0 };
-+    // s_usableGeneration when the buffers were last sent (they're sent
++    // the surface the buffers were last sent to, and
++    // its generation then (they're sent
 +    // again each time the browser task says it can use the overlay again:
 +    // its end may have been made anew, without them, as after another tab)
++    uint64_t m_surface { 0 };
 +    unsigned m_generation { 0 };
 +    unsigned m_direct { 0 }, m_directSkipped { 0 }, m_sinceSent { 0 };
 +    // where the last frame was sent: if the video moves or is hidden while
@@ -33590,7 +33658,7 @@ index 915dc5e5..52a0b99d 100644
      bool sendOutgoingHardwareBuffers();
      bool receiveIncomingHardwareBuffers();
 diff --git a/Source/WebKit/Platform/IPC/glib/ConnectionGLib.cpp b/Source/WebKit/Platform/IPC/glib/ConnectionGLib.cpp
-index d5b3cce6..52b9a8ba 100644
+index d5b3cce6..0702f5b6 100644
 --- a/Source/WebKit/Platform/IPC/glib/ConnectionGLib.cpp
 +++ b/Source/WebKit/Platform/IPC/glib/ConnectionGLib.cpp
 @@ -24,6 +24,8 @@
@@ -33674,8 +33742,8 @@ index d5b3cce6..52b9a8ba 100644
 +    uint32_t m_address;
 +    uint32_t m_mappedSize;
 +#endif
- };
- 
++};
++
 +#if OS(RISCOS)
 +enum : uint8_t { RISCOSNoHandle = 0, RISCOSSharedMemory = 1, RISCOSSocket = 2 };
 +
@@ -33848,8 +33916,8 @@ index d5b3cce6..52b9a8ba 100644
 +    int fd { -1 };
 +    void* address { nullptr };
 +    size_t size { 0 };
-+};
-+
+ };
+ 
 +static void riscosReleaseWhenOpened(RISCOSHold hold, unsigned number, MonotonicTime since)
 +{
 +    if (riscosAcknowledged(number) || MonotonicTime::now() - since > 300_s) {
@@ -34338,7 +34406,7 @@ index d5b3cce6..52b9a8ba 100644
  IGNORE_CLANG_WARNINGS_BEGIN("unsafe-buffer-usage")
  static ssize_t readBytesFromSocket(GSocket* socket, Vector<uint8_t>& buffer, Vector<UnixFileDescriptor>& fileDescriptors, GCancellable* cancellable, GError** error)
  {
-@@ -302,10 +990,29 @@ void Connection::readyReadHandler()
+@@ -302,10 +990,38 @@ void Connection::readyReadHandler()
          m_fileDescriptors.shrink(0);
  
          GUniqueOutPtr<GError> error;
@@ -34363,12 +34431,21 @@ index d5b3cce6..52b9a8ba 100644
 +                    fprintf(stderr, "IPC: reading socket %d failed with errno 0 (%u times, on %s thread %p): taken as nothing to read yet\n", g_socket_get_fd(m_socket.get()), riscosErrnoZero, isMainThread() ? "the main" : "a", reinterpret_cast<void*>(pthread_self()));
 +                return;
 +            }
++            // (0.0.0.403) "Device busy" too: no socket read gives that (it was
++            // left by an earlier call), and a page task ended for it on the
++            // ARMX6. If the connection really has gone, the next read says so.
++            if (g_error_matches(error.get(), G_IO_ERROR, G_IO_ERROR_BUSY)) {
++                static unsigned riscosBusy;
++                if (!riscosBusy++ || !(riscosBusy & 1023))
++                    fprintf(stderr, "IPC: reading socket %d said %s (%u times): taken as nothing to read yet\n", g_socket_get_fd(m_socket.get()), error->message, riscosBusy);
++                return;
++            }
 +            fprintf(stderr, "IPC: reading socket %d: %s (code %d)%s\n", g_socket_get_fd(m_socket.get()), error ? error->message : "?", error ? error->code : 0, m_isConnected ? "" : " (not connected yet)");
 +#endif
  
              if (g_error_matches(error.get(), G_IO_ERROR, G_IO_ERROR_CONNECTION_CLOSED) || g_error_matches(error.get(), G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
                  connectionDidClose();
-@@ -320,6 +1027,9 @@ void Connection::readyReadHandler()
+@@ -320,6 +1036,9 @@ void Connection::readyReadHandler()
          }
  
          if (!bytesRead) {
@@ -34378,7 +34455,7 @@ index d5b3cce6..52b9a8ba 100644
              connectionDidClose();
              return;
          }
-@@ -336,9 +1046,12 @@ void Connection::readyReadHandler()
+@@ -336,9 +1055,12 @@ void Connection::readyReadHandler()
          }
  #endif // OS(ANDROID)
  
@@ -34393,7 +34470,7 @@ index d5b3cce6..52b9a8ba 100644
              connectionDidClose();
      }
  }
-@@ -399,6 +1112,12 @@ bool Connection::sendOutgoingMessage(UniqueRef<Encoder>&& encoder)
+@@ -399,6 +1121,12 @@ bool Connection::sendOutgoingMessage(UniqueRef<Encoder>&& encoder)
              return false;
      }
  
@@ -34406,7 +34483,7 @@ index d5b3cce6..52b9a8ba 100644
      return sendOutputMessage(WTF::move(outputMessage));
  }
  
-@@ -413,6 +1132,63 @@ bool Connection::sendOutputMessage(UnixMessage&& outputMessage)
+@@ -413,6 +1141,63 @@ bool Connection::sendOutputMessage(UnixMessage&& outputMessage)
  
      auto& messageInfo = outputMessage.messageInfo();
      const auto& attachments = outputMessage.attachments();
@@ -35081,7 +35158,7 @@ index 64bcde96..47986f65 100644
      static const char* execDirectory = g_getenv("WEBKIT_EXEC_PATH");
      if (execDirectory) {
 diff --git a/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp b/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
-index 7d054a56..3de84227 100644
+index 7d054a56..e99384f1 100644
 --- a/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
 +++ b/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
 @@ -24,6 +24,7 @@
@@ -35327,11 +35404,14 @@ index 7d054a56..3de84227 100644
          return false;
  
      if (!m_parameters.processIdentifier->toRawValue() || m_parameters.connectionIdentifier.handle.value() <= 0)
-@@ -94,6 +300,879 @@ bool AuxiliaryProcessMainCommon::parseCommandLine(int argc, char** argv)
+@@ -94,6 +300,892 @@ bool AuxiliaryProcessMainCommon::parseCommandLine(int argc, char** argv)
      return true;
  }
  
 +#if OS(RISCOS)
++extern "C" int __ul_mmap_in_slot(unsigned); // UnixLib web82
++static unsigned riscosSlotMemory;
++
 +// TEMPORARY (2.52 network task abort): on SIGABRT, the words on this
 +// thread's stack that point into the program's code (Thumb return
 +// addresses among them), so the caller of abort() can be found from the
@@ -35456,6 +35536,8 @@ index 7d054a56..3de84227 100644
 +    else
 +        freopen("/null:", "w", stdout);
 +    setvbuf(stderr, nullptr, _IOLBF, 0);
++    if (riscosSlotMemory)
++        fprintf(stderr, "Memory: up to %u MB in the task's own slot\n", riscosSlotMemory);
 +    signal(SIGABRT, riscosAbortScan); // TEMPORARY
 +
 +    // Fonts and GTK's shared files: the application's, as riscos-gtk's
@@ -36197,8 +36279,16 @@ index 7d054a56..3de84227 100644
 +    const char* kind = argv[2];
 +    riscosTestTaskEnd(kind);
 +    argv[2] = argv[0];
-+    if (!strcmp(kind, "web"))
++    if (!strcmp(kind, "web")) {
++        // (0.0.0.400) With a task for each tab (Strada$TabTasks), a page task's
++        // memory is in its own slot, not in the addresses all programs share
++        // (UnixLib web82). Strada$SlotMemory on or off, or how many MB: by itself.
++        const char* tabs = strada_variable("TabTasks");
++        const char* slot = strada_variable("SlotMemory");
++        unsigned megabytes = slot ? (!strcmp(slot, "on") ? 448 : atoi(slot)) : tabs && !strcmp(tabs, "on") ? 448 : 0;
++        riscosSlotMemory = megabytes && __ul_mmap_in_slot(megabytes) ? megabytes : 0;
 +        return WebProcessMain(argc - 2, argv + 2);
++    }
 +    if (!strcmp(kind, "network"))
 +        return NetworkProcessMain(argc - 2, argv + 2);
 +    return EXIT_FAILURE;
@@ -36322,6 +36412,58 @@ index 3072a66b..e4a62d97 100644
      configuration->setProcessSwapsOnNavigation(priv->psonEnabled);
  #else
      configuration->setProcessSwapsOnNavigation(true);
+diff --git a/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp b/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp
+index 19eeb59d..067b700c 100644
+--- a/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp
++++ b/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp
+@@ -88,6 +88,7 @@
+ #include <glib/gi18n-lib.h>
+ #include <jsc/JSCContextPrivate.h>
+ #include <libsoup/soup.h>
++#include <wtf/StradaVariable.h>
+ #include <wtf/SetForScope.h>
+ #include <wtf/StdLibExtras.h>
+ #include <wtf/TZoneMallocInlines.h>
+@@ -876,6 +877,17 @@ static Ref<API::PageConfiguration> webkitWebViewCreatePageConfiguration(WebKitWe
+     pageConfiguration->preferences().setAllowTestOnlyIPC(pageConfiguration->allowTestOnlyIPC());
+     pageConfiguration->preferences().setUsesSingleWebProcess(pageConfiguration->processPool().usesSingleWebProcess());
+     pageConfiguration->setRelatedPage(priv->relatedView ? &webkitWebViewGetPage(priv->relatedView) : nullptr);
++#if OS(RISCOS)
++    // (0.0.0.400) *Set Strada$TabTasks on: a page task for each tab. Strada makes
++    // a tab "related" to another so that they share one; only a page that another
++    // page's script opened (it has an opener) must. Off by default.
++    static const bool tabTasks = [] {
++        const char* value = strada_variable("TabTasks");
++        return value && !strcmp(value, "on");
++    }();
++    if (tabTasks && !pageConfiguration->openerInfo())
++        pageConfiguration->setRelatedPage(nullptr);
++#endif
+     pageConfiguration->setUserContentController(priv->userContentManager ? webkitUserContentManagerGetUserContentControllerProxy(priv->userContentManager.get()) : nullptr);
+     pageConfiguration->setControlledByAutomation(priv->isControlledByAutomation);
+ 
+@@ -5790,6 +5802,21 @@ void webkit_web_view_terminate_web_process(WebKitWebView* webView)
+     }
+ }
+ 
++#if OS(RISCOS)
++// (0.0.0.402) For Strada's tab manager (MiniBrowser's BrowserWindow.c, linked
++// into the same program): how many pages the view's page task shows, 0 when it
++// has none running; whether the page plays anything, seen or heard.
++extern "C" unsigned riscosWebViewTaskPages(WebKitWebView* webView, int* playing)
++{
++    Ref page = getPage(webView);
++    auto state = page->reportedMediaState();
++    *playing = state.containsAny({ WebCore::MediaProducerMediaState::IsPlayingAudio, WebCore::MediaProducerMediaState::IsPlayingVideo });
++    if (page->provisionalPageProxy() || !page->hasRunningProcess())
++        return 0;
++    return page->legacyMainFrameProcess().pageCount();
++}
++#endif
++
+ /**
+  * webkit_web_view_set_cors_allowlist:
+  * @web_view: a #WebKitWebView
 diff --git a/Source/WebKit/UIProcess/API/glib/WebKitWebsitePolicies.cpp b/Source/WebKit/UIProcess/API/glib/WebKitWebsitePolicies.cpp
 index e3408aa8..9451d0ba 100644
 --- a/Source/WebKit/UIProcess/API/glib/WebKitWebsitePolicies.cpp
@@ -37147,7 +37289,7 @@ index 47efb9ad..658aca45 100644
  #else
      return AvailableInputDevices::Mouse;
 diff --git a/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp b/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp
-index 53bd3349..75f779aa 100644
+index 53bd3349..62f95c87 100644
 --- a/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp
 +++ b/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp
 @@ -24,6 +24,8 @@
@@ -37433,7 +37575,7 @@ index 53bd3349..75f779aa 100644
      if (auto buffer = std::exchange(m_committedBuffer, nullptr)) {
          m_needsFrame = true;
          buffer->release();
-@@ -858,6 +1037,19 @@ void AcceleratedBackingStore::update(const LayerTreeContext& context)
+@@ -858,9 +1037,25 @@ void AcceleratedBackingStore::update(const LayerTreeContext& context)
  
          if (RefPtr legacyMainFrameProcess = m_legacyMainFrameProcess.get())
              legacyMainFrameProcess->removeMessageReceiver(Messages::AcceleratedBackingStore::messageReceiverName(), m_surfaceID);
@@ -37453,7 +37595,13 @@ index 53bd3349..75f779aa 100644
      }
  
      m_surfaceID = context.contextID;
-@@ -879,13 +1071,599 @@ bool AcceleratedBackingStore::swapBuffersIfNeeded()
++#if OS(RISCOS)
++    m_riscosVideoToldUsable = std::nullopt; // (0.0.0.408: the new surface hasn't been told)
++#endif
+     if (m_surfaceID && m_webPage) {
+         m_legacyMainFrameProcess = m_webPage->legacyMainFrameProcess();
+         protect(*m_legacyMainFrameProcess)->addMessageReceiver(Messages::AcceleratedBackingStore::messageReceiverName(), m_surfaceID, *this);
+@@ -879,13 +1074,620 @@ bool AcceleratedBackingStore::swapBuffersIfNeeded()
      m_pendingBuffer->didUpdateContents(m_committedBuffer.get(), m_pendingDamageRects);
      m_pendingDamageRects = { };
  
@@ -37479,9 +37627,9 @@ index 53bd3349..75f779aa 100644
 +        }
 +    }
 +#endif
-     return true;
- }
- 
++    return true;
++}
++
 +#if OS(RISCOS)
 +// riscos: each new frame is shown by GDK straight from the shared memory the
 +// web task drew it in (riscos-gtk 3.24.52-27): GDK copies it into screen
@@ -37558,10 +37706,10 @@ index 53bd3349..75f779aa 100644
 +#if defined(GDK_RISCOS_PIXEL_AREA_CHILDREN)
 +    return false;
 +#else
-+    return true;
+     return true;
 +#endif
-+}
-+
+ }
+ 
 +static void riscosWatchPopovers()
 +{
 +    static bool watching;
@@ -37846,6 +37994,9 @@ index 53bd3349..75f779aa 100644
 +    auto* window = gtk_widget_get_window(webPage->viewWidget());
 +    if (!window || !m_riscosPixelAreaShown)
 +        return;
++    // (0.0.0.404) another tab's page is there now: not this one's to change
++    if (riscosAreaOwners().get(gdk_window_get_toplevel(window)) != this)
++        return;
 +    cairo_region_t* region = cairo_region_create();
 +    cairo_rectangle_int_t r = { rect.x(), rect.y(), rect.width(), rect.height() };
 +    cairo_region_union_rectangle(region, &r);
@@ -37858,6 +38009,24 @@ index 53bd3349..75f779aa 100644
 +    RefPtr webPage = m_webPage.get();
 +    if (!webPage || !gtk_widget_get_realized(webPage->viewWidget()))
 +        return;
++    // (0.0.0.404) a hidden tab's video isn't shown. With a page task for each
++    // tab (Strada$TabTasks) the task goes on sending pictures, and each one had
++    // GTK paint the hidden tab's window over the page in front, grey where the
++    // video had been. Its sound goes on; the pictures start again with the tab.
++    // (0.0.0.405) Told by whose page is in the window; the overlay below looks
++    // after its own (GTK's "mapped" isn't to be trusted here: on the Pi the
++    // video never came back).
++    if (m_riscosVideoGPU && riscosAreaOwners().get(gdk_window_get_toplevel(gtk_widget_get_window(webPage->viewWidget()))) != this) {
++        if (m_riscosVideoGPU->shown())
++            m_riscosVideoGPU->hide();
++        m_riscosVideoHidePending = false;
++        // (0.0.0.407) and the page told, so that it draws the video itself:
++        // it went on leaving a gap for pictures that never came, black, when
++        // its tab was in front again. Its next frame takes the window back,
++        // and riscosSetPresentHook then says the video can come here again.
++        riscosTellVideoUsable(false);
++        return;
++    }
 +    if (m_riscosVideoGPU) {
 +        if (slot == riscosVideoPlacementOnly)
 +            return; // (frames come straight only to an overlay)
@@ -38054,7 +38223,7 @@ index 53bd3349..75f779aa 100644
  #if USE(GTK4)
  bool AcceleratedBackingStore::snapshot(GtkSnapshot* gtkSnapshot)
  {
-@@ -902,6 +1680,11 @@ bool AcceleratedBackingStore::snapshot(GtkSnapshot* gtkSnapshot)
+@@ -902,6 +1704,11 @@ bool AcceleratedBackingStore::snapshot(GtkSnapshot* gtkSnapshot)
  #else
  bool AcceleratedBackingStore::paint(cairo_t* cr, const IntRect& clipRect)
  {
@@ -38448,10 +38617,10 @@ index 00000000..56d9ca0f
 +} // namespace WebKit
 diff --git a/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.cpp b/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.cpp
 new file mode 100644
-index 00000000..21915ff6
+index 00000000..96a83391
 --- /dev/null
 +++ b/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.cpp
-@@ -0,0 +1,977 @@
+@@ -0,0 +1,1018 @@
 +/*
 + * riscos: the page's frames copied into the window by the GPU
 + * (RISCOSGPUPresent.h).
@@ -38596,6 +38765,7 @@ index 00000000..21915ff6
 +struct Import {
 +    uint32_t handle { 0 };
 +    uint32_t size { 0 };
++    unsigned used { 0 };
 +};
 +
 +static struct {
@@ -38637,6 +38807,7 @@ index 00000000..21915ff6
 +    int probed { -1 }; // for modeVars: 1 PRESENT taken, 0 not
 +    bool failed { false }; // an error other than EBUSY: none until the mode changes
 +    HashMap<uintptr_t, Import> imports;
++    unsigned importUses { 0 };
 +    unsigned presents { 0 }, rects { 0 }, busy { 0 };
 +    bool pending { false }; // a copy submitted, not yet waited for (0.0.0.163)
 +    uint64_t submitUs { 0 }, waitUs { 0 }, cleanUs { 0 }; // (statistics)
@@ -38902,30 +39073,21 @@ index 00000000..21915ff6
 +    return s.probed > 0 && !s.failed;
 +}
 +
-+static uint32_t importFor(const void* pixels, size_t bytes)
++static bool waitPending();
++static bool yuvDone(int timeout, unsigned leave = 0);
++
++static void closeImport(uint32_t handle)
 +{
-+    uintptr_t address = reinterpret_cast<uintptr_t>(pixels);
-+    uint32_t size = (bytes + 4095) & ~4095u;
-+    auto it = s.imports.find(address);
-+    if (it != s.imports.end()) {
-+        if (it->value.size >= size)
-+            return it->value.handle;
-+        if (s.r3d)
-+            r3dCall(RISC3D_Release, static_cast<int>(it->value.handle), 0, 0);
-+        else {
-+            GemClose close { it->value.handle, 0 };
-+            ioctl(gemClose, &close);
-+        }
-+        s.imports.remove(it);
++    if (s.r3d)
++        r3dCall(RISC3D_Release, static_cast<int>(handle), 0, 0);
++    else {
++        GemClose close { handle, 0 };
++        ioctl(gemClose, &close);
 +    }
-+    if (address & 4095) {
-+        static bool said;
-+        if (!said)
-+            fprintf(stderr, "GPU present: a buffer at &%08x isn't page aligned (GDK plots it)\n", static_cast<unsigned>(address));
-+        said = true;
-+        return 0;
-+    }
-+    uint32_t handle = 0;
++}
++
++static int importNow(uintptr_t address, uint32_t size, uint32_t& handle)
++{
 +    int error;
 +    if (s.r3d) {
 +        // cached memory the CPU writes between presents (no flags)
@@ -38941,11 +39103,59 @@ index 00000000..21915ff6
 +        error = ioctl(importMemory, &import);
 +        handle = import.handle;
 +    }
++    return error;
++}
++
++static uint32_t importFor(const void* pixels, size_t bytes)
++{
++    uintptr_t address = reinterpret_cast<uintptr_t>(pixels);
++    uint32_t size = (bytes + 4095) & ~4095u;
++    auto it = s.imports.find(address);
++    if (it != s.imports.end()) {
++        if (it->value.size >= size) {
++            it->value.used = ++s.importUses;
++            return it->value.handle;
++        }
++        closeImport(it->value.handle);
++        s.imports.remove(it);
++    }
++    if (address & 4095) {
++        static bool said;
++        if (!said)
++            fprintf(stderr, "GPU present: a buffer at &%08x isn't page aligned (GDK plots it)\n", static_cast<unsigned>(address));
++        said = true;
++        return 0;
++    }
++    uint32_t handle = 0;
++    int error = importNow(address, size, handle);
++    // (0.0.0.407) the ARMX6's GPU has 256 MB of addresses, and a frame needs
++    // 5.7 MB of them in one piece: with several tabs there was none ("failed
++    // (-12)"), and GDK plotted the page and the page drew its own video. The
++    // buffers used longest ago (hidden tabs') are let go until this one fits;
++    // each is imported again when it's next shown.
++    unsigned released = 0;
++    while ((error == -12 /* ENOMEM */ || !handle) && !s.imports.isEmpty()) {
++        if (!released) {
++            waitPending(); // (a copy may still be reading one)
++            yuvDone(200);
++        }
++        auto oldest = s.imports.begin();
++        for (auto next = s.imports.begin(); next != s.imports.end(); ++next) {
++            if (next->value.used < oldest->value.used)
++                oldest = next;
++        }
++        closeImport(oldest->value.handle);
++        s.imports.remove(oldest);
++        released++;
++        error = importNow(address, size, handle);
++    }
++    if (released && logging())
++        fprintf(stderr, "GPU present: %u buffers let go to import one of %u bytes: %s\n", released, size, handle ? "done" : "still refused");
 +    if (error < 0 || !handle) {
 +        fprintf(stderr, "GPU present: importing &%08x (%u bytes) failed (%d)\n", static_cast<unsigned>(address), size, error);
 +        return 0;
 +    }
-+    s.imports.add(address, Import { handle, size });
++    s.imports.add(address, Import { handle, size, ++s.importUses });
 +    return handle;
 +}
 +
@@ -39029,7 +39239,7 @@ index 00000000..21915ff6
 +// The YUV copies under way, oldest first, until at most leave are: each
 +// waited for up to timeout centiseconds (0: only asked). True if so few are.
 +// One lost in a GPU reset counts as finished: the next picture puts it right.
-+static bool yuvDone(int timeout, unsigned leave = 0)
++static bool yuvDone(int timeout, unsigned leave)
 +{
 +    while (!s.yuvCopies.isEmpty() && (!timeout || s.yuvCopies.size() > leave)) {
 +        uint64_t started = microseconds();
@@ -41072,7 +41282,7 @@ index 221de221..6c5a9b48 100644
  
  class RemoteWorkerLibWebRTCProvider final : public RemoteWorkerLibWebRTCProviderBase {
 diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
-index 9220be1e..39ac3fd7 100644
+index 9220be1e..c7cd0349 100644
 --- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
 +++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
 @@ -24,6 +24,7 @@
@@ -41143,7 +41353,7 @@ index 9220be1e..39ac3fd7 100644
  {
 +#if OS(RISCOS) && USE(REEL)
 +    m_riscosOverlaySink = makeUnique<RiscosOverlaySink>(m_id);
-+    WebCore::reelSetOverlaySink(m_riscosOverlaySink.get());
++    WebCore::reelSetOverlaySink(m_id, m_riscosOverlaySink.get());
 +#endif
  }
  
@@ -41151,7 +41361,7 @@ index 9220be1e..39ac3fd7 100644
 +AcceleratedSurface::~AcceleratedSurface()
 +{
 +#if OS(RISCOS) && USE(REEL)
-+    WebCore::reelSetOverlaySink(nullptr);
++    WebCore::reelSetOverlaySink(m_id, nullptr);
 +#endif
 +}
  
@@ -41659,7 +41869,17 @@ index 9220be1e..39ac3fd7 100644
      if (targetContents == TargetContents::Invalid) {
          // Nothing was drawn, so drop the record and let the target's next use repaint it fully.
          target.setDamage(std::nullopt);
-@@ -1141,6 +1633,18 @@ void AcceleratedSurface::clear(const OptionSet<WebCore::CompositionReason>& reas
+@@ -1079,6 +1571,9 @@ SkCanvas* AcceleratedSurface::canvas()
+ 
+ void AcceleratedSurface::willRenderFrame(const IntSize& size)
+ {
++#if OS(RISCOS) && USE(REEL)
++    WebCore::reelOverlayCompositing(m_id); // (a video in this frame is this tab's)
++#endif
+     bool sizeDidChange = m_swapChain.resize(size);
+     bool bufferFormatChanged = m_swapChain.handleBufferFormatChangeIfNeeded();
+     if (sizeDidChange || bufferFormatChanged) {
+@@ -1141,6 +1636,18 @@ void AcceleratedSurface::clear(const OptionSet<WebCore::CompositionReason>& reas
      }
  }
  
@@ -41678,7 +41898,7 @@ index 9220be1e..39ac3fd7 100644
  void AcceleratedSurface::didRenderFrame(TargetContents targetContents)
  {
  #if PLATFORM(GTK) || PLATFORM(WPE)
-@@ -1166,13 +1670,14 @@ void AcceleratedSurface::didRenderFrame(TargetContents targetContents)
+@@ -1166,13 +1673,14 @@ void AcceleratedSurface::didRenderFrame(TargetContents targetContents)
      m_target = nullptr;
  }
  
@@ -41695,7 +41915,7 @@ index 9220be1e..39ac3fd7 100644
  }
  
  #if ENABLE(DAMAGE_TRACKING)
-@@ -1193,6 +1698,28 @@ void AcceleratedSurface::releaseBuffer(RendererBufferIdentifier targetID, UnixFi
+@@ -1193,6 +1701,28 @@ void AcceleratedSurface::releaseBuffer(RendererBufferIdentifier targetID, UnixFi
  }
  #endif
  
@@ -41713,7 +41933,7 @@ index 9220be1e..39ac3fd7 100644
 +void AcceleratedSurface::riscosVideoOverlayUsable(bool usable, bool around)
 +{
 +#if USE(REEL)
-+    WebCore::reelSetOverlayUsable(usable, around);
++    WebCore::reelSetOverlayUsable(m_id, usable, around);
 +#else
 +    UNUSED_PARAM(usable);
 +    UNUSED_PARAM(around);
@@ -42327,7 +42547,7 @@ index 4096303f..3a17daaf 100644
      const Ref<CoordinatedSceneState> m_sceneState;
      WebCore::GraphicsLayer* m_rootCompositingLayer { nullptr };
 diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
-index 48944dc4..2f2437bf 100644
+index 48944dc4..64f3f1d6 100644
 --- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
 +++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
 @@ -24,8 +24,12 @@
@@ -42459,7 +42679,7 @@ index 48944dc4..2f2437bf 100644
      } else
          m_renderTimer.stop();
  }
-@@ -243,10 +319,102 @@ void ThreadedCompositor::resume()
+@@ -243,10 +319,134 @@ void ThreadedCompositor::resume()
          return;
  
      Locker locker { m_state.lock };
@@ -42500,17 +42720,49 @@ index 48944dc4..2f2437bf 100644
 +void ThreadedCompositor::riscosReleaseTiles()
 +{
 +    ASSERT(RunLoop::isMain());
-+    m_workQueue->dispatchSync([this] {
++    const char* tabs = strada_variable("TabTasks");
++    bool alone = tabs && !strcmp(tabs, "on") && WebProcess::singleton().riscosPageCount() == 1;
++    m_workQueue->dispatchSync([this, alone] {
 +        if (!m_sceneState || (!m_useSkia && (!m_context || !m_context->makeContextCurrent())))
 +            return;
 +        flushCompositingState(CompositionReason::RenderingUpdate);
 +        SkiaBackingStore::riscosFrameDone(true);
-+        PlatformDisplay::sharedDisplay().skiaReleaseUnusedResources(Critical::No);
++        // (0.0.0.403) with a task for each tab nothing in this one is on show:
++        // all of Skia's that isn't in use, its caches too
++        PlatformDisplay::sharedDisplay().skiaReleaseUnusedResources(alone ? Critical::Yes : Critical::No);
 +        // (0.0.0.385) and the textures they were in: the pool kept them 30 s
 +        BitmapTexturePool::singleton().riscosReleaseUnusedNow();
 +        // (0.0.0.387) and the frames not on show
 +        if (GLContextWrapper::currentContext())
 +            m_surface->riscosReleaseFreeTargets();
++    });
++    riscosEmptyMesaCache(2);
++}
++
++// riscos (0.0.0.403): Mesa keeps a freed buffer for a second or two in case it's
++// wanted again, and looks for old ones only when another is freed. A hidden page
++// frees no more, so most of what it gave back stayed Mesa's: 46 to 55 MB a page
++// on the ARMX6, whose GPU has 256 MB. A small texture is made and freed once the
++// others are old enough, twice, as that lot may free others.
++void ThreadedCompositor::riscosEmptyMesaCache(unsigned times)
++{
++    m_workQueue->dispatchAfter(2600_ms, [protectedThis = Ref { *this }, times] {
++        if (!protectedThis->m_suspendedCount)
++            return;
++        auto* context = protectedThis->m_useSkia ? PlatformDisplay::sharedDisplay().skiaGLContext() : protectedThis->m_context.get();
++        if (!protectedThis->m_sceneState || !context || !context->makeContextCurrent())
++            return;
++        GLint bound = 0;
++        glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
++        GLuint texture = 0;
++        glGenTextures(1, &texture);
++        glBindTexture(GL_TEXTURE_2D, texture);
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++        glBindTexture(GL_TEXTURE_2D, bound);
++        glDeleteTextures(1, &texture);
++        glFinish();
++        if (times > 1)
++            protectedThis->riscosEmptyMesaCache(times - 1);
 +    });
 +}
 +
@@ -42562,7 +42814,7 @@ index 48944dc4..2f2437bf 100644
  bool ThreadedCompositor::isActive() const
  {
      Locker locker { m_state.lock };
-@@ -276,6 +444,14 @@ void ThreadedCompositor::pendingTilesDidChange()
+@@ -276,6 +476,14 @@ void ThreadedCompositor::pendingTilesDidChange()
      if (m_sceneState->pendingTiles())
          return;
  
@@ -42577,7 +42829,7 @@ index 48944dc4..2f2437bf 100644
      m_state.isWaitingForTiles = false;
      scheduleUpdateLocked();
  }
-@@ -326,8 +502,13 @@ void ThreadedCompositor::enableFrameDamageNotificationForTesting()
+@@ -326,8 +534,13 @@ void ThreadedCompositor::enableFrameDamageNotificationForTesting()
  
  void ThreadedCompositor::flushCompositingState(const OptionSet<CompositionReason>& reasons)
  {
@@ -42592,7 +42844,7 @@ index 48944dc4..2f2437bf 100644
  
  #if ASSERT_ENABLED
      {
-@@ -446,11 +627,39 @@ static void drawDamageOverlay(SkCanvas& canvas, const Damage& damage, const IntS
+@@ -446,11 +659,39 @@ static void drawDamageOverlay(SkCanvas& canvas, const Damage& damage, const IntS
  }
  #endif
  
@@ -42633,7 +42885,7 @@ index 48944dc4..2f2437bf 100644
  
      auto& rootLayer = m_sceneState->rootLayer().ensureSkiaTarget();
      rootLayer.setTransform(matrix);
-@@ -476,9 +685,37 @@ TargetContents ThreadedCompositor::paintToSkiaCanvas(const TransformationMatrix&
+@@ -476,9 +717,37 @@ TargetContents ThreadedCompositor::paintToSkiaCanvas(const TransformationMatrix&
          priorTargetDamage = m_surface->renderTargetDamage();
  #endif
  
@@ -42671,7 +42923,7 @@ index 48944dc4..2f2437bf 100644
  
  #if ENABLE(DAMAGE_TRACKING)
      // Record into every target, so each one repaints this frame's damage the next time it is used.
-@@ -504,11 +741,55 @@ TargetContents ThreadedCompositor::paintToSkiaCanvas(const TransformationMatrix&
+@@ -504,11 +773,55 @@ TargetContents ThreadedCompositor::paintToSkiaCanvas(const TransformationMatrix&
      if (m_fpsCounter.drawsFPS)
          drawFPSCounter(*canvas);
  
@@ -42727,7 +42979,7 @@ index 48944dc4..2f2437bf 100644
  
      return TargetContents::Valid;
  }
-@@ -526,6 +807,33 @@ static String reasonsToString(const OptionSet<CompositionReason>& reasons)
+@@ -526,6 +839,33 @@ static String reasonsToString(const OptionSet<CompositionReason>& reasons)
  }
  #endif
  
@@ -42761,7 +43013,7 @@ index 48944dc4..2f2437bf 100644
  void ThreadedCompositor::renderLayerTree()
  {
      ASSERT(m_sceneState);
-@@ -537,11 +845,20 @@ void ThreadedCompositor::renderLayerTree()
+@@ -537,11 +877,20 @@ void ThreadedCompositor::renderLayerTree()
      if (m_suspendedCount > 0)
          return;
  
@@ -42782,7 +43034,7 @@ index 48944dc4..2f2437bf 100644
          if (m_state.state == State::Invalidated)
              return;
  
-@@ -562,6 +879,13 @@ void ThreadedCompositor::renderLayerTree()
+@@ -562,6 +911,13 @@ void ThreadedCompositor::renderLayerTree()
          ASSERT(m_state.state == State::Scheduled);
          m_state.state = State::InProgress;
      }
@@ -42796,7 +43048,7 @@ index 48944dc4..2f2437bf 100644
  
      if (!m_useSkia && (!m_context || !m_context->makeContextCurrent()))
          return;
-@@ -591,10 +915,18 @@ void ThreadedCompositor::renderLayerTree()
+@@ -591,10 +947,18 @@ void ThreadedCompositor::renderLayerTree()
      WTFBeginSignpost(this, FlushCompositingState);
      flushCompositingState(reasons);
      WTFEndSignpost(this, FlushCompositingState);
@@ -42815,7 +43067,7 @@ index 48944dc4..2f2437bf 100644
  
      updateFPSCounter();
  
-@@ -607,9 +939,104 @@ void ThreadedCompositor::renderLayerTree()
+@@ -607,9 +971,104 @@ void ThreadedCompositor::renderLayerTree()
          m_context->swapBuffers();
      else
          PlatformDisplay::sharedDisplay().skiaGLContext()->swapBuffers();
@@ -42920,7 +43172,7 @@ index 48944dc4..2f2437bf 100644
  
      RunLoop::mainSingleton().dispatch([this, protectedThis = Ref { *this }] {
          if (m_layerTreeHost)
-@@ -624,8 +1051,13 @@ void ThreadedCompositor::requestCompositionForRenderingUpdate(Function<void()>&&
+@@ -624,8 +1083,13 @@ void ThreadedCompositor::requestCompositionForRenderingUpdate(Function<void()>&&
      m_state.reasons.add(CompositionReason::RenderingUpdate);
      ASSERT(!m_state.didCompositeRenderingUpdateFunction);
      m_state.didCompositeRenderingUpdateFunction = WTF::move(didCompositeFunction);
@@ -42935,7 +43187,7 @@ index 48944dc4..2f2437bf 100644
      scheduleUpdateLocked();
  }
  
-@@ -661,10 +1093,18 @@ void ThreadedCompositor::scheduleUpdateLocked()
+@@ -661,10 +1125,18 @@ void ThreadedCompositor::scheduleUpdateLocked()
      switch (m_state.state) {
      case State::Idle:
          m_state.state = State::Scheduled;
@@ -42954,7 +43206,7 @@ index 48944dc4..2f2437bf 100644
          if (!m_state.isRenderTimerActive && !m_suspendedCount.load())
              startRenderTimer();
          break;
-@@ -677,11 +1117,58 @@ void ThreadedCompositor::scheduleUpdateLocked()
+@@ -677,11 +1149,58 @@ void ThreadedCompositor::scheduleUpdateLocked()
      }
  }
  
@@ -43000,7 +43252,7 @@ index 48944dc4..2f2437bf 100644
 +        if (!std::exchange(m_riscosCompletionHeld, false))
 +            return;
 +    }
-     Locker locker { m_state.lock };
++    Locker locker { m_state.lock };
 +    frameCompleteLocked();
 +}
 +
@@ -43008,12 +43260,12 @@ index 48944dc4..2f2437bf 100644
 +{
 +    assertIsHeld(m_state.lock);
 +#else
-+    Locker locker { m_state.lock };
+     Locker locker { m_state.lock };
 +#endif
      WTFEmitSignpost(this, FrameComplete, "reasons: %s, state: %s, waiting for tiles: %s", reasonsToString(m_state.reasons).ascii().data(), stateToString(m_state.state).characters(), m_state.isWaitingForTiles ? "yes" : "no");
  
      switch (m_state.state) {
-@@ -697,6 +1184,10 @@ void ThreadedCompositor::frameComplete()
+@@ -697,6 +1216,10 @@ void ThreadedCompositor::frameComplete()
          break;
      case State::ScheduledWhileInProgress:
          m_state.state = State::Scheduled;
@@ -43025,7 +43277,7 @@ index 48944dc4..2f2437bf 100644
              startRenderTimer();
          break;
 diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.h b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.h
-index 30c6b9ee..d295e4bd 100644
+index 30c6b9ee..cf08c2de 100644
 --- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.h
 +++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.h
 @@ -41,6 +41,7 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
@@ -43036,13 +43288,14 @@ index 30c6b9ee..d295e4bd 100644
  #include <wtf/Atomics.h>
  #include <wtf/CheckedPtr.h>
  #include <wtf/Noncopyable.h>
-@@ -112,6 +113,15 @@ public:
+@@ -112,6 +113,16 @@ public:
  
      void releaseMemory(WTF::Critical);
  
 +#if OS(RISCOS)
 +    // riscos (0.0.0.377): LayerTreeHost::riscosReleaseTiles
 +    void riscosDropPendingUpdate();
++    void riscosEmptyMesaCache(unsigned times);
 +    void riscosReleaseTiles();
 +    void riscosMemoryWasShort();
 +    unsigned m_riscosMemoryTries { 0 }; // the compositor's thread
@@ -43052,7 +43305,7 @@ index 30c6b9ee..d295e4bd 100644
      sk_sp<GrContextThreadSafeProxy> threadSafeGrContext() const { return m_threadSafeGrContext; }
  
  private:
-@@ -123,12 +133,26 @@ private:
+@@ -123,12 +134,26 @@ private:
      bool isOnlyRenderingUpdatePendingAndWaitingForTiles() const;
  
      void scheduleUpdateLocked();
@@ -43079,7 +43332,7 @@ index 30c6b9ee..d295e4bd 100644
  
      void didCompositeRunLoopObserverFired();
  
-@@ -175,6 +199,9 @@ private:
+@@ -175,6 +200,9 @@ private:
          bool isWaitingForTiles WTF_GUARDED_BY_LOCK(lock) { false };
          OptionSet<WebCore::CompositionReason> reasons WTF_GUARDED_BY_LOCK(lock);
          Function<void()> didCompositeRenderingUpdateFunction WTF_GUARDED_BY_LOCK(lock);
@@ -43178,6 +43431,20 @@ index a2e5585d..c8ceeead 100644
      exitProcess(0);
  #else
      CRASH();
+diff --git a/Source/WebKit/WebProcess/WebProcess.h b/Source/WebKit/WebProcess/WebProcess.h
+index 0c5e4a3b..9b8492be 100644
+--- a/Source/WebKit/WebProcess/WebProcess.h
++++ b/Source/WebKit/WebProcess/WebProcess.h
+@@ -243,6 +243,9 @@ public:
+     void ref() const final { }
+     void deref() const final { }
+ 
++#if OS(RISCOS)
++    unsigned riscosPageCount() const { return m_pageMap.size(); }
++#endif
+     WebPage* webPage(WebCore::PageIdentifier) const;
+     void createWebPage(WebCore::PageIdentifier, WebPageCreationParameters&&);
+     Awaitable<unsigned> countWebPagesForTesting();
 diff --git a/Source/WebKit/WebProcess/glib/WebProcessGLib.cpp b/Source/WebKit/WebProcess/glib/WebProcessGLib.cpp
 index 85bc7f23..9adbed70 100644
 --- a/Source/WebKit/WebProcess/glib/WebProcessGLib.cpp
@@ -48854,7 +49121,7 @@ index 00000000..5ddd136b
 +
 +G_END_DECLS
 diff --git a/Tools/MiniBrowser/gtk/BrowserTab.c b/Tools/MiniBrowser/gtk/BrowserTab.c
-index 0e7f9c7b..00e89adc 100644
+index 0e7f9c7b..880e790a 100644
 --- a/Tools/MiniBrowser/gtk/BrowserTab.c
 +++ b/Tools/MiniBrowser/gtk/BrowserTab.c
 @@ -25,11 +25,17 @@
@@ -48893,7 +49160,7 @@ index 0e7f9c7b..00e89adc 100644
      GtkWidget *titleAudioButton;
      GtkWidget *titleCloseButton;
  };
-@@ -100,13 +110,74 @@ static gchar *getWebViewOrigin(WebKitWebView *webView)
+@@ -100,13 +110,81 @@ static gchar *getWebViewOrigin(WebKitWebView *webView)
      return originStr;
  }
  
@@ -48922,6 +49189,11 @@ index 0e7f9c7b..00e89adc 100644
 +
  static void titleChanged(WebKitWebView *webView, GParamSpec *pspec, BrowserTab *tab)
  {
++#ifdef __riscos__
++    /* asleep (BrowserWindow.c): the tab keeps the title it had */
++    if (g_object_get_data(G_OBJECT(tab), "strada-asleep"))
++        return;
++#endif
      const char *title = webkit_web_view_get_title(webView);
 +#ifdef __riscos__
 +    char *untitled = NULL;
@@ -48935,13 +49207,15 @@ index 0e7f9c7b..00e89adc 100644
 +    gtk_widget_set_tooltip_text(tab->titleBox, title && *title ? title : NULL);
 +    g_free(untitled);
 +#endif
- }
- 
++}
++
 +#if defined(__riscos__) && !GTK_CHECK_VERSION(3, 98, 0)
 +/* riscos: the site's icon on its tab (the address bar shows the padlock);
 +   the spinner takes its place while the page loads */
 +static void showTitleIcon(BrowserTab *tab)
 +{
++    if (g_object_get_data(G_OBJECT(tab), "strada-asleep"))
++        return;
 +    cairo_surface_t *surface = webkit_web_view_get_favicon(tab->webView);
 +    GdkPixbuf *icon = NULL;
 +    if (surface && !webkit_web_view_is_loading(tab->webView)) {
@@ -48957,8 +49231,8 @@ index 0e7f9c7b..00e89adc 100644
 +    gtk_widget_set_visible(tab->titleIcon, icon != NULL);
 +    if (icon)
 +        g_object_unref(icon);
-+}
-+
+ }
+ 
 +static void faviconChanged(WebKitWebView *webView, GParamSpec *pspec, BrowserTab *tab)
 +{
 +    showTitleIcon(tab);
@@ -48968,15 +49242,15 @@ index 0e7f9c7b..00e89adc 100644
  static void isLoadingChanged(WebKitWebView *webView, GParamSpec *paramSpec, BrowserTab *tab)
  {
      if (webkit_web_view_is_loading(webView)) {
-@@ -116,10 +187,56 @@ static void isLoadingChanged(WebKitWebView *webView, GParamSpec *paramSpec, Brow
+@@ -116,10 +194,56 @@ static void isLoadingChanged(WebKitWebView *webView, GParamSpec *paramSpec, Brow
          gtk_spinner_stop(GTK_SPINNER(tab->titleSpinner));
          gtk_widget_hide(tab->titleSpinner);
      }
 +#if defined(__riscos__) && !GTK_CHECK_VERSION(3, 98, 0)
 +    showTitleIcon(tab);
 +#endif
-+}
-+
+ }
+ 
 +#ifdef __riscos__
 +/* riscos (0.0.0.292): Strada's own pages are about:<name> to the person,
 +   minibrowser-about:<name> inside (WebKit only knows about:blank). A link
@@ -48999,9 +49273,9 @@ index 0e7f9c7b..00e89adc 100644
 +    if (g_str_equal(name, "gpu"))
 +        return g_strdup("webkit://gpu");
 +    return g_strconcat(BROWSER_ABOUT_SCHEME ":", name, NULL);
- }
++}
 +#endif
- 
++
  static gboolean decidePolicy(WebKitWebView *webView, WebKitPolicyDecision *decision, WebKitPolicyDecisionType decisionType, BrowserTab *tab)
  {
 +#ifdef __riscos__
@@ -49025,7 +49299,7 @@ index 0e7f9c7b..00e89adc 100644
      if (decisionType != WEBKIT_POLICY_DECISION_TYPE_RESPONSE)
          return FALSE;
  
-@@ -137,6 +254,15 @@ static gboolean decidePolicy(WebKitWebView *webView, WebKitPolicyDecision *decis
+@@ -137,6 +261,15 @@ static gboolean decidePolicy(WebKitWebView *webView, WebKitPolicyDecision *decis
  #if !GTK_CHECK_VERSION(3, 98, 5)
  static void removeChildIfInfoBar(GtkWidget *child, GtkContainer *tab)
  {
@@ -49041,7 +49315,7 @@ index 0e7f9c7b..00e89adc 100644
      if (GTK_IS_INFO_BAR(child))
          gtk_container_remove(tab, child);
  }
-@@ -160,8 +286,43 @@ static void toggleAboutDataScriptMessageHandler(WebKitWebView *webView)
+@@ -160,8 +293,57 @@ static void toggleAboutDataScriptMessageHandler(WebKitWebView *webView)
      }
  }
  
@@ -49072,9 +49346,23 @@ index 0e7f9c7b..00e89adc 100644
 +}
 +#endif
 +
++#ifdef __riscos__
++/* Something was typed in the page: its tab isn't put to sleep (the tab manager,
++   BrowserWindow.c), as what was typed would be lost. Until another page. */
++static gboolean pageKeyPressed(WebKitWebView *webView, GdkEventKey *event, gpointer unused)
++{
++    guint32 character = gdk_keyval_to_unicode(event->keyval);
++    if (character > ' ' && character != 127 && !(event->state & GDK_CONTROL_MASK))
++        g_object_set_data(G_OBJECT(webView), "strada-typed", GINT_TO_POINTER(1));
++    return FALSE;
++}
++#endif
++
  static void loadChanged(WebKitWebView *webView, WebKitLoadEvent loadEvent, BrowserTab *tab)
  {
 +#ifdef __riscos__
++    if (loadEvent == WEBKIT_LOAD_COMMITTED)
++        g_object_set_data(G_OBJECT(webView), "strada-typed", NULL);
 +    /* riscos: the untitled page's name, now its address is final */
 +    if (loadEvent == WEBKIT_LOAD_FINISHED) {
 +        titleChanged(webView, NULL, tab);
@@ -49085,7 +49373,7 @@ index 0e7f9c7b..00e89adc 100644
      if (loadEvent == WEBKIT_LOAD_COMMITTED)
          toggleAboutDataScriptMessageHandler(webView);
  
-@@ -275,7 +436,7 @@ static gboolean loadFailedWithTLSerrors(WebKitWebView *webView, const char *fail
+@@ -275,7 +457,7 @@ static gboolean loadFailedWithTLSerrors(WebKitWebView *webView, const char *fail
      gtk_box_prepend(GTK_BOX(tab), dialog);
  #else
      gtk_box_pack_start(GTK_BOX(tab), dialog, FALSE, FALSE, 0);
@@ -49094,7 +49382,7 @@ index 0e7f9c7b..00e89adc 100644
      gtk_widget_show(dialog);
  #endif
  
-@@ -366,6 +527,29 @@ static gboolean decidePermissionRequest(WebKitWebView *webView, WebKitPermission
+@@ -366,6 +548,29 @@ static gboolean decidePermissionRequest(WebKitWebView *webView, WebKitPermission
      const gchar *title = NULL;
      gchar *text = NULL;
  
@@ -49124,7 +49412,7 @@ index 0e7f9c7b..00e89adc 100644
      if (WEBKIT_IS_GEOLOCATION_PERMISSION_REQUEST(request)) {
          title = "Geolocation request";
          text = g_strdup("Allow geolocation request?");
-@@ -472,7 +656,7 @@ static gboolean decidePermissionRequest(WebKitWebView *webView, WebKitPermission
+@@ -472,7 +677,7 @@ static gboolean decidePermissionRequest(WebKitWebView *webView, WebKitPermission
      gtk_box_prepend(GTK_BOX(tab), dialog);
  #else
      gtk_box_pack_start(GTK_BOX(tab), dialog, FALSE, FALSE, 0);
@@ -49133,7 +49421,7 @@ index 0e7f9c7b..00e89adc 100644
      gtk_widget_show(dialog);
  #endif
  
-@@ -534,10 +718,66 @@ static gboolean runColorChooserCallback(WebKitWebView *webView, WebKitColorChoos
+@@ -534,10 +739,66 @@ static gboolean runColorChooserCallback(WebKitWebView *webView, WebKitColorChoos
      return TRUE;
  }
  
@@ -49200,7 +49488,7 @@ index 0e7f9c7b..00e89adc 100644
  }
  
  static void certificateDialogResponse(GtkDialog *dialog, int response, WebKitAuthenticationRequest *request)
-@@ -674,9 +914,15 @@ static void browserTabConstructed(GObject *gObject)
+@@ -674,9 +935,15 @@ static void browserTabConstructed(GObject *gObject)
      BrowserTab *tab = BROWSER_TAB(gObject);
  
      G_OBJECT_CLASS(browser_tab_parent_class)->constructed(gObject);
@@ -49216,7 +49504,7 @@ index 0e7f9c7b..00e89adc 100644
      gtk_search_bar_set_show_close_button(GTK_SEARCH_BAR(tab->searchBar), TRUE);
  #if GTK_CHECK_VERSION(3, 98, 5)
      gtk_search_bar_set_child(GTK_SEARCH_BAR(tab->searchBar), searchBox);
-@@ -700,6 +946,22 @@ static void browserTabConstructed(GObject *gObject)
+@@ -700,6 +967,22 @@ static void browserTabConstructed(GObject *gObject)
      gtk_widget_show(overlay);
  #endif
  
@@ -49239,7 +49527,7 @@ index 0e7f9c7b..00e89adc 100644
      tab->statusLabel = gtk_label_new(NULL);
      gtk_widget_set_halign(tab->statusLabel, GTK_ALIGN_START);
      gtk_widget_set_valign(tab->statusLabel, GTK_ALIGN_END);
-@@ -708,6 +970,7 @@ static void browserTabConstructed(GObject *gObject)
+@@ -708,6 +991,7 @@ static void browserTabConstructed(GObject *gObject)
      gtk_widget_set_margin_top(tab->statusLabel, 1);
      gtk_widget_set_margin_bottom(tab->statusLabel, 1);
      gtk_overlay_add_overlay(GTK_OVERLAY(overlay), tab->statusLabel);
@@ -49247,7 +49535,7 @@ index 0e7f9c7b..00e89adc 100644
  
      tab->fullScreenMessageLabel = gtk_label_new(NULL);
      gtk_widget_set_halign(tab->fullScreenMessageLabel, GTK_ALIGN_CENTER);
-@@ -737,12 +1000,21 @@ static void browserTabConstructed(GObject *gObject)
+@@ -737,12 +1021,21 @@ static void browserTabConstructed(GObject *gObject)
      gtk_container_add(GTK_CONTAINER(overlay), GTK_WIDGET(tab->webView));
      gtk_widget_show(GTK_WIDGET(tab->webView));
  #endif
@@ -49269,7 +49557,7 @@ index 0e7f9c7b..00e89adc 100644
  
      tab->titleSpinner = gtk_spinner_new();
  #if GTK_CHECK_VERSION(3, 98, 5)
-@@ -751,8 +1023,20 @@ static void browserTabConstructed(GObject *gObject)
+@@ -751,8 +1044,20 @@ static void browserTabConstructed(GObject *gObject)
      gtk_box_pack_start(GTK_BOX(hbox), tab->titleSpinner, FALSE, FALSE, 0);
  #endif
  
@@ -49290,7 +49578,7 @@ index 0e7f9c7b..00e89adc 100644
      gtk_label_set_single_line_mode(GTK_LABEL(tab->titleLabel), TRUE);
  #if GTK_CHECK_VERSION(3, 98, 5)
      gtk_box_append(GTK_BOX(hbox), tab->titleLabel);
-@@ -791,7 +1075,13 @@ static void browserTabConstructed(GObject *gObject)
+@@ -791,7 +1096,13 @@ static void browserTabConstructed(GObject *gObject)
  #else
      tab->titleCloseButton = gtk_button_new_from_icon_name("window-close-symbolic", GTK_ICON_SIZE_MENU);
      gtk_button_set_relief(GTK_BUTTON(tab->titleCloseButton), GTK_RELIEF_NONE);
@@ -49304,7 +49592,17 @@ index 0e7f9c7b..00e89adc 100644
  #endif
      gtk_widget_set_focus_on_click(tab->titleCloseButton, FALSE);
  
-@@ -852,8 +1142,75 @@ static void browser_tab_class_init(BrowserTabClass *klass)
+@@ -806,6 +1117,9 @@ static void browserTabConstructed(GObject *gObject)
+     g_signal_connect(tab->webView, "notify::is-loading", G_CALLBACK(isLoadingChanged), tab);
+     g_signal_connect(tab->webView, "decide-policy", G_CALLBACK(decidePolicy), tab);
+     g_signal_connect(tab->webView, "load-changed", G_CALLBACK(loadChanged), tab);
++#ifdef __riscos__
++    g_signal_connect(tab->webView, "key-press-event", G_CALLBACK(pageKeyPressed), NULL);
++#endif
+     g_signal_connect(tab->webView, "load-failed-with-tls-errors", G_CALLBACK(loadFailedWithTLSerrors), tab);
+     g_signal_connect(tab->webView, "permission-request", G_CALLBACK(decidePermissionRequest), tab);
+     g_signal_connect(tab->webView, "run-color-chooser", G_CALLBACK(runColorChooserCallback), tab);
+@@ -852,8 +1166,75 @@ static void browser_tab_class_init(BrowserTabClass *klass)
              G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY));
  }
  
@@ -49328,7 +49626,7 @@ index 0e7f9c7b..00e89adc 100644
 +}
 +
 +static gboolean startsWithIPAddress(const char *text)
-+{
+ {
 +    /* the part before the first ':' or '/' */
 +    size_t end = strcspn(text, ":/");
 +    char *host = g_strndup(text, end);
@@ -49367,7 +49665,7 @@ index 0e7f9c7b..00e89adc 100644
 +#endif
 +
 +static char *getInternalURI(const char *typedURI)
- {
++{
 +#ifdef __riscos__
 +    g_autofree char *uri = typedTextToURI(typedURI);
 +#else
@@ -49381,7 +49679,7 @@ index 0e7f9c7b..00e89adc 100644
      if (g_str_equal(uri, "about:gpu"))
          return g_strdup("webkit://gpu");
  
-@@ -894,6 +1251,21 @@ void browser_tab_load_uri(BrowserTab *tab, const char *uri)
+@@ -894,6 +1275,21 @@ void browser_tab_load_uri(BrowserTab *tab, const char *uri)
      webkit_web_view_evaluate_javascript(tab->webView, strstr(uri, "javascript:"), -1, NULL, NULL, NULL, NULL, NULL);
  }
  
@@ -49403,7 +49701,7 @@ index 0e7f9c7b..00e89adc 100644
  GtkWidget *browser_tab_get_title_widget(BrowserTab *tab)
  {
      g_return_val_if_fail(BROWSER_IS_TAB(tab), NULL);
-@@ -905,8 +1277,13 @@ void browser_tab_set_status_text(BrowserTab *tab, const char *text)
+@@ -905,8 +1301,13 @@ void browser_tab_set_status_text(BrowserTab *tab, const char *text)
  {
      g_return_if_fail(BROWSER_IS_TAB(tab));
  
@@ -49417,7 +49715,7 @@ index 0e7f9c7b..00e89adc 100644
  }
  
  void browser_tab_toggle_inspector(BrowserTab *tab)
-@@ -931,11 +1308,26 @@ static gboolean browserTabIsSearchBarOpen(BrowserTab *tab)
+@@ -931,11 +1332,26 @@ static gboolean browserTabIsSearchBarOpen(BrowserTab *tab)
      return gtk_revealer_get_reveal_child(GTK_REVEALER(revealer));
  }
  
@@ -49457,10 +49755,10 @@ index 491cd8e3..8d08ac09 100644
  void browser_tab_toggle_inspector(BrowserTab*);
  void browser_tab_start_search(BrowserTab*);
 diff --git a/Tools/MiniBrowser/gtk/BrowserWindow.c b/Tools/MiniBrowser/gtk/BrowserWindow.c
-index e5c3084c..0cfce24c 100644
+index e5c3084c..0740a49e 100644
 --- a/Tools/MiniBrowser/gtk/BrowserWindow.c
 +++ b/Tools/MiniBrowser/gtk/BrowserWindow.c
-@@ -33,6 +33,15 @@
+@@ -33,6 +33,16 @@
  #include "BrowserDownloadsBar.h"
  #include "BrowserSettingsDialog.h"
  #include "BrowserTab.h"
@@ -49472,11 +49770,12 @@ index e5c3084c..0cfce24c 100644
 +#include "BrowserPlaces.h"
 +#include "BrowserRISCOS.h"
 +#include <swis.h>
++#include "../../../Source/WTF/wtf/StradaVariable.h"
 +#endif
  #include <gdk/gdkkeysyms.h>
  #include <string.h>
  
-@@ -67,13 +76,24 @@ struct _BrowserWindow {
+@@ -67,13 +77,24 @@ struct _BrowserWindow {
      guint resetEntryProgressTimeoutId;
      gchar *sessionFile;
      GdkRGBA backgroundColor;
@@ -49501,7 +49800,7 @@ index e5c3084c..0cfce24c 100644
  static const gdouble minimumZoomLevel = 0.5;
  static const gdouble maximumZoomLevel = 3;
  static const gdouble defaultZoomLevel = 1;
-@@ -81,6 +101,8 @@ static const gdouble zoomStep = 1.2;
+@@ -81,6 +102,8 @@ static const gdouble zoomStep = 1.2;
  
  G_DEFINE_TYPE(BrowserWindow, browser_window, GTK_TYPE_APPLICATION_WINDOW)
  
@@ -49510,7 +49809,7 @@ index e5c3084c..0cfce24c 100644
  static char *getExternalURI(const char *uri)
  {
      /* From the user point of view we support about: prefix. */
-@@ -143,6 +165,99 @@ static void settingsCallback(GSimpleAction *action, GVariant *parameter, gpointe
+@@ -143,6 +166,99 @@ static void settingsCallback(GSimpleAction *action, GVariant *parameter, gpointe
      gtk_widget_show(window->settingsDialog);
  }
  
@@ -49610,7 +49909,7 @@ index e5c3084c..0cfce24c 100644
  static void webViewURIChanged(WebKitWebView *webView, GParamSpec *pspec, BrowserWindow *window)
  {
      char *externalURI = getExternalURI(webkit_web_view_get_uri(webView));
-@@ -152,12 +267,22 @@ static void webViewURIChanged(WebKitWebView *webView, GParamSpec *pspec, Browser
+@@ -152,12 +268,22 @@ static void webViewURIChanged(WebKitWebView *webView, GParamSpec *pspec, Browser
      gtk_entry_set_text(GTK_ENTRY(window->uriEntry), externalURI ? externalURI : "");
  #endif
      g_free(externalURI);
@@ -49634,7 +49933,7 @@ index e5c3084c..0cfce24c 100644
          title = defaultWindowTitle;
      char *privateTitle = NULL;
      if (webkit_web_view_is_controlled_by_automation(webView))
-@@ -384,6 +509,9 @@ static void browserWindowTryClose(GSimpleAction *action, GVariant *parameter, gp
+@@ -384,6 +510,9 @@ static void browserWindowTryClose(GSimpleAction *action, GVariant *parameter, gp
  {
      BrowserWindow *window = BROWSER_WINDOW(userData);
      browserWindowSaveSession(window);
@@ -49644,7 +49943,7 @@ index e5c3084c..0cfce24c 100644
  
      GSList *webViews = NULL;
      int n = gtk_notebook_get_n_pages(GTK_NOTEBOOK(window->notebook));
-@@ -409,6 +537,15 @@ static void backForwardlistChanged(WebKitBackForwardList *backForwardlist, WebKi
+@@ -409,6 +538,15 @@ static void backForwardlistChanged(WebKitBackForwardList *backForwardlist, WebKi
  static void webViewClose(WebKitWebView *webView, BrowserWindow *window)
  {
      int tabsCount = gtk_notebook_get_n_pages(GTK_NOTEBOOK(window->notebook));
@@ -49660,7 +49959,7 @@ index e5c3084c..0cfce24c 100644
      if (tabsCount == 1) {
  #if GTK_CHECK_VERSION(3, 98, 4)
          gtk_window_destroy(GTK_WINDOW(window));
-@@ -465,13 +602,24 @@ static void webViewReadyToShow(WebKitWebView *webView, BrowserWindow *window)
+@@ -465,13 +603,24 @@ static void webViewReadyToShow(WebKitWebView *webView, BrowserWindow *window)
      gtk_widget_show(GTK_WIDGET(window));
  }
  
@@ -49686,7 +49985,7 @@ index e5c3084c..0cfce24c 100644
          NULL));
  
  #if GTK_CHECK_VERSION(3, 98, 0)
-@@ -515,10 +663,90 @@ static gboolean webViewLeaveFullScreen(WebKitWebView *webView, BrowserWindow *wi
+@@ -515,10 +664,90 @@ static gboolean webViewLeaveFullScreen(WebKitWebView *webView, BrowserWindow *wi
      return FALSE;
  }
  
@@ -49777,7 +50076,7 @@ index e5c3084c..0cfce24c 100644
  }
  
  static gboolean webViewDecidePolicy(WebKitWebView *webView, WebKitPolicyDecision *decision, WebKitPolicyDecisionType decisionType, BrowserWindow *window)
-@@ -527,9 +755,30 @@ static gboolean webViewDecidePolicy(WebKitWebView *webView, WebKitPolicyDecision
+@@ -527,9 +756,30 @@ static gboolean webViewDecidePolicy(WebKitWebView *webView, WebKitPolicyDecision
          return FALSE;
  
      WebKitNavigationAction *navigationAction = webkit_navigation_policy_decision_get_navigation_action(WEBKIT_NAVIGATION_POLICY_DECISION(decision));
@@ -49809,7 +50108,7 @@ index e5c3084c..0cfce24c 100644
  
      /* Multiple tabs are not allowed in editor mode. */
      if (webkit_web_view_is_editable(webView))
-@@ -544,7 +793,7 @@ static gboolean webViewDecidePolicy(WebKitWebView *webView, WebKitPolicyDecision
+@@ -544,7 +794,7 @@ static gboolean webViewDecidePolicy(WebKitWebView *webView, WebKitPolicyDecision
          "settings", webkit_web_view_get_settings(webView),
          "user-content-manager", webkit_web_view_get_user_content_manager(webView),
          "is-controlled-by-automation", webkit_web_view_is_controlled_by_automation(webView),
@@ -49818,7 +50117,7 @@ index e5c3084c..0cfce24c 100644
          NULL));
      browser_window_append_view(window, newWebView);
      webkit_web_view_load_request(newWebView, webkit_navigation_action_get_request(navigationAction));
-@@ -555,6 +804,13 @@ static gboolean webViewDecidePolicy(WebKitWebView *webView, WebKitPolicyDecision
+@@ -555,6 +805,13 @@ static gboolean webViewDecidePolicy(WebKitWebView *webView, WebKitPolicyDecision
  
  static void webViewMouseTargetChanged(WebKitWebView *webView, WebKitHitTestResult *hitTestResult, guint mouseModifiers, BrowserWindow *window)
  {
@@ -49832,7 +50131,7 @@ index e5c3084c..0cfce24c 100644
      if (!webkit_hit_test_result_context_is_link(hitTestResult)) {
          browserWindowSetStatusText(window, NULL);
          return;
-@@ -644,6 +900,44 @@ static void webViewZoomLevelChanged(GObject *object, GParamSpec *paramSpec, Brow
+@@ -644,6 +901,44 @@ static void webViewZoomLevelChanged(GObject *object, GParamSpec *paramSpec, Brow
      browserWindowUpdateZoomActions(window);
  }
  
@@ -49877,7 +50176,7 @@ index e5c3084c..0cfce24c 100644
  static void updateUriEntryIcon(BrowserWindow *window)
  {
      GtkEntry *entry = GTK_ENTRY(window->uriEntry);
-@@ -656,6 +950,7 @@ static void updateUriEntryIcon(BrowserWindow *window)
+@@ -656,6 +951,7 @@ static void updateUriEntryIcon(BrowserWindow *window)
      else
          gtk_entry_set_icon_from_icon_name(entry, GTK_ENTRY_ICON_PRIMARY, "document-new");
  }
@@ -49885,7 +50184,7 @@ index e5c3084c..0cfce24c 100644
  
  static void faviconChanged(WebKitWebView *webView, GParamSpec *paramSpec, BrowserWindow *window)
  {
-@@ -729,8 +1024,31 @@ static void webViewMediaCaptureStateChanged(WebKitWebView* webView, GParamSpec*
+@@ -729,8 +1025,31 @@ static void webViewMediaCaptureStateChanged(WebKitWebView* webView, GParamSpec*
      }
  }
  
@@ -49917,7 +50216,7 @@ index e5c3084c..0cfce24c 100644
      if (position != GTK_ENTRY_ICON_SECONDARY)
          return;
  
-@@ -751,7 +1069,11 @@ static void webViewUriEntryIconPressed(GtkEntry* entry, GtkEntryIconPosition pos
+@@ -751,7 +1070,11 @@ static void webViewUriEntryIconPressed(GtkEntry* entry, GtkEntryIconPosition pos
  static void webViewIsLoadingChanged(WebKitWebView *webView, GParamSpec *paramSpec, BrowserWindow *window)
  {
      gboolean isLoading = webkit_web_view_is_loading(webView);
@@ -49930,7 +50229,7 @@ index e5c3084c..0cfce24c 100644
      gtk_button_set_icon_name(GTK_BUTTON(window->reloadOrStopButton), isLoading ? "process-stop-symbolic" : "view-refresh-symbolic");
  #else
      GtkWidget *image = gtk_button_get_image(GTK_BUTTON(window->reloadOrStopButton));
-@@ -759,6 +1081,9 @@ static void webViewIsLoadingChanged(WebKitWebView *webView, GParamSpec *paramSpe
+@@ -759,6 +1082,9 @@ static void webViewIsLoadingChanged(WebKitWebView *webView, GParamSpec *paramSpe
  #endif
      GAction *action = g_action_map_lookup_action(G_ACTION_MAP(window), "stop-load");
      g_simple_action_set_enabled(G_SIMPLE_ACTION(action), isLoading);
@@ -49940,7 +50239,7 @@ index e5c3084c..0cfce24c 100644
  }
  
  static void zoomInCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
-@@ -777,30 +1102,84 @@ static void defaultZoomCallback(GSimpleAction *action, GVariant *parameter, gpoi
+@@ -777,30 +1103,84 @@ static void defaultZoomCallback(GSimpleAction *action, GVariant *parameter, gpoi
      webkit_web_view_set_zoom_level(webView, defaultZoomLevel);
  }
  
@@ -50026,7 +50325,7 @@ index e5c3084c..0cfce24c 100644
  }
  
  static void toggleWebInspector(GSimpleAction *action, GVariant *parameter, gpointer userData)
-@@ -837,7 +1216,7 @@ static void openPrivateWindow(GSimpleAction *action, GVariant *parameter, gpoint
+@@ -837,7 +1217,7 @@ static void openPrivateWindow(GSimpleAction *action, GVariant *parameter, gpoint
          "is-ephemeral", TRUE,
  #endif
          "is-controlled-by-automation", webkit_web_view_is_controlled_by_automation(webView),
@@ -50035,7 +50334,7 @@ index e5c3084c..0cfce24c 100644
          NULL));
  #if GTK_CHECK_VERSION(3, 98, 0)
      GtkWidget *newWindow = browser_window_new(GTK_WINDOW(window), window->webContext, networkSession);
-@@ -854,8 +1233,129 @@ static void openPrivateWindow(GSimpleAction *action, GVariant *parameter, gpoint
+@@ -854,8 +1234,129 @@ static void openPrivateWindow(GSimpleAction *action, GVariant *parameter, gpoint
  static void focusLocationBar(GSimpleAction *action, GVariant *parameter, gpointer userData)
  {
      gtk_widget_grab_focus(BROWSER_WINDOW(userData)->uriEntry);
@@ -50057,8 +50356,8 @@ index e5c3084c..0cfce24c 100644
 +    browser_riscos_save_page(GTK_WINDOW(window), browser_tab_get_web_view(window->activeTab), asText);
 +    g_object_unref(window);
 +    return G_SOURCE_REMOVE;
- }
- 
++}
++
 +static void savePageCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
 +{
 +    g_object_set_data(G_OBJECT(userData), "strada-save-as-text", GINT_TO_POINTER(FALSE));
@@ -50079,8 +50378,8 @@ index e5c3084c..0cfce24c 100644
 +static void helpCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
 +{
 +    browser_riscos_show_help();
-+}
-+
+ }
+ 
 +static void openInNewTab(BrowserWindow *window, const char *uri)
 +{
 +    WebKitWebView *webView = browser_tab_get_web_view(window->activeTab);
@@ -50165,7 +50464,7 @@ index e5c3084c..0cfce24c 100644
  static void reloadPage(GSimpleAction *action, GVariant *parameter, gpointer userData)
  {
      WebKitWebView *webView = browser_tab_get_web_view(BROWSER_WINDOW(userData)->activeTab);
-@@ -880,7 +1380,13 @@ static void loadHomePage(GSimpleAction *action, GVariant *parameter, gpointer us
+@@ -880,7 +1381,13 @@ static void loadHomePage(GSimpleAction *action, GVariant *parameter, gpointer us
  {
      BrowserWindow *window = BROWSER_WINDOW(userData);
      WebKitWebView *webView = browser_tab_get_web_view(window->activeTab);
@@ -50179,7 +50478,7 @@ index e5c3084c..0cfce24c 100644
  }
  
  static void toggleFullScreen(GSimpleAction *action, GVariant *parameter, gpointer userData)
-@@ -1032,6 +1538,9 @@ static void browserWindowFinalize(GObject *gObject)
+@@ -1032,6 +1539,9 @@ static void browserWindowFinalize(GObject *gObject)
  
      g_clear_object(&window->editActionGroup);
      g_clear_pointer(&window->sessionFile, g_free);
@@ -50189,7 +50488,7 @@ index e5c3084c..0cfce24c 100644
  
      G_OBJECT_CLASS(browser_window_parent_class)->finalize(gObject);
  }
-@@ -1059,6 +1568,13 @@ typedef enum {
+@@ -1059,6 +1569,13 @@ typedef enum {
      TOOLBAR_BUTTON_MENU
  } ToolbarButtonType;
  
@@ -50203,7 +50502,7 @@ index e5c3084c..0cfce24c 100644
  static GtkWidget *addToolbarButton(GtkWidget *box, ToolbarButtonType type, const char *iconName, const char *actionName)
  {
      GtkWidget *button;
-@@ -1067,7 +1583,7 @@ static GtkWidget *addToolbarButton(GtkWidget *box, ToolbarButtonType type, const
+@@ -1067,7 +1584,7 @@ static GtkWidget *addToolbarButton(GtkWidget *box, ToolbarButtonType type, const
  #if GTK_CHECK_VERSION(3, 98, 5)
          button = gtk_button_new_from_icon_name(iconName);
  #else
@@ -50212,7 +50511,7 @@ index e5c3084c..0cfce24c 100644
  #endif
          break;
      case TOOLBAR_BUTTON_TOGGLE:
-@@ -1075,7 +1591,7 @@ static GtkWidget *addToolbarButton(GtkWidget *box, ToolbarButtonType type, const
+@@ -1075,7 +1592,7 @@ static GtkWidget *addToolbarButton(GtkWidget *box, ToolbarButtonType type, const
  #if GTK_CHECK_VERSION(3, 98, 5)
          gtk_button_set_icon_name(GTK_BUTTON(button), iconName);
  #else
@@ -50221,7 +50520,7 @@ index e5c3084c..0cfce24c 100644
  #endif
          break;
      case TOOLBAR_BUTTON_MENU:
-@@ -1083,7 +1599,7 @@ static GtkWidget *addToolbarButton(GtkWidget *box, ToolbarButtonType type, const
+@@ -1083,7 +1600,7 @@ static GtkWidget *addToolbarButton(GtkWidget *box, ToolbarButtonType type, const
  #if GTK_CHECK_VERSION(3, 98, 5)
          gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(button), iconName);
  #else
@@ -50230,7 +50529,7 @@ index e5c3084c..0cfce24c 100644
  #endif
  
          break;
-@@ -1257,6 +1773,335 @@ static void browserWindowSetupEditorToolbar(BrowserWindow *window)
+@@ -1257,11 +1774,462 @@ static void browserWindowSetupEditorToolbar(BrowserWindow *window)
  #endif
  }
  
@@ -50563,10 +50862,137 @@ index e5c3084c..0cfce24c 100644
 +}
 +#endif
 +
++#ifdef __riscos__
++/* The tab manager (0.0.0.402), with a page task for each tab
++   (*Set Strada$TabTasks on). When the computer is short of memory, the tab
++   looked at longest ago sleeps: its page task ends, so everything it had is
++   free again. Its title, icon, address and history stay, and the page loads
++   again when the tab is chosen. Never the tab shown, nor one that is loading,
++   playing anything, using the camera or microphone, that something was typed
++   in, that shares its task with another page, or that was seen in the last
++   30 s (12 if it's urgent). *Set Strada$TabSleep off: never; a number: when less than that many
++   MB are free (192 if not set). */
++extern unsigned riscosWebViewTaskPages(WebKitWebView *, int *playing);
++
++static unsigned tabSleepMegabytes(void)
++{
++    const char *tasks = strada_variable("TabTasks");
++    if (!tasks || strcmp(tasks, "on"))
++        return 0;
++    const char *sleep = strada_variable("TabSleep");
++    if (sleep && !g_ascii_strcasecmp(sleep, "off"))
++        return 0;
++    int megabytes = sleep ? atoi(sleep) : 0;
++    return megabytes > 0 ? megabytes : 192;
++}
++
++static void tabWasShown(BrowserTab *tab)
++{
++    gint64 now = g_get_monotonic_time();
++    g_object_set_data_full(G_OBJECT(tab), "strada-shown", g_memdup2(&now, sizeof(now)), g_free);
++}
++
++static void wakeTab(BrowserTab *tab)
++{
++    if (!g_object_get_data(G_OBJECT(tab), "strada-asleep"))
++        return;
++    g_object_set_data(G_OBJECT(tab), "strada-asleep", NULL);
++    webkit_web_view_reload(browser_tab_get_web_view(tab));
++}
++
++static gboolean tabMaySleep(BrowserWindow *window, BrowserTab *tab)
++{
++    if (tab == window->activeTab || g_object_get_data(G_OBJECT(tab), "strada-asleep"))
++        return FALSE;
++    WebKitWebView *webView = browser_tab_get_web_view(tab);
++    if (g_object_get_data(G_OBJECT(webView), "strada-typed"))
++        return FALSE;
++    const char *uri = webkit_web_view_get_uri(webView);
++    if (!uri || (!g_str_has_prefix(uri, "http:") && !g_str_has_prefix(uri, "https:")))
++        return FALSE;
++    int playing = 0;
++    return riscosWebViewTaskPages(webView, &playing) == 1 && !playing
++        && !webkit_web_view_is_loading(webView) && !webkit_web_view_is_playing_audio(webView)
++        && webkit_web_view_get_camera_capture_state(webView) == WEBKIT_MEDIA_CAPTURE_STATE_NONE
++        && webkit_web_view_get_microphone_capture_state(webView) == WEBKIT_MEDIA_CAPTURE_STATE_NONE;
++}
++
++/* The graphics chip's memory still free, in MB (RISC3D_Statistics): the ARMX6's
++   has 256 MB in all, and pages went black or their tasks ended when it was full
++   with 360 MB of the computer's own still free. -1: not known. */
++static int graphicsMegabytesFree(void)
++{
++    static union { guint64 align; unsigned word[2048]; } stats;
++    if (_swix(0x5AF87, _INR(0, 2), 0, stats.word, sizeof(stats)) || !(stats.word[2] & 1))
++        return -1;
++    guint64 used = stats.word[6] | (guint64)stats.word[7] << 32, limit = stats.word[8] | (guint64)stats.word[9] << 32;
++    return used >= limit ? 0 : (int)MIN((limit - used) >> 20, 100000);
++}
++
++static gboolean putTabToSleep(gpointer below)
++{
++    /* the memory no program has (what the Task Manager calls Free) */
++    int freeBytes = 0;
++    if (_swix(OS_ReadDynamicArea, _IN(0) | _OUT(1), 6, &freeBytes))
++        return G_SOURCE_CONTINUE;
++    unsigned megabytes = (unsigned)freeBytes >> 20;
++    int graphics = graphicsMegabytesFree();
++    gboolean graphicsShort = graphics >= 0 && graphics < 64;
++    if (megabytes >= GPOINTER_TO_UINT(below) && !graphicsShort)
++        return G_SOURCE_CONTINUE;
++    /* a hidden page gives its graphics memory back after 5 s, all of it by 11 */
++    gint64 hiddenFor = (graphicsShort || megabytes < 64 ? 12 : 30) * G_USEC_PER_SEC;
++
++    BrowserTab *oldest = NULL;
++    gint64 oldestShown = 0, now = g_get_monotonic_time();
++    GList *windows = gtk_window_list_toplevels();
++    for (GList *l = windows; l; l = l->next) {
++        if (!BROWSER_IS_WINDOW(l->data))
++            continue;
++        BrowserWindow *window = BROWSER_WINDOW(l->data);
++        int count = gtk_notebook_get_n_pages(GTK_NOTEBOOK(window->notebook));
++        for (int i = 0; i < count; i++) {
++            BrowserTab *tab = BROWSER_TAB(gtk_notebook_get_nth_page(GTK_NOTEBOOK(window->notebook), i));
++            if (!tabMaySleep(window, tab))
++                continue;
++            gint64 *shown = g_object_get_data(G_OBJECT(tab), "strada-shown");
++            if (!shown) { /* opened behind, and not looked at yet: from now */
++                tabWasShown(tab);
++                continue;
++            }
++            if (now - *shown < hiddenFor || (oldest && *shown >= oldestShown))
++                continue;
++            oldest = tab;
++            oldestShown = *shown;
++        }
++    }
++    g_list_free(windows);
++    if (!oldest)
++        return G_SOURCE_CONTINUE;
++
++    WebKitWebView *webView = browser_tab_get_web_view(oldest);
++    const char *title = webkit_web_view_get_title(webView);
++    g_message("Memory: %u MB free, the graphics chip's %d: the tab \"%s\" sleeps", megabytes, graphics, title ? title : "");
++    g_object_set_data(G_OBJECT(oldest), "strada-asleep", GINT_TO_POINTER(1));
++    webkit_web_view_terminate_web_process(webView);
++    return G_SOURCE_CONTINUE;
++}
++#endif
++
  static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint tabIndex, BrowserWindow *window)
  {
      if (window->activeTab == tab)
-@@ -1277,6 +2122,10 @@ static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint
+         return;
+ 
++#ifdef __riscos__
++    if (window->activeTab)
++        tabWasShown(window->activeTab);
++    wakeTab(tab);
++#endif
+     if (window->activeTab) {
+         browser_tab_set_status_text(window->activeTab, NULL);
+         g_clear_object(&window->favicon);
+@@ -1277,6 +2245,10 @@ static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint
      }
  
      window->activeTab = tab;
@@ -50577,7 +51003,7 @@ index e5c3084c..0cfce24c 100644
  
      WebKitWebView *webView = browser_tab_get_web_view(window->activeTab);
      if (webkit_web_view_is_editable(webView)) {
-@@ -1299,6 +2148,11 @@ static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint
+@@ -1299,6 +2271,11 @@ static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint
      g_signal_connect(webView, "load-failed", G_CALLBACK(webViewLoadFailed), window);
      g_signal_connect(webView, "decide-policy", G_CALLBACK(webViewDecidePolicy), window);
      g_signal_connect(webView, "mouse-target-changed", G_CALLBACK(webViewMouseTargetChanged), window);
@@ -50589,7 +51015,7 @@ index e5c3084c..0cfce24c 100644
      g_signal_connect(webView, "notify::zoom-level", G_CALLBACK(webViewZoomLevelChanged), window);
      g_signal_connect(webView, "notify::favicon", G_CALLBACK(faviconChanged), window);
      g_signal_connect(webView, "enter-fullscreen", G_CALLBACK(webViewEnterFullScreen), window);
-@@ -1311,6 +2165,8 @@ static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint
+@@ -1311,6 +2288,8 @@ static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint
      g_signal_connect_object(webView, "notify::display-capture-state", G_CALLBACK(webViewMediaCaptureStateChanged), window, 0);
  
      g_object_set(window->uriEntry, "secondary-icon-activatable", TRUE, NULL);
@@ -50598,7 +51024,7 @@ index e5c3084c..0cfce24c 100644
      g_signal_connect(window->uriEntry, "icon-press", G_CALLBACK(webViewUriEntryIconPressed), window);
  
      WebKitBackForwardList *backForwardlist = webkit_web_view_get_back_forward_list(webView);
-@@ -1320,7 +2176,12 @@ static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint
+@@ -1320,7 +2299,12 @@ static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint
  
  static void browserWindowTabAddedOrRemoved(GtkNotebook *notebook, BrowserTab *tab, guint tabIndex, BrowserWindow *window)
  {
@@ -50611,7 +51037,7 @@ index e5c3084c..0cfce24c 100644
  }
  
  static void browserWindowBuildPopoverMenu(BrowserWindow *window, GtkWidget *parent)
-@@ -1348,11 +2209,53 @@ static void browserWindowBuildPopoverMenu(BrowserWindow *window, GtkWidget *pare
+@@ -1348,11 +2332,53 @@ static void browserWindowBuildPopoverMenu(BrowserWindow *window, GtkWidget *pare
      g_object_unref(sectionItem);
      g_object_unref(section);
  
@@ -50665,7 +51091,7 @@ index e5c3084c..0cfce24c 100644
      g_menu_append_section(menu, NULL, G_MENU_MODEL(section));
      g_object_unref(section);
  
-@@ -1365,8 +2268,14 @@ static void browserWindowBuildPopoverMenu(BrowserWindow *window, GtkWidget *pare
+@@ -1365,8 +2391,14 @@ static void browserWindowBuildPopoverMenu(BrowserWindow *window, GtkWidget *pare
      g_object_unref(menu);
  
      gtk_menu_button_set_popover(GTK_MENU_BUTTON(parent), popover);
@@ -50680,7 +51106,7 @@ index e5c3084c..0cfce24c 100644
  static const GActionEntry actions[] = {
      { "reload", reloadPage, NULL, NULL, NULL, { 0 } },
      { "reload-no-cache", reloadPageIgnoringCache, NULL, NULL, NULL, { 0 } },
-@@ -1382,34 +2291,174 @@ static const GActionEntry actions[] = {
+@@ -1382,34 +2414,181 @@ static const GActionEntry actions[] = {
      { "zoom-out", zoomOutCallback, NULL, NULL, NULL, { 0 } },
      { "zoom-default", defaultZoomCallback, NULL, NULL, NULL, { 0 } },
      { "find", searchCallback, NULL, NULL, NULL, { 0 } },
@@ -50808,6 +51234,13 @@ index e5c3084c..0cfce24c 100644
  
      gtk_window_set_title(GTK_WINDOW(window), defaultWindowTitle);
 +#ifdef __riscos__
++    static gboolean watching;
++    if (!watching) {
++        watching = TRUE;
++        unsigned below = tabSleepMegabytes();
++        if (below)
++            g_timeout_add_seconds(2, putTabToSleep, GUINT_TO_POINTER(below));
++    }
 +    /* riscos: most of the screen (the desktop's free area, without the
 +       icon bar), not less than 1024 x 768 */
 +    {
@@ -50856,7 +51289,7 @@ index e5c3084c..0cfce24c 100644
  #else
      gtk_style_context_add_class(gtk_widget_get_style_context(navigationBox), GTK_STYLE_CLASS_LINKED);
  #endif
-@@ -1437,15 +2486,35 @@ static void browser_window_init(BrowserWindow *window)
+@@ -1437,15 +2616,35 @@ static void browser_window_init(BrowserWindow *window)
      gtk_widget_show(navigationBox);
  #endif
  
@@ -50892,7 +51325,7 @@ index e5c3084c..0cfce24c 100644
  #if GTK_CHECK_VERSION(3, 98, 5)
      gtk_box_append(GTK_BOX(toolbar), window->uriEntry);
  #else
-@@ -1453,9 +2522,22 @@ static void browser_window_init(BrowserWindow *window)
+@@ -1453,9 +2652,22 @@ static void browser_window_init(BrowserWindow *window)
      gtk_widget_show(window->uriEntry);
  #endif
  
@@ -50915,7 +51348,7 @@ index e5c3084c..0cfce24c 100644
      browserWindowBuildPopoverMenu(window, button);
  
      GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-@@ -1473,6 +2555,25 @@ static void browser_window_init(BrowserWindow *window)
+@@ -1473,6 +2685,25 @@ static void browser_window_init(BrowserWindow *window)
      g_signal_connect(window->notebook, "page-removed", G_CALLBACK(browserWindowTabAddedOrRemoved), window);
      gtk_notebook_set_show_tabs(GTK_NOTEBOOK(window->notebook), FALSE);
      gtk_notebook_set_show_border(GTK_NOTEBOOK(window->notebook), FALSE);
@@ -50941,7 +51374,7 @@ index e5c3084c..0cfce24c 100644
  #if GTK_CHECK_VERSION(3, 98, 5)
      gtk_box_append(GTK_BOX(window->mainBox), window->notebook);
      gtk_window_set_child(GTK_WINDOW(window), vbox);
-@@ -1587,6 +2688,10 @@ void browser_window_append_view(BrowserWindow *window, WebKitWebView *webView)
+@@ -1587,6 +2818,10 @@ void browser_window_append_view(BrowserWindow *window, WebKitWebView *webView)
      gtk_notebook_append_page(GTK_NOTEBOOK(window->notebook), tab, browser_tab_get_title_widget(BROWSER_TAB(tab)));
  #if GTK_CHECK_VERSION(3, 98, 5)
      g_object_set(gtk_notebook_get_page(GTK_NOTEBOOK(window->notebook), tab), "tab-expand", TRUE, NULL);
@@ -50952,7 +51385,7 @@ index e5c3084c..0cfce24c 100644
  #else
      gtk_container_child_set(GTK_CONTAINER(window->notebook), tab, "tab-expand", TRUE, NULL);
  #endif
-@@ -1601,6 +2706,17 @@ void browser_window_load_uri(BrowserWindow *window, const char *uri)
+@@ -1601,6 +2836,17 @@ void browser_window_load_uri(BrowserWindow *window, const char *uri)
      browser_tab_load_uri(window->activeTab, uri);
  }
  
@@ -50970,7 +51403,7 @@ index e5c3084c..0cfce24c 100644
  void browser_window_load_session(BrowserWindow *window, const char *sessionFile)
  {
      g_return_if_fail(BROWSER_IS_WINDOW(window));
-@@ -1651,7 +2767,7 @@ void browser_window_load_session(BrowserWindow *window, const char *sessionFile)
+@@ -1651,7 +2897,7 @@ void browser_window_load_session(BrowserWindow *window, const char *sessionFile)
  #endif
                  "settings", webkit_web_view_get_settings(previousWebView),
                  "user-content-manager", webkit_web_view_get_user_content_manager(previousWebView),
@@ -50979,7 +51412,7 @@ index e5c3084c..0cfce24c 100644
                  NULL));
              browser_window_append_view(window, webView);
          }
-@@ -1716,7 +2832,7 @@ WebKitWebView *browser_window_get_or_create_web_view_for_automation(BrowserWindo
+@@ -1716,7 +2962,7 @@ WebKitWebView *browser_window_get_or_create_web_view_for_automation(BrowserWindo
          "settings", webkit_web_view_get_settings(webView),
          "user-content-manager", webkit_web_view_get_user_content_manager(webView),
          "is-controlled-by-automation", TRUE,
@@ -50988,7 +51421,7 @@ index e5c3084c..0cfce24c 100644
          NULL));
  #if GTK_CHECK_VERSION(3, 98, 0)
      GtkWidget *newWindow = browser_window_new(GTK_WINDOW(window), window->webContext, window->networkSession);
-@@ -1742,7 +2858,7 @@ WebKitWebView *browser_window_create_web_view_in_new_tab_for_automation(BrowserW
+@@ -1742,7 +2988,7 @@ WebKitWebView *browser_window_create_web_view_in_new_tab_for_automation(BrowserW
          "user-content-manager", webkit_web_view_get_user_content_manager(webView),
          "is-controlled-by-automation", TRUE,
          "automation-presentation-type", WEBKIT_AUTOMATION_BROWSING_CONTEXT_PRESENTATION_TAB,
@@ -51081,7 +51514,7 @@ index e7cc9235..e4d922e9 100644
 +    target_link_options(MiniBrowser PRIVATE "-Wl,--wrap=open" "-Wl,--wrap=open64" "-Wl,--wrap=unlink" "-Wl,--wrap=rename" "-Wl,--wrap=connect" "-Wl,--wrap=execve" "-Wl,--wrap=system")
 +endif ()
 diff --git a/Tools/MiniBrowser/gtk/main.c b/Tools/MiniBrowser/gtk/main.c
-index 8722194f..60dbd304 100644
+index 8722194f..f7e66723 100644
 --- a/Tools/MiniBrowser/gtk/main.c
 +++ b/Tools/MiniBrowser/gtk/main.c
 @@ -26,8 +26,19 @@
@@ -51212,7 +51645,7 @@ index 8722194f..60dbd304 100644
 +/* riscos (0.0.0.292): the UnixLib Strada is linked with (Strada's own
 +   branch of riscos-unixlib; see its CHANGELOG). Set by hand; from 0.0.0.397
 +   build/link-split.sh stops if it isn't the library's own version. */
-+#define STRADA_UNIXLIB "5.0.3.19-rc2-web81"
++#define STRADA_UNIXLIB "5.0.3.19-web83"
 +
 +/* A module's help string ("Name  1.23 (21 Dec 2026)"), or NULL if it isn't
 +   loaded */
