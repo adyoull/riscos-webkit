@@ -3,7 +3,7 @@
 Strada is WebKit (WebKitGTK 2.54.3) on RISC OS. These drawings show its three
 tasks, what's inside the program, the JITs, how pages and video reach the
 screen, what runs on which core, and how it is built and started. They
-describe build 0.0.0.399.
+describe build 0.0.0.408.
 
 The pictures are made by [`diagrams/make-diagrams.py`](diagrams/make-diagrams.py):
 change the text there, run it and commit what it writes.
@@ -23,6 +23,24 @@ four in a row end as they start, a box says that pages can't load.
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/tasks-dark.svg">
   <img alt="Strada, WebKit network and WebKit web content, and what passes between them" src="diagrams/tasks.svg">
 </picture>
+
+### A task for each tab (being tried, off by default)
+
+`*Set Strada$TabTasks on` before starting Strada gives each tab a page task of
+its own, with the page's memory in that task's slot instead of dynamic areas.
+
+- **A page that fails takes only its own tab.** Otherwise all the tabs share one
+  page task.
+- **Four tabs no longer run a Pi 4 out of addresses.** Dynamic areas are shared by
+  every program; each slot is private.
+- **Tabs sleep when memory is short:** under 192 MB free, or 64 MB of the graphics
+  chip's, the tab looked at longest ago has its task ended, and loads again when
+  it's chosen. Never the tab on show, nor one that is playing, loading, or has
+  had something typed in it. `Strada$TabSleep` sets the megabytes, or `off`.
+- **It costs** roughly 150 MB more for each tab, and JavaScript is slower: Octane
+  scored 4,563 on a Pi 4 against 5,409 without it (one run each).
+- **It needs MWC 1.24 or later.** Before that, a wake-up meant for one program
+  could reach another whose memory is at the same address.
 
 ## What's inside
 
