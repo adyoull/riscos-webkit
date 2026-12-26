@@ -1,7 +1,7 @@
 # Porting the RISC OS changes from 2.44.0 to 2.52.6
 
-**A record of November 2026's work.** Strada is built from 2.54.3 now
-(`webkitgtk-2.54.3-riscos.diff`). "To do", "not compiled" and "open" below
+**A record of November 2026's work.** Strada is built from 2.54.6 now
+(`webkitgtk-2.54.6-riscos.diff`). "To do", "not compiled" and "open" below
 mean at that date.
 
 - ThunkGenerators.cpp: our backport of bug 284305 dropped: 2.52 has it (regT1 under JSVALUE32_64).

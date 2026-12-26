@@ -6,7 +6,7 @@
 <text x="28" y="84" font-size="18" fill="#eef4fa" text-anchor="start" font-weight="700">On Linux</text>
 <rect x="28" y="100" width="510" height="66" rx="8" fill="#1b2c5c" stroke="#86a4ff" stroke-width="2"/>
 <text x="42" y="128" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">Sources</text>
-<text x="42" y="151" font-size="14" fill="#eef4fa" text-anchor="start">Stock WebKitGTK 2.54.3 and patches/webkitgtk-2.54.3-riscos.diff</text>
+<text x="42" y="151" font-size="14" fill="#eef4fa" text-anchor="start">Stock WebKitGTK 2.54.6 and patches/webkitgtk-2.54.6-riscos.diff</text>
 <path d="M88 166L88 190" fill="none" stroke="#9fb0c1" stroke-width="2.5" marker-end="url(#a)"/>
 <rect x="28" y="190" width="510" height="84" rx="8" fill="#1b2c5c" stroke="#86a4ff" stroke-width="2"/>
 <text x="42" y="218" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">Compile to Thumb-2</text>

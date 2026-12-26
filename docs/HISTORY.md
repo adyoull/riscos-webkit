@@ -9,7 +9,7 @@ and the [User Guide](guide/index.html).
 
 Things that have changed since most of it was written:
 
-- **WebKit** is 2.54.3. These notes begin with 2.44.0 and move to 2.52.6. The
+- **WebKit** is 2.54.6. These notes begin with 2.44.0 and move to 2.52.6. The
   drawing is Skia's now, not Cairo's.
 - **System variables** begin `Strada$` where these notes say `MiniBrowser$`.
 - **The GPU** is used by default where there's a driver, frames aren't read

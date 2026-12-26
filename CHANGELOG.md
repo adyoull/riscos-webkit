@@ -7,6 +7,8 @@ are in riscos-unixlib-web's changelog.
 
 ## 26 December 2026
 
+- **0.0.0.413** WebKitGTK 2.54.6, from 2.54.3. It brings upstream's security fixes
+  since 2.54.3 (WSA-2026-0008) and their other corrections.
 - **0.0.0.412** UnixLib web85: 128 MB of addresses for shared memory, not 64, and
   the last 8 MB kept for small things, so that messages always have room.
 - **0.0.0.411** With `Strada$TabTasks on`, page scripts run on a worker core on the

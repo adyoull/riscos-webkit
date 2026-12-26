@@ -8,7 +8,7 @@
 Strada is a web browser for RISC OS: WebKit, the engine Safari uses, ported to
 32-bit ARM RISC OS 5 with its JavaScript compilers.
 
-**Strada is built from WebKitGTK 2.54.3 now** (0.0.0.412, 26 Dec 2026).
+**Strada is built from WebKitGTK 2.54.6 now** (0.0.0.413, 26 Dec 2026).
 
 **Work in progress.** There has been no release yet, and this repository is
 private. AI (Anthropic's Claude) has been used as a coding assistant on this
@@ -126,7 +126,7 @@ Its system variables begin `Strada$`.
 
 | Folder | |
 |---|---|
-| `patches/` | `webkitgtk-2.54.3-riscos.diff` is Strada's WebKit: it goes on the stock 2.54.3 source. The 2.44.0 and 2.52.6 patches are the earlier ports. The rest are for the libraries |
+| `patches/` | `webkitgtk-2.54.6-riscos.diff` is Strada's WebKit: it goes on the stock 2.54.6 source. The 2.44.0 and 2.52.6 patches are the earlier ports. The rest are for the libraries |
 | `build/` | The build scripts, and `sources.conf`, which pins every source |
 | `tools/` | Compiler wrappers, `mksplit.py` (one copy of the code for all the tasks), `gen-somlink.py` (Mesa's libraries), `prof.py` |
 | `package/minibrowser/` | `!Strada` itself: `!Run`, the loader, icons, `!Help`, test pages |
@@ -158,7 +158,7 @@ build/link-split.sh              # one copy of the code for all three tasks
 SPLIT=1 build/package-minibrowser.sh 0.0.0.N    # build/out/!Strada and its zip
 ```
 
-To work on WebKit itself, put the patch on a clean 2.54.3 (`git apply`), build
+To work on WebKit itself, put the patch on a clean 2.54.6 (`git apply`), build
 in that folder, and make the patch again with `git diff`.
 
 ## Licence

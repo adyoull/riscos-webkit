@@ -1,6 +1,6 @@
 # How Strada works and is built
 
-Strada is WebKit (WebKitGTK 2.54.3) on RISC OS. These drawings show its three
+Strada is WebKit (WebKitGTK 2.54.6) on RISC OS. These drawings show its three
 tasks, what's inside the program, the JITs, how pages and video reach the
 screen, what runs on which core, and how it is built and started. They
 describe build 0.0.0.412.
@@ -149,11 +149,12 @@ For the JIT against no JIT, see Extra security in the
 ### Keeping them
 
 Upstream has deleted this code, so nobody else maintains it, and each new
-WebKitGTK will cost work. That's why Strada stays on 2.54.3 until there's a good
-reason to move. What makes the next move easier:
+WebKitGTK series will cost work. That's why Strada stays on 2.54 until there's a
+good reason to move; its point releases, which fix security holes, are merged as
+they come (2.54.6 took a day). What makes the next move easier:
 
-- The port is one patch, `patches/webkitgtk-2.54.3-riscos.diff`, against the
-  untouched 2.54.3 source. Changes to files upstream still has are under
+- The port is one patch, `patches/webkitgtk-2.54.6-riscos.diff`, against the
+  untouched 2.54.6 source. Changes to files upstream still has are under
   `OS(RISCOS)`, with the reason and usually the build number beside them.
 - The restored 32-bit code is mostly in files of its own (`*32_64*`), which
   upstream's changes can't collide with. What drifts is the interfaces they use.

@@ -204,7 +204,7 @@ def build(t):
             d.box(x, y, w, hh, c, h, [b])
             y += hh
             if i < len(st) - 1: d.arrow([(x + 60, y), (x + 60, y + 24)]); y += 24
-    col(28, 510, "On Linux", [("Sources", "Stock WebKitGTK 2.54.3 and patches/webkitgtk-2.54.3-riscos.diff", "blue", 66), ("Compile to Thumb-2", "GCC 16.2 (riscos-crossdev), ARMv7 with NEON. The JITs only make Thumb-2 code, so all of WebKit is", "blue", 84),
+    col(28, 510, "On Linux", [("Sources", "Stock WebKitGTK 2.54.6 and patches/webkitgtk-2.54.6-riscos.diff", "blue", 66), ("Compile to Thumb-2", "GCC 16.2 (riscos-crossdev), ARMv7 with NEON. The JITs only make Thumb-2 code, so all of WebKit is", "blue", 84),
         ("Add the ports", "Static libraries of riscos-gtk, riscos-ffmpeg, ReelHWAccel, UnixLib", "orange", 66),
         ("Link it whole, three times", "RISC OS shared libraries must be ARM code, so it's static. Comparing three addresses finds every address in the code", "orange", 84),
         ("Split and package", "Code, which all the tasks share, and Data, a copy for each", "teal", 66)])
