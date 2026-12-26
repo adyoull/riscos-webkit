@@ -20164,7 +20164,7 @@ index 7f673553..067cd940 100644
      m_lastUserPauseTime = MonotonicTime::now();
  
 diff --git a/Source/WebCore/loader/DocumentLoader.cpp b/Source/WebCore/loader/DocumentLoader.cpp
-index 41badde9..eb5c1ddb 100644
+index 41badde9..24e8d2d4 100644
 --- a/Source/WebCore/loader/DocumentLoader.cpp
 +++ b/Source/WebCore/loader/DocumentLoader.cpp
 @@ -43,6 +43,7 @@
@@ -20175,6 +20175,71 @@ index 41badde9..eb5c1ddb 100644
  #include "DocumentParser.h"
  #include "DocumentPrefetcher.h"
  #include "DocumentQuirks.h"
+@@ -149,6 +150,24 @@
+ #define DOCUMENTLOADER_RELEASE_LOG(fmt, ...) RELEASE_LOG(Network, "%p - [pageID=%" PRIu64 ", frameID=%" PRIu64 ", isMainFrame=%d] DocumentLoader::" fmt, this, PAGE_ID, FRAME_ID, IS_MAIN_FRAME, ##__VA_ARGS__)
+ #define DOCUMENTLOADER_RELEASE_LOG_FORWARDABLE(fmt, ...) RELEASE_LOG_FORWARDABLE(Network, fmt, PAGE_ID, FRAME_ID, IS_MAIN_FRAME, ##__VA_ARGS__)
+ 
++#if OS(RISCOS)
++#include <stdio.h>
++#include <stdlib.h>
++#include <wtf/MonotonicTime.h>
++// riscos (0.0.0.409): *Set WEBKIT_LOG_LOADS 1 also follows a page's own data
++// through the page's task, from the network task's messages to the parser
++// ("Page data: ..."): for a page that stays blank though its load finished.
++bool riscosPageDataLogOn();
++bool riscosPageDataLogOn()
++{
++    static const bool on = getenv("WEBKIT_LOG_LOADS");
++    return on;
++}
++#define RISCOS_PAGE_DATA(...) do { if (riscosPageDataLogOn()) { fprintf(stderr, "Page data [%.0f ms]: ", MonotonicTime::now().secondsSinceEpoch().milliseconds()); fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } while (0)
++#else
++#define RISCOS_PAGE_DATA(...) do { } while (0)
++#endif
++
+ namespace WebCore {
+ 
+ #if ENABLE(CONTENT_FILTERING)
+@@ -291,6 +310,7 @@ void DocumentLoader::setMainDocumentError(const ResourceError& error)
+ void DocumentLoader::mainReceivedError(const ResourceError& error, LoadWillContinueInAnotherProcess loadWillContinueInAnotherProcess)
+ {
+     ASSERT(!error.isNull());
++    RISCOS_PAGE_DATA("document %p: the load failed: %s (%d)", this, error.localizedDescription().utf8().data(), error.errorCode());
+ 
+     if (auto createdCallback = std::exchange(m_whenDocumentIsCreatedCallback, { }))
+         createdCallback(nullptr);
+@@ -324,6 +344,7 @@ void DocumentLoader::frameDestroyed()
+ void DocumentLoader::stopLoading()
+ {
+     DOCUMENTLOADER_RELEASE_LOG_FORWARDABLE(DocumentLoaderStopLoading);
++    RISCOS_PAGE_DATA("document %p: stopLoading (committed %d, loading %d), called from %p", this, m_committed, isLoading(), __builtin_return_address(0));
+ 
+     RefPtr frame = m_frame.get();
+     ASSERT(frame);
+@@ -482,6 +503,7 @@ void DocumentLoader::notifyFinished(CachedResource& resource, const NetworkLoadM
+ 
+ void DocumentLoader::finishedLoading()
+ {
++    RISCOS_PAGE_DATA("document %p: finished, any data so far %d", this, m_gotFirstByte);
+     // If the prefetch response was not successful, remove the failed prefetch from the memory cache and retry the navigation as a continuing load.
+     if (m_prefetchResponseFailed) {
+         RefPtr frame = m_frame;
+@@ -1238,6 +1260,7 @@ void DocumentLoader::continueAfterContentPolicy(PolicyAction policy)
+ 
+ void DocumentLoader::commitLoad(const SharedBuffer& data)
+ {
++    RISCOS_PAGE_DATA("document %p: commitLoad, %zu bytes (prefetch failed %d)", this, data.size(), m_prefetchResponseFailed);
+     // Don't commit error responses from failed prefetches. The navigation will
+     // be retried with a fresh request in finishedLoading.
+     if (m_prefetchResponseFailed)
+@@ -1435,6 +1458,7 @@ void DocumentLoader::commitData(const SharedBuffer& data)
+ #endif
+ 
+     ASSERT(m_frame->document()->parsing());
++    RISCOS_PAGE_DATA("document %p: %zu bytes to the parser (parsing %d)", this, data.size(), m_frame->document()->parsing());
+     m_writer.addData(data);
+ }
+ 
 diff --git a/Source/WebCore/loader/DocumentThreadableLoader.cpp b/Source/WebCore/loader/DocumentThreadableLoader.cpp
 index 90e9f506..997f0945 100644
 --- a/Source/WebCore/loader/DocumentThreadableLoader.cpp
@@ -32686,7 +32751,7 @@ index 2e65bfbc..ed88960b 100644
      soup_session_remove_feature_by_type(m_soupSession.get(), SOUP_TYPE_HSTS_ENFORCER);
      soup_session_add_feature(m_soupSession.get(), SOUP_SESSION_FEATURE(enforcer.get()));
 diff --git a/Source/WebCore/platform/unix/SharedMemoryUnix.cpp b/Source/WebCore/platform/unix/SharedMemoryUnix.cpp
-index c534f8fe..d35323f4 100644
+index c534f8fe..8abd3986 100644
 --- a/Source/WebCore/platform/unix/SharedMemoryUnix.cpp
 +++ b/Source/WebCore/platform/unix/SharedMemoryUnix.cpp
 @@ -41,6 +41,12 @@
@@ -32760,7 +32825,29 @@ index c534f8fe..d35323f4 100644
      auto fileDescriptor = createSharedMemory();
      if (!fileDescriptor) {
          WTFLogAlways("Failed to create shared memory: %s", safeStrerror(errno).data());
-@@ -140,6 +188,7 @@ RefPtr<SharedMemory> SharedMemory::allocate(size_t size)
+@@ -128,18 +176,27 @@ RefPtr<SharedMemory> SharedMemory::allocate(size_t size)
+     }
+ 
+     while (ftruncate(fileDescriptor.value(), size) == -1) {
+-        if (errno != EINTR)
++        if (errno != EINTR) {
++#if OS(RISCOS)
++            WTFLogAlways("SharedMemory: can't make %zu bytes: %s", size, safeStrerror(errno).data());
++#endif
+             return nullptr;
++        }
+     }
+ 
+     void* data = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fileDescriptor.value(), 0);
+-    if (data == MAP_FAILED)
++    if (data == MAP_FAILED) {
++#if OS(RISCOS)
++        WTFLogAlways("SharedMemory: can't map the %zu bytes just made: %s", size, safeStrerror(errno).data());
++#endif
+         return nullptr;
++    }
+ 
+     RefPtr<SharedMemory> instance = adoptRef(new SharedMemory());
      instance->m_data = data;
      instance->m_fileDescriptor = WTF::move(fileDescriptor);
      instance->m_size = size;
@@ -32768,7 +32855,7 @@ index c534f8fe..d35323f4 100644
      return instance;
  }
  
-@@ -149,13 +198,21 @@ RefPtr<SharedMemory> SharedMemory::map(Handle&& handle, Protection protection, C
+@@ -149,13 +206,21 @@ RefPtr<SharedMemory> SharedMemory::map(Handle&& handle, Protection protection, C
      // FIXME: https://bugs.webkit.org/show_bug.cgi?id=305633
      ASSERT_UNUSED(copyOnWrite, copyOnWrite == CopyOnWrite::No);
  
@@ -32791,15 +32878,15 @@ index c534f8fe..d35323f4 100644
      return instance;
  }
  
-@@ -177,9 +234,81 @@ SharedMemory::~SharedMemory()
+@@ -177,8 +242,80 @@ SharedMemory::~SharedMemory()
          return;
      }
  
 +    RISCOS_SHM_START;
      munmap(m_data, m_size);
 +    RISCOS_SHM_STAT(RISCOSShmRelease, m_size);
- }
- 
++}
++
 +#if OS(RISCOS)
 +// riscos: a handle's shared memory stays mapped until the handle is sent.
 +// With the ARMEABISupport on RISC OS on Linux (seen on a Pi, not in QEMU)
@@ -32867,13 +32954,12 @@ index c534f8fe..d35323f4 100644
 +        }
 +    }
 +    return false;
-+}
+ }
 +#endif
-+
+ 
  auto SharedMemory::createHandle(Protection) -> std::optional<Handle>
  {
-     // FIXME: Handle the case where the passed Protection is ReadOnly.
-@@ -190,6 +319,9 @@ auto SharedMemory::createHandle(Protection) -> std::optional<Handle>
+@@ -190,6 +327,9 @@ auto SharedMemory::createHandle(Protection) -> std::optional<Handle>
          ASSERT_NOT_REACHED();
          return std::nullopt;
      }
@@ -33658,7 +33744,7 @@ index 915dc5e5..52a0b99d 100644
      bool sendOutgoingHardwareBuffers();
      bool receiveIncomingHardwareBuffers();
 diff --git a/Source/WebKit/Platform/IPC/glib/ConnectionGLib.cpp b/Source/WebKit/Platform/IPC/glib/ConnectionGLib.cpp
-index d5b3cce6..0702f5b6 100644
+index d5b3cce6..60c2c0f2 100644
 --- a/Source/WebKit/Platform/IPC/glib/ConnectionGLib.cpp
 +++ b/Source/WebKit/Platform/IPC/glib/ConnectionGLib.cpp
 @@ -24,6 +24,8 @@
@@ -33829,7 +33915,7 @@ index d5b3cce6..0702f5b6 100644
 +static void riscosAckRelease()
 +{
 +    auto* area = s_riscosAckArea;
-+    if (!area || area->magic != riscosAckMagic || --area->users || riscosOtherStradaTask())
++    if (!area || area->magic != riscosAckMagic || __atomic_sub_fetch(&area->users, 1, __ATOMIC_ACQ_REL) || riscosOtherStradaTask())
 +        return;
 +    _kernel_swi_regs r;
 +    r.r[0] = 1; // OS_DynamicArea 1: remove it
@@ -33862,7 +33948,7 @@ index d5b3cce6..0702f5b6 100644
 +            }
 +        }
 +        if (area && area->magic == riscosAckMagic && area->slots == riscosAckSlots)
-+            area->users++;
++            __atomic_add_fetch(&area->users, 1, __ATOMIC_ACQ_REL); // (tasks can be on two cores at once)
 +        else if (!area) {
 +            r.r[0] = 0; // OS_DynamicArea 0: make it
 +            r.r[1] = -1;
@@ -34470,8 +34556,19 @@ index d5b3cce6..0702f5b6 100644
              connectionDidClose();
      }
  }
-@@ -399,6 +1121,12 @@ bool Connection::sendOutgoingMessage(UniqueRef<Encoder>&& encoder)
+@@ -395,10 +1117,22 @@ bool Connection::sendOutgoingMessage(UniqueRef<Encoder>&& encoder)
+ 
+     size_t messageSizeWithBodyInline = sizeof(MessageInfo) + (outputMessage.attachments().size() * sizeof(AttachmentInfo)) + outputMessage.bodySize();
+     if (messageSizeWithBodyInline > s_messageMaxSize && outputMessage.bodySize()) {
+-        if (!outputMessage.setBodyOutOfLine())
++        if (!outputMessage.setBodyOutOfLine()) {
++#if OS(RISCOS)
++            // (0.0.0.410) the message is lost here, and nothing said so: a
++            // page's data went this way, and the page stayed blank
++            WTFLogAlways("IPC: message %s lost: no shared memory for its %zu bytes", description(encoder->messageName()).characters(), outputMessage.bodySize());
++#endif
              return false;
++        }
      }
  
 +#if OS(RISCOS)
@@ -34483,7 +34580,7 @@ index d5b3cce6..0702f5b6 100644
      return sendOutputMessage(WTF::move(outputMessage));
  }
  
-@@ -413,6 +1141,63 @@ bool Connection::sendOutputMessage(UnixMessage&& outputMessage)
+@@ -413,6 +1147,63 @@ bool Connection::sendOutputMessage(UnixMessage&& outputMessage)
  
      auto& messageInfo = outputMessage.messageInfo();
      const auto& attachments = outputMessage.attachments();
@@ -41256,6 +41353,75 @@ index e3de575d..724f747a 100644
  #include <WebCore/IntRect.h>
  #include <wtf/CompletionHandler.h>
  #include <wtf/RefCounted.h>
+diff --git a/Source/WebKit/WebProcess/Network/WebResourceLoader.cpp b/Source/WebKit/WebProcess/Network/WebResourceLoader.cpp
+index 92c407cd..553fa0a0 100644
+--- a/Source/WebKit/WebProcess/Network/WebResourceLoader.cpp
++++ b/Source/WebKit/WebProcess/Network/WebResourceLoader.cpp
+@@ -69,6 +69,16 @@
+ 
+ #define WEBRESOURCELOADER_RELEASE_LOG(fmt, ...) RELEASE_LOG_FORWARDABLE(Network, fmt, m_trackingParameters ? m_trackingParameters->pageID.toUInt64() : 0, m_trackingParameters ? m_trackingParameters->frameID.toUInt64() : 0, m_trackingParameters ? m_trackingParameters->resourceID.toUInt64() : 0, ##__VA_ARGS__)
+ 
++#if OS(RISCOS)
++#include <stdio.h>
++#include <wtf/MonotonicTime.h>
++#include <wtf/text/CString.h>
++bool riscosPageDataLogOn(); // DocumentLoader.cpp (WEBKIT_LOG_LOADS)
++#define RISCOS_LOADER_DATA(...) do { if (riscosPageDataLogOn()) { fprintf(stderr, "Page data [%.0f ms]: loader %p: ", MonotonicTime::now().secondsSinceEpoch().milliseconds(), this); fprintf(stderr, __VA_ARGS__); fprintf(stderr, " %.100s\n", m_coreLoader ? m_coreLoader->url().string().utf8().data() : "(no loader)"); } } while (0)
++#else
++#define RISCOS_LOADER_DATA(...) do { } while (0)
++#endif
++
+ namespace WebKit {
+ using namespace WebCore;
+ 
+@@ -100,6 +110,7 @@ uint64_t WebResourceLoader::messageSenderDestinationID() const
+ 
+ void WebResourceLoader::detachFromCoreLoader()
+ {
++    RISCOS_LOADER_DATA("detached, after %zu bytes", static_cast<size_t>(m_numBytesReceived));
+     RELEASE_ASSERT(RunLoop::isMain());
+     m_coreLoader = nullptr;
+ }
+@@ -191,6 +202,7 @@ void WebResourceLoader::updateNetworkLoadMetrics(NetworkLoadMetrics& metrics)
+ 
+ void WebResourceLoader::didReceiveResponse(ResourceResponse&& response, PrivateRelayed privateRelayed, bool needsContinueDidReceiveResponseMessage, std::optional<NetworkLoadMetrics>&& metrics)
+ {
++    RISCOS_LOADER_DATA("response %d (must be answered %d)", response.httpStatusCode(), needsContinueDidReceiveResponseMessage);
+     RefPtr coreLoader = m_coreLoader;
+     LOG(Network, "(WebProcess) WebResourceLoader::didReceiveResponse for '%s'. Status %d.", coreLoader->url().string().latin1().data(), response.httpStatusCode());
+     WEBRESOURCELOADER_RELEASE_LOG(WebResourceLoaderDidReceiveResponse, response.httpStatusCode());
+@@ -264,6 +276,7 @@ void WebResourceLoader::didReceiveResponse(ResourceResponse&& response, PrivateR
+ 
+ void WebResourceLoader::didReceiveData(IPC::SharedBufferReference&& data, uint64_t bytesTransferredOverNetwork)
+ {
++    RISCOS_LOADER_DATA("data, %zu bytes (null %d)", data.size(), data.isNull());
+     RefPtr coreLoader = m_coreLoader;
+     LOG(Network, "(WebProcess) WebResourceLoader::didReceiveData of size %zu for '%s'", data.size(), coreLoader->url().string().latin1().data());
+     ASSERT_WITH_MESSAGE(!m_isProcessingNetworkResponse, "Network process should not send data until we've validated the response");
+@@ -309,6 +322,7 @@ void WebResourceLoader::didReceiveData(IPC::SharedBufferReference&& data, uint64
+ 
+ void WebResourceLoader::didFinishResourceLoad(NetworkLoadMetrics&& networkLoadMetrics)
+ {
++    RISCOS_LOADER_DATA("finished, %zu bytes in all", static_cast<size_t>(m_numBytesReceived));
+     RefPtr coreLoader = m_coreLoader;
+     LOG(Network, "(WebProcess) WebResourceLoader::didFinishResourceLoad for '%s'", coreLoader->url().string().latin1().data());
+     WEBRESOURCELOADER_RELEASE_LOG(WebResourceLoaderDidFinishResourceLoad, static_cast<uint64_t>(m_numBytesReceived));
+@@ -370,6 +384,7 @@ void WebResourceLoader::updateResultingClientIdentifier(WTF::UUID currentIdentif
+ 
+ void WebResourceLoader::didFailResourceLoad(const ResourceError& error)
+ {
++    RISCOS_LOADER_DATA("failed: %s (%d)", error.localizedDescription().utf8().data(), error.errorCode());
+     RefPtr coreLoader = m_coreLoader;
+     LOG(Network, "(WebProcess) WebResourceLoader::didFailResourceLoad for '%s'", coreLoader->url().string().latin1().data());
+     WEBRESOURCELOADER_RELEASE_LOG(WebResourceLoaderDidFailResourceLoad);
+@@ -413,6 +428,7 @@ void WebResourceLoader::didReceiveResource(ShareableResource::Handle&& handle)
+     WEBRESOURCELOADER_RELEASE_LOG(WebResourceLoaderDidReceiveResource);
+ 
+     RefPtr<SharedBuffer> buffer = WTF::move(handle).tryWrapInSharedBuffer();
++    RISCOS_LOADER_DATA("whole resource from the cache, %zu bytes (mapped %d)", buffer ? buffer->size() : 0, !!buffer);
+ 
+     if (!buffer) {
+         LOG_ERROR("Unable to create buffer from ShareableResource sent from the network process.");
 diff --git a/Source/WebKit/WebProcess/Storage/RemoteWorkerLibWebRTCProvider.h b/Source/WebKit/WebProcess/Storage/RemoteWorkerLibWebRTCProvider.h
 index 221de221..6c5a9b48 100644
 --- a/Source/WebKit/WebProcess/Storage/RemoteWorkerLibWebRTCProvider.h
@@ -43494,7 +43660,7 @@ index 85bc7f23..9adbed70 100644
  
  void WebProcess::platformSetWebsiteDataStoreParameters(WebProcessDataStoreParameters&&)
 diff --git a/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp b/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
-index abac72c8..9af41040 100644
+index abac72c8..2f051ce4 100644
 --- a/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
 +++ b/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
 @@ -25,9 +25,19 @@
@@ -43517,7 +43683,7 @@ index abac72c8..9af41040 100644
  #include "WebProcess.h"
  #include <libintl.h>
  #include <locale.h>
-@@ -51,9 +61,652 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
+@@ -51,9 +61,664 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
  #include <wtf/SystemTracing.h>
  #endif
  
@@ -43550,6 +43716,13 @@ index abac72c8..9af41040 100644
 +extern "C" {
 +int __unixlib_malloc_cache_depth = 0;
 +}
++// (0.0.0.411) Strada$TabTasks on: a page task for each tab.
++static bool riscosTabTasks()
++{
++    const char* tabs = strada_variable("TabTasks");
++    return tabs && !strncasecmp(tabs, "on", 2);
++}
++
 +// Set before main whenever stage 2 is asked for (Strada$MainCore
 +// worker, MWC not off), in each of Strada's tasks. UnixLib rc68 read the
 +// depth only when the first thread cache was made, before main, so
@@ -43559,8 +43732,9 @@ index abac72c8..9af41040 100644
 +{
 +    const char* setting = strada_variable("MainCore");
 +    const char* mwc = strada_variable("MWC");
-+    if (setting && !strncasecmp(setting, "worker", 6) && !(mwc && !strncasecmp(mwc, "off", 3)))
-+        __unixlib_malloc_cache_depth = 2;
++    if (setting && *setting ? !strncasecmp(setting, "worker", 6) : riscosTabTasks())
++        if (!(mwc && !strncasecmp(mwc, "off", 3)))
++            __unixlib_malloc_cache_depth = 2;
 +}
 +#endif
 +
@@ -43678,11 +43852,15 @@ index abac72c8..9af41040 100644
 +    // Pi 4, and the desktop, the decoder and the page together were more than
 +    // core 0 had: YouTube's check of the browser took over 60 s of play, after
 +    // which its server sends no more; about 25 s with the page on a worker.
-+    // Strada$MainCore core0: not. On the Pi it's still only when asked for.
++    // Strada$MainCore core0: not. On the Pi it's still only when asked for,
++    // or (0.0.0.411) with a task for each tab: such a task's heap is in its
++    // slot, which the Wimp maps out at every poll, and on core 0 every page
++    // of it was then faulted back in (Octane 4563, against 5409 with one task
++    // for all tabs). MWC's workers keep page tables of their own: 5574.
 +    if (setting && *setting) {
 +        if (strncasecmp(setting, "worker", 6) || setting[6 + strspn(setting + 6, " \t")])
 +            return false;
-+    } else if (JSC::riscosCPUHasLPAE() || WTF::riscosMWCWorkers() < 2)
++    } else if ((JSC::riscosCPUHasLPAE() && !riscosTabTasks()) || WTF::riscosMWCWorkers() < 2)
 +        return false;
 +    const char* mwc = strada_variable("MWC");
 +    if (mwc && !strncasecmp(mwc, "off", 3))
@@ -44170,7 +44348,7 @@ index abac72c8..9af41040 100644
  class WebProcessMainGtk final: public AuxiliaryProcessMainBase<WebProcess> {
  public:
      bool platformInitialize() override
-@@ -62,10 +715,16 @@ public:
+@@ -62,10 +727,16 @@ public:
          SysprofAnnotator::createIfNeeded("WebKit (Web)"_s);
  #endif
  
@@ -44187,7 +44365,7 @@ index abac72c8..9af41040 100644
          SkGraphics::Init();
  #if USE(SKIA_OPENTYPE_SVG)
          SkGraphics::SetOpenTypeSVGDecoderFactory(SkSVGOpenTypeSVGDecoder::Make);
-@@ -76,9 +735,15 @@ public:
+@@ -76,9 +747,15 @@ public:
              g_usleep(30 * G_USEC_PER_SEC);
  #endif
  
@@ -44203,7 +44381,7 @@ index abac72c8..9af41040 100644
          bindtextdomain(GETTEXT_PACKAGE, LOCALEDIR);
          bind_textdomain_codeset(GETTEXT_PACKAGE, "UTF-8");
  
-@@ -93,8 +758,166 @@ public:
+@@ -93,8 +770,166 @@ public:
      }
  };
  
@@ -51514,7 +51692,7 @@ index e7cc9235..e4d922e9 100644
 +    target_link_options(MiniBrowser PRIVATE "-Wl,--wrap=open" "-Wl,--wrap=open64" "-Wl,--wrap=unlink" "-Wl,--wrap=rename" "-Wl,--wrap=connect" "-Wl,--wrap=execve" "-Wl,--wrap=system")
 +endif ()
 diff --git a/Tools/MiniBrowser/gtk/main.c b/Tools/MiniBrowser/gtk/main.c
-index 8722194f..f7e66723 100644
+index 8722194f..0cd246ec 100644
 --- a/Tools/MiniBrowser/gtk/main.c
 +++ b/Tools/MiniBrowser/gtk/main.c
 @@ -26,8 +26,19 @@
@@ -51645,7 +51823,7 @@ index 8722194f..f7e66723 100644
 +/* riscos (0.0.0.292): the UnixLib Strada is linked with (Strada's own
 +   branch of riscos-unixlib; see its CHANGELOG). Set by hand; from 0.0.0.397
 +   build/link-split.sh stops if it isn't the library's own version. */
-+#define STRADA_UNIXLIB "5.0.3.19-web83"
++#define STRADA_UNIXLIB "5.0.3.19-web85"
 +
 +/* A module's help string ("Name  1.23 (21 Dec 2026)"), or NULL if it isn't
 +   loaded */
