@@ -3,7 +3,7 @@
 Strada is WebKit (WebKitGTK 2.54.3) on RISC OS. These drawings show its three
 tasks, what's inside the program, the JITs, how pages and video reach the
 screen, what runs on which core, and how it is built and started. They
-describe build 0.0.0.392.
+describe build 0.0.0.399.
 
 The pictures are made by [`diagrams/make-diagrams.py`](diagrams/make-diagrams.py):
 change the text there, run it and commit what it writes.
@@ -15,6 +15,9 @@ page task, because each one costs a good deal of memory and address space. A
 site with extra security, and a private window, gets a page task of its own. A
 page that crashes takes its task with it, and any other tabs in that task show
 a "Try again" button; the browser itself carries on.
+
+If the network task ends, Strada starts another and open pages stay as they are. If
+four in a row end as they start, a box says that pages can't load.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/tasks-dark.svg">

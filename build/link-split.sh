@@ -40,6 +40,11 @@ if [ "${STALE_OK:-0}" != 1 ]; then
     exit 1
   fi
 fi
+# The UnixLib version Strada shows (main.c's STRADA_UNIXLIB) must be the
+# library's own: 0.0.0.393 to 0.0.0.396 said web78 and had web79.
+ulv=$(sed -n 's/^AC_INIT(\[[^]]*\], \([^,]*\),.*/\1/p' "$UNIXLIB_WEB/libunixlib/configure.ac")
+grep -aqF "$ulv" "$B/Tools/MiniBrowser/gtk/CMakeFiles/MiniBrowser.dir/main.c.o" || {
+  echo "link-split: main.c's STRADA_UNIXLIB isn't $ulv: correct it and recompile main.c" >&2; exit 1; }
 O=$B/split
 mkdir -p "$O"
 # The data's address in the slot: &8000 to &18000 is the loader's. On a
