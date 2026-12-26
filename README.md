@@ -96,7 +96,8 @@ addresses, which run out before the memory does. In testing (0.0.0.392, 25 Dec
   browser itself carried on, and **Try again** on each tab loads its page again.
 
 So keep to two or three busy pages, and close other large programs before a video.
-Giving each page a task and memory of its own is being worked on.
+Giving each tab a task and memory of its own is being tried: see
+[how Strada works](docs/HOW-STRADA-WORKS.md).
 
 ## How fast it is
 

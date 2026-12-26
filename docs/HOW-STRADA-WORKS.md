@@ -3,7 +3,7 @@
 Strada is WebKit (WebKitGTK 2.54.3) on RISC OS. These drawings show its three
 tasks, what's inside the program, the JITs, how pages and video reach the
 screen, what runs on which core, and how it is built and started. They
-describe build 0.0.0.408.
+describe build 0.0.0.412.
 
 The pictures are made by [`diagrams/make-diagrams.py`](diagrams/make-diagrams.py):
 change the text there, run it and commit what it writes.
@@ -37,8 +37,14 @@ its own, with the page's memory in that task's slot instead of dynamic areas.
   chip's, the tab looked at longest ago has its task ended, and loads again when
   it's chosen. Never the tab on show, nor one that is playing, loading, or has
   had something typed in it. `Strada$TabSleep` sets the megabytes, or `off`.
-- **It costs** roughly 150 MB more for each tab, and JavaScript is slower: Octane
-  scored 4,563 on a Pi 4 against 5,409 without it (one run each).
+- **JavaScript runs on a worker core** (stage 2) in this mode, on the Pi 4 as well
+  as the ARMX6. The Wimp maps a task's slot out each time it polls. On core 0
+  the script then had to have each page of its memory mapped back in, and lost a
+  sixth of its speed; on a worker core, MWC keeps the memory mapped.
+- **Octane:** 5,574 on a Pi 4 (5,409 without this mode, 4,563 with it before
+  0.0.0.411) and 1,363 on the ARMX6 (1,411 without). One run each.
+- **It costs** roughly 150 MB more for each tab. On a Pi 4, a YouTube page and two
+  others are enough to make one of the tabs sleep.
 - **It needs MWC 1.24 or later.** Before that, a wake-up meant for one program
   could reach another whose memory is at the same address.
 
@@ -186,6 +192,12 @@ Hidden tabs give back their part of the graphics memory after 5 seconds, or at o
 ## Which core does what
 
 `*Set Strada$MWC off` keeps every thread on core 0.
+
+A page's thread on a worker core runs at the same moment as Strada's other
+tasks on core 0, so what the tasks share needs a lock that works between
+programs. UnixLib web84 (0.0.0.410) gave the shared memory table one: without it
+the page and the network task could be given the same memory, and a page could
+stay blank.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/cores-dark.svg">
