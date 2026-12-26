@@ -7,6 +7,10 @@ are in riscos-unixlib-web's changelog.
 
 ## 26 December 2026
 
+- **0.0.0.415** Fixed: a page, and every tab sharing its task, stopped when there was
+  no room left to compile a WebAssembly function, or when two threads started the
+  same function at once. Dead code is freed first; if there's still no room the page
+  gets an "Out of memory" error.
 - **0.0.0.414** Threads in WebAssembly, for pages that ask to be isolated
   (`SharedArrayBuffer`). Shared memory is claimed as it grows, up to 512 MB.
 - **0.0.0.413** WebKitGTK 2.54.6, from 2.54.3. It brings upstream's security fixes
