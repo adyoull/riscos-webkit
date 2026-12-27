@@ -8,6 +8,14 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 27 December 2026
 
+- **0.0.0.428** Faults found by outside reviews of the patch and checked against the
+  code. WebAssembly: `ref.i31` gave a wrong value, `throw_ref` of null could go
+  unnoticed. A saved password with accents was filled in wrongly. The video overlay's
+  link to the browser task could be freed while the decoder used it, and the decoder
+  and the page could stop it at once. The limit of 8 MB of sound ready (0.0.0.425)
+  didn't apply; the watch on a tab's memory (0.0.0.425) could wait minutes when it was
+  nearly full. WebAssembly's floor, ceil, trunc and nearest are single instructions on
+  a Pi 4. Captions are blended into the video 8 pixels at a time (ARMX6).
 - **0.0.0.427** A YouTube tab uses about 45 MB less: work buffers of the JavaScript
   compiler that one very large function had made big were kept while the tab was
   open. A site may hold 32 MB of video ready (64 in 0.0.0.425).
