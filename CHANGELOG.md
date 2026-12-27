@@ -8,6 +8,12 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 27 December 2026
 
+- **0.0.0.435** Less memory for each tab again. Threads on the worker cores had 1 MB of
+  stack each, all of it real memory, and a page's main thread 8 MB; YouTube used 126 KB
+  of that and no more than 42 KB of any other. Skia's painting threads and the
+  collector's helpers have 256 KB now, the compositor, picture decoders and filters
+  512 KB, the main thread 2 MB. With a task for each tab, JavaScript fills 64 MB before
+  its first collection, not 128. 0.0.0.433 and 0.0.0.434 were test builds.
 - **0.0.0.432** About 17 MB less for each tab: a thread's store of freed blocks
   fills slowly, not half of it at once (UnixLib 5.0.3.19-web87). 0.0.0.431 was a
   test build.
