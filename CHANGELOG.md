@@ -8,6 +8,9 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 27 December 2026
 
+- **0.0.0.417** Fixed: 64-bit shifts and rotates in WebAssembly could give a wrong
+  answer on 32-bit, when the result was given its operand's registers the other way
+  round.
 - **0.0.0.416** https://rpcemu.m-h.org.uk/ gets past Qt's check for WebGL, which it
   doesn't use.
 
