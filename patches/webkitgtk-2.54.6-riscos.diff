@@ -426,7 +426,7 @@ index 63fdfb78..c037fb7b 100644
      return codeRef;
  }
 diff --git a/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h b/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h
-index d764ed66..dd7645b6 100644
+index d764ed66..954f3a0f 100644
 --- a/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h
 +++ b/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h
 @@ -38,6 +38,12 @@
@@ -451,7 +451,23 @@ index d764ed66..dd7645b6 100644
      // FIXME: Add more of div flavors.
      void div32(RegisterID left, RegisterID right, RegisterID dest)
      {
-@@ -1307,6 +1313,16 @@ public:
+@@ -914,6 +920,15 @@ public:
+ 
+     void sub32(RegisterID left, TrustedImm32 right, RegisterID dest)
+     {
++        // riscos: as add32: Thumb-2's sub can only write sp if it reads sp too.
++        // (2.54.5's wasmToJS puts sp back from the frame pointer with this)
++        if (dest == ARMRegisters::sp && left != dest) {
++            RegisterID scratch = getCachedAddressTempRegisterIDAndInvalidate();
++            sub32(left, right, scratch);
++            move(scratch, dest);
++            return;
++        }
++
+         ARMThumbImmediate armImm = ARMThumbImmediate::makeUInt12OrEncodedImm(right.m_value);
+         if (armImm.isValid())
+             m_assembler.sub(dest, left, armImm);
+@@ -1307,6 +1322,16 @@ public:
          load16(setupArmAddress(AbsoluteAddress(address), dest), dest);
      }
  
@@ -468,7 +484,7 @@ index d764ed66..dd7645b6 100644
      void load16(BaseIndex address, RegisterID dest)
      {
          m_assembler.ldrh(dest, makeBaseIndexBase(address), address.index, address.scale);
-@@ -1880,7 +1896,13 @@ public:
+@@ -1880,7 +1905,13 @@ public:
  
      // Floating-point operations:
  
@@ -482,7 +498,7 @@ index d764ed66..dd7645b6 100644
      static bool supportsFloat16() { return false; }
  
      void loadDouble(Address address, FPRegisterID dest)
-@@ -1917,18 +1939,34 @@ public:
+@@ -1917,18 +1948,34 @@ public:
  
      void loadDouble(BaseIndex address, FPRegisterID dest)
      {
@@ -517,7 +533,7 @@ index d764ed66..dd7645b6 100644
          cachedAddressTempRegister().invalidate();
          loadFloat(Address(addressTempRegister, address.offset), dest);
      }
-@@ -2027,18 +2065,34 @@ public:
+@@ -2027,18 +2074,34 @@ public:
  
      void storeDouble(FPRegisterID src, BaseIndex address)
      {
@@ -552,7 +568,7 @@ index d764ed66..dd7645b6 100644
          cachedAddressTempRegister().invalidate();
          storeFloat(src, Address(addressTempRegister, address.offset));
      }
-@@ -2177,59 +2231,131 @@ public:
+@@ -2177,59 +2240,131 @@ public:
          m_assembler.vneg(dest, src);
      }
  
@@ -684,7 +700,7 @@ index d764ed66..dd7645b6 100644
  
      // this is provided (unlike the other rounding instructions) since it is
      // used in a more limited fashion (for Uint8ClampedArray)--its range is
-@@ -4102,7 +4228,7 @@ public:
+@@ -4102,7 +4237,7 @@ public:
      template<PtrTag tag>
      static void revertJumpReplacementToBranchPtrWithPatch(CodeLocationLabel<tag> instructionStart, RegisterID rd, void* initialValue)
      {
@@ -694,10 +710,10 @@ index d764ed66..dd7645b6 100644
  #else
          UNUSED_PARAM(rd);
 diff --git a/Source/JavaScriptCore/b3/B3LowerToAir.cpp b/Source/JavaScriptCore/b3/B3LowerToAir.cpp
-index e607971f..40c816c3 100644
+index 4e160a8c..28e64d1a 100644
 --- a/Source/JavaScriptCore/b3/B3LowerToAir.cpp
 +++ b/Source/JavaScriptCore/b3/B3LowerToAir.cpp
-@@ -6869,6 +6869,13 @@ IGNORE_RETURN_TYPE_WARNINGS_END
+@@ -6871,6 +6871,13 @@ IGNORE_RETURN_TYPE_WARNINGS_END
  
  WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
  
@@ -2345,10 +2361,22 @@ index cf786489..15d791ef 100644
  #if __has_include(<libproc.h>)
      // Let the kernel kill us when OOM
 diff --git a/Source/JavaScriptCore/llint/InPlaceInterpreter.asm b/Source/JavaScriptCore/llint/InPlaceInterpreter.asm
-index 41ae874f..7bc6913b 100644
+index 49416275..ca18cf0b 100644
 --- a/Source/JavaScriptCore/llint/InPlaceInterpreter.asm
 +++ b/Source/JavaScriptCore/llint/InPlaceInterpreter.asm
-@@ -1647,6 +1647,18 @@ defineWasmBuiltinTrampoline(jsstring, equals, a2)
+@@ -561,7 +561,10 @@ end
+ 
+ .continue:
+     if ARMv7
+-        break # FIXME: ipint support.
++        # riscos (0.0.0.415): there's no interpreter to go on with here, so a function
++        # that can't be compiled (no room left for compiled code) is an error the page
++        # can see. It was "break", which ended the task and every tab in it.
++        handleDebuggerTrapIfNeededAndThrowWasmTrap(OutOfMemory)
+     end # ARMv7
+ end # WEBASSEMBLY_BBQJIT
+ end
+@@ -1656,6 +1659,18 @@ defineWasmBuiltinTrampoline(jsstring, equals, a2)
  # (externref, externref, wasmInstance) -> i32
  defineWasmBuiltinTrampoline(jsstring, compare, a2)
  
@@ -2367,7 +2395,7 @@ index 41ae874f..7bc6913b 100644
  # Low-level logic for JSPI
  
  # Move $sp down enough to reserve at least this many bytes,
-@@ -1718,7 +1730,7 @@ end
+@@ -1727,7 +1742,7 @@ end
  # Copy into the VM the values saved in VM entry record and set stack overflow flag in the context.
  # a0 must point to PinballHandlerContext; cfr must point to the sentinel frame.
  macro restoreSentinelVMEntryRecordAndReturnWithStackOverflow()
@@ -2376,7 +2404,7 @@ index 41ae874f..7bc6913b 100644
      loadp VMEntryRecord::m_vm[sp], ws0
      loadp VMEntryRecord::m_prevTopCallFrame[sp], ws1
      storep ws1, VM::topCallFrame[ws0]
-@@ -1930,7 +1942,7 @@ _pinballHandlerFulfillFunction:
+@@ -1939,7 +1954,7 @@ _pinballHandlerFulfillFunction:
      # Construct the sentinel and make it a VM entry frame.
      # The sentinel must be right below the PinballHandlerContext allocated by the caller.
      functionPrologue()
@@ -2385,7 +2413,7 @@ index 41ae874f..7bc6913b 100644
      populateSentinelVMEntryRecord(a0, ws0, ws1)
  
      prepareImplantationCall(ws0, .jspi_execute_evacuated_slice_stack_overflow) # moves sp further down to allocate space for implanted frames, loads a1-a2
-@@ -1981,7 +1993,7 @@ if X86_64
+@@ -1990,7 +2005,7 @@ if X86_64
  end
      storeAllArgumentRegisters(ws1)
  
@@ -2394,7 +2422,7 @@ index 41ae874f..7bc6913b 100644
      loadp VMEntryRecord::m_vm[sp], t0
      loadp VMEntryRecord::m_prevTopCallFrame[sp], t1
      storep t1, VM::topCallFrame[t0]
-@@ -2049,7 +2061,7 @@ _pinballHandlerRejectFunction:
+@@ -2058,7 +2073,7 @@ _pinballHandlerRejectFunction:
  #
  .jspi_unwind_current_slice:
      functionPrologue()
@@ -2403,7 +2431,7 @@ index 41ae874f..7bc6913b 100644
      populateSentinelVMEntryRecord(a0, ws0, ws1)
  
      prepareImplantationCall(ws0, .jspi_unwind_current_slice_stack_overflow) # moves sp further down to allocate space for implanted frames, loads a1-a2
-@@ -2087,6 +2099,8 @@ _pinballHandlerRejectFunction:
+@@ -2096,6 +2111,8 @@ _pinballHandlerRejectFunction:
  
  if JSVALUE64 and (ARM64 or ARM64E or X86_64)
      include InPlaceInterpreter64
@@ -6648,6 +6676,102 @@ index ab6dc1e8..b532143d 100644
  
      static void verifyLayout();
  };
+diff --git a/Source/JavaScriptCore/runtime/ArrayBuffer.cpp b/Source/JavaScriptCore/runtime/ArrayBuffer.cpp
+index 3f87fe0d..85e4a9f8 100644
+--- a/Source/JavaScriptCore/runtime/ArrayBuffer.cpp
++++ b/Source/JavaScriptCore/runtime/ArrayBuffer.cpp
+@@ -134,9 +134,18 @@ static RefPtr<BufferMemoryHandle> tryAllocateResizableMemory(VM* vm, size_t size
+         return nullptr;
+     }
+ 
++#if OS(RISCOS)
++    // riscos: the rest is only reserved already (tryAllocateGrowableBoundsCheckingMemory)
++    if (!OSAllocator::tryProtect(slowMemory, initialBytes, true, true)) {
++        BufferMemoryManager::singleton().freeGrowableBoundsCheckingMemory(slowMemory, maximumBytes);
++        BufferMemoryManager::singleton().freePhysicalBytes(initialBytes);
++        return nullptr;
++    }
++#else
+     constexpr bool readable = false;
+     constexpr bool writable = false;
+     OSAllocator::protect(slowMemory + initialBytes, maximumBytes - initialBytes, readable, writable);
++#endif
+     return adoptRef(*new BufferMemoryHandle(slowMemory, initialBytes, maximumBytes, PageCount::fromBytes(initialBytes), PageCount::fromBytes(maximumBytes), MemorySharingMode::Shared, MemoryMode::BoundsChecking));
+ }
+ 
+@@ -701,7 +710,15 @@ Expected<int64_t, GrowFailReason> SharedArrayBufferContents::grow(const Abstract
+         dataLogLnIf(ArrayBufferInternal::verbose, "Marking memory's ", RawPointer(memory), " as read+write in range [", RawPointer(startAddress), ", ", RawPointer(startAddress + extraBytes), ")");
+         constexpr bool readable = true;
+         constexpr bool writable = true;
++#if OS(RISCOS)
++        // riscos: this claims the memory, so it can fail
++        if (!OSAllocator::tryProtect(startAddress, extraBytes, readable, writable)) {
++            BufferMemoryManager::singleton().freePhysicalBytes(extraBytes);
++            return makeUnexpected(GrowFailReason::OutOfMemory);
++        }
++#else
+         OSAllocator::protect(startAddress, extraBytes, readable, writable);
++#endif
+         memoryHandle->updateSize(desiredSize);
+     }
+ 
+diff --git a/Source/JavaScriptCore/runtime/BufferMemoryHandle.cpp b/Source/JavaScriptCore/runtime/BufferMemoryHandle.cpp
+index 1dc2caae..1f4d4d5c 100644
+--- a/Source/JavaScriptCore/runtime/BufferMemoryHandle.cpp
++++ b/Source/JavaScriptCore/runtime/BufferMemoryHandle.cpp
+@@ -31,6 +31,9 @@
+ #include "WasmFaultSignalHandler.h"
+ #include <cstring>
+ #include <mutex>
++#if OS(RISCOS)
++#include <sys/mman.h>
++#endif
+ #include <wtf/DataLog.h>
+ #include <wtf/FastMalloc.h>
+ #include <wtf/Lock.h>
+@@ -112,7 +115,18 @@ BufferMemoryResult BufferMemoryManager::tryAllocateGrowableBoundsCheckingMemory(
+ {
+     BufferMemoryResult result = [&] {
+         Locker locker { m_lock };
++#if OS(RISCOS)
++        // riscos (0.0.0.414): only addresses. Memory made read/write is all
++        // claimed at once here (there's no swap, and no claiming a page as it's
++        // touched), and this is as big as the memory may ever grow. The caller
++        // claims what it starts with (OSAllocator::tryProtect), and growing it
++        // claims the rest. Zero when claimed.
++        void* result = mappedCapacity ? mmap(nullptr, mappedCapacity, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0) : MAP_FAILED;
++        if (result == MAP_FAILED)
++            result = nullptr;
++#else
+         void* result = Gigacage::tryAllocateZeroedVirtualPages(Gigacage::Primitive, mappedCapacity);
++#endif
+         if (!result)
+             return BufferMemoryResult(nullptr, BufferMemoryResult::Kind::SyncTryToReclaimMemory);
+ 
+@@ -130,7 +144,11 @@ void BufferMemoryManager::freeGrowableBoundsCheckingMemory(void* basePtr, size_t
+ {
+     {
+         Locker locker { m_lock };
++#if OS(RISCOS)
++        munmap(basePtr, mappedCapacity);
++#else
+         Gigacage::freeVirtualPages(Gigacage::Primitive, basePtr, mappedCapacity);
++#endif
+         m_growableBoundsCheckingMemories.erase(std::make_pair(std::bit_cast<uintptr_t>(basePtr), mappedCapacity));
+     }
+ 
+@@ -273,9 +291,11 @@ BufferMemoryHandle::~BufferMemoryHandle()
+                     ASSERT(!m_size);
+                     return;
+                 }
++#if !OS(RISCOS) // (that would claim all of it, only to give it back)
+                 constexpr bool readable = true;
+                 constexpr bool writable = true;
+                 OSAllocator::protect(memory, m_mappedCapacity, readable, writable);
++#endif
+                 BufferMemoryManager::singleton().freeGrowableBoundsCheckingMemory(memory, m_mappedCapacity);
+                 break;
+             }
 diff --git a/Source/JavaScriptCore/runtime/JSCBytecodeCacheVersion.cpp b/Source/JavaScriptCore/runtime/JSCBytecodeCacheVersion.cpp
 index 26e825ac..da1ac3c2 100644
 --- a/Source/JavaScriptCore/runtime/JSCBytecodeCacheVersion.cpp
@@ -7147,7 +7271,7 @@ index 30507f47..a7720051 100644
      \
      v(Unsigned, repatchCountForCoolDown, 8, Normal, nullptr) \
 diff --git a/Source/JavaScriptCore/runtime/RegExp.cpp b/Source/JavaScriptCore/runtime/RegExp.cpp
-index 343724f3..ea95aa3f 100644
+index 343724f3..e31f0bf7 100644
 --- a/Source/JavaScriptCore/runtime/RegExp.cpp
 +++ b/Source/JavaScriptCore/runtime/RegExp.cpp
 @@ -26,6 +26,9 @@
@@ -7160,7 +7284,7 @@ index 343724f3..ea95aa3f 100644
  #include "YarrJIT.h"
  #include <wtf/Assertions.h>
  #include <wtf/Atomics.h>
-@@ -295,6 +298,62 @@ void RegExp::byteCodeCompileIfNecessary(VM* vm)
+@@ -295,6 +298,61 @@ void RegExp::byteCodeCompileIfNecessary(VM* vm)
      }
  }
  
@@ -7214,7 +7338,6 @@ index 343724f3..ea95aa3f 100644
 +    case Yarr::JITFailureReason::ParenthesisNestedTooDeep: return "parentheses too deep";
 +    case Yarr::JITFailureReason::ExecutableMemoryAllocationFailure: return "no executable memory";
 +    case Yarr::JITFailureReason::OffsetTooLarge: return "offset too large";
-+    case Yarr::JITFailureReason::GeneratedCodeSizeTooLarge: return "code too large";
 +    }
 +    return "?";
 +}
@@ -7223,7 +7346,7 @@ index 343724f3..ea95aa3f 100644
  void RegExp::compile(VM* vm, Yarr::CharSize charSize, std::optional<StringView> sampleString)
  {
      Locker locker { cellLock() };
-@@ -322,10 +381,20 @@ void RegExp::compile(VM* vm, Yarr::CharSize charSize, std::optional<StringView>
+@@ -322,10 +380,20 @@ void RegExp::compile(VM* vm, Yarr::CharSize charSize, std::optional<StringView>
          auto& jitCode = ensureRegExpJITCode();
          Yarr::jitCompile(pattern, m_patternString, charSize, sampleString, vm, jitCode, Yarr::ExecutionMode::IncludeSubpatterns);
          if (!jitCode.failureReason()) {
@@ -7244,7 +7367,7 @@ index 343724f3..ea95aa3f 100644
  #else
      UNUSED_PARAM(charSize);
      UNUSED_PARAM(sampleString);
-@@ -389,10 +458,20 @@ void RegExp::compileMatchOnly(VM* vm, Yarr::CharSize charSize, std::optional<Str
+@@ -389,10 +457,20 @@ void RegExp::compileMatchOnly(VM* vm, Yarr::CharSize charSize, std::optional<Str
          auto& jitCode = ensureRegExpJITCode();
          Yarr::jitCompile(pattern, m_patternString, charSize, sampleString, vm, jitCode, Yarr::ExecutionMode::MatchOnly);
          if (!jitCode.failureReason()) {
@@ -7353,7 +7476,7 @@ index 368d4380..baadd68f 100644
      set(testapi_SOURCES
          ../API/tests/CompareAndSwapTest.cpp
 diff --git a/Source/JavaScriptCore/wasm/WasmBBQJIT.cpp b/Source/JavaScriptCore/wasm/WasmBBQJIT.cpp
-index cdbaa89f..46f0dafc 100644
+index f816493f..60022d9a 100644
 --- a/Source/JavaScriptCore/wasm/WasmBBQJIT.cpp
 +++ b/Source/JavaScriptCore/wasm/WasmBBQJIT.cpp
 @@ -25,6 +25,7 @@
@@ -7364,7 +7487,7 @@ index cdbaa89f..46f0dafc 100644
  #include "WasmBBQJIT64.h"
  
  #if ENABLE(WEBASSEMBLY_BBQJIT)
-@@ -1115,6 +1116,12 @@ Address BBQJIT::materializePointer(Location pointerLocation, uint32_t uoffset)
+@@ -1120,6 +1121,12 @@ Address BBQJIT::materializePointer(Location pointerLocation, uint32_t uoffset)
  {
      Vector<Value, 8> arguments = { instanceValue(), delta, Value::fromI32(memoryIndex) };
      result = topValue(m_info.memory(memoryIndex).addressType().asWasmTypeKind());
@@ -7377,7 +7500,7 @@ index cdbaa89f..46f0dafc 100644
      emitCCall(&operationGrowMemory, arguments, result);
      restoreWebAssemblyGlobalState();
  
-@@ -1168,6 +1175,11 @@ Address BBQJIT::materializePointer(Location pointerLocation, uint32_t uoffset)
+@@ -1173,6 +1180,11 @@ Address BBQJIT::materializePointer(Location pointerLocation, uint32_t uoffset)
          dstAddress, targetValue, count, Value::fromI32(memoryIndex)
      };
      Value shouldThrow = topValue(TypeKind::I32);
@@ -7389,7 +7512,7 @@ index cdbaa89f..46f0dafc 100644
      emitCCall(&operationWasmMemoryFill, arguments, shouldThrow);
      Location shouldThrowLocation = loadIfNecessary(shouldThrow);
  
-@@ -1215,6 +1227,11 @@ Address BBQJIT::materializePointer(Location pointerLocation, uint32_t uoffset)
+@@ -1220,6 +1232,11 @@ Address BBQJIT::materializePointer(Location pointerLocation, uint32_t uoffset)
          dstAddress, srcAddress, count, Value::fromI32(dstMemoryIndex), Value::fromI32(srcMemoryIndex)
      };
      Value shouldThrow = topValue(TypeKind::I32);
@@ -7401,7 +7524,7 @@ index cdbaa89f..46f0dafc 100644
      emitCCall(&operationWasmMemoryCopy, arguments, shouldThrow);
      Location shouldThrowLocation = loadIfNecessary(shouldThrow);
  
-@@ -1246,6 +1263,11 @@ Address BBQJIT::materializePointer(Location pointerLocation, uint32_t uoffset)
+@@ -1251,6 +1268,11 @@ Address BBQJIT::materializePointer(Location pointerLocation, uint32_t uoffset)
          dstAddress, srcAddress, length, Value::fromI32(memoryIndex)
      };
      Value shouldThrow = topValue(TypeKind::I32);
@@ -7413,7 +7536,7 @@ index cdbaa89f..46f0dafc 100644
      emitCCall(&operationWasmMemoryInit, arguments, shouldThrow);
      Location shouldThrowLocation = loadIfNecessary(shouldThrow);
  
-@@ -1361,6 +1383,15 @@ Address BBQJIT::materializePointer(Location pointerLocation, uint32_t uoffset)
+@@ -1366,6 +1388,15 @@ Address BBQJIT::materializePointer(Location pointerLocation, uint32_t uoffset)
      };
  
      result = topValue(TypeKind::I32);
@@ -7429,7 +7552,7 @@ index cdbaa89f..46f0dafc 100644
      if (op == ExtAtomicOpType::MemoryAtomicWait32)
          emitCCall(&operationMemoryAtomicWait32, arguments, result);
      else
-@@ -1383,6 +1414,11 @@ Address BBQJIT::materializePointer(Location pointerLocation, uint32_t uoffset)
+@@ -1388,6 +1419,11 @@ Address BBQJIT::materializePointer(Location pointerLocation, uint32_t uoffset)
          Value::fromI32(memoryIndex)
      };
      result = topValue(TypeKind::I32);
@@ -7441,7 +7564,7 @@ index cdbaa89f..46f0dafc 100644
      emitCCall(&operationMemoryAtomicNotify, arguments, result);
      Location resultLocation = loadIfNecessary(result);
  
-@@ -1902,6 +1938,29 @@ void BBQJIT::pushArrayNewFromSegment(ArraySegmentOperation operation, TypeSignat
+@@ -1907,6 +1943,29 @@ void BBQJIT::pushArrayNewFromSegment(ArraySegmentOperation operation, TypeSignat
          LOG_INDENT();
  
          TypeKind type = lhs.type();
@@ -7471,7 +7594,7 @@ index cdbaa89f..46f0dafc 100644
          if (!lhs.isConst() && !rhs.isConst() && type != TypeKind::V128) {
              consume(condition);
              if (type == TypeKind::F32 || type == TypeKind::F64)
-@@ -4455,7 +4514,7 @@ void BBQJIT::emitTailCall(FunctionSpaceIndex functionIndexSpace, const RTT& sign
+@@ -4458,7 +4517,7 @@ void BBQJIT::emitTailCall(FunctionSpaceIndex functionIndexSpace, const RTT& sign
              if (!arguments[i].value().isConst()) {
                  Location loc = locationOf(arguments[i]);
                  if (loc.isStack())
@@ -7480,7 +7603,7 @@ index cdbaa89f..46f0dafc 100644
              }
          }
          Checked<int32_t> topSourceOffsetFromFP = static_cast<int32_t>(roundUpToMultipleOf<stackAlignmentBytes()>(topSource));
-@@ -4712,7 +4771,7 @@ void BBQJIT::emitIndirectTailCall(const char* opcode, const Value& callee, GPRRe
+@@ -4715,7 +4774,7 @@ void BBQJIT::emitIndirectTailCall(const char* opcode, const Value& callee, GPRRe
              if (!arguments[i].value().isConst()) {
                  Location loc = locationOf(arguments[i]);
                  if (loc.isStack())
@@ -7489,7 +7612,7 @@ index cdbaa89f..46f0dafc 100644
              }
          }
          Checked<int32_t> topSourceOffsetFromFP = static_cast<int32_t>(roundUpToMultipleOf<stackAlignmentBytes()>(topSource));
-@@ -5237,6 +5296,12 @@ static MacroAssembler::Jump emitBranchI64(CCallHelpers& jit, MacroAssembler::Rel
+@@ -5240,6 +5299,12 @@ static MacroAssembler::Jump emitBranchI64(CCallHelpers& jit, MacroAssembler::Rel
          return jit.branch64(MacroAssembler::commute(condition), rightLocation.asGPR(), MacroAssembler::Imm64(left.asI64()));
      return jit.branch64(condition, leftLocation.asGPR(), rightLocation.asGPR());
  #else
@@ -7502,7 +7625,7 @@ index cdbaa89f..46f0dafc 100644
      if (right.isConst())
          return jit.branch64(condition, leftLocation.asGPRhi(), leftLocation.asGPRlo(), MacroAssembler::TrustedImm64(right.asI64()));
      if (left.isConst())
-@@ -5563,6 +5628,69 @@ void BBQJIT::emitShuffle(Vector<Value, N, OverflowHandler>& srcVector, Vector<Lo
+@@ -5570,6 +5635,69 @@ void BBQJIT::emitShuffle(Vector<Value, N, OverflowHandler>& srcVector, Vector<Lo
          return;
      }
  
@@ -7572,7 +7695,7 @@ index cdbaa89f..46f0dafc 100644
      // For multi-value return, a parallel move might be necessary. This is comparatively complex
      // and slow, so we limit it to this slow path.
      Vector<ShuffleStatus, N, OverflowHandler> statusVector(FillWith { }, srcVector.size(), ShuffleStatus::ToMove);
-@@ -5605,6 +5733,13 @@ Location BBQJIT::allocateWithHint(Value value, Location hint)
+@@ -5612,6 +5740,13 @@ Location BBQJIT::allocateWithHint(Value value, Location hint)
      if (value.isPinned())
          return value.asPinned();
  
@@ -7586,7 +7709,7 @@ index cdbaa89f..46f0dafc 100644
      Location result;
      if (value.isFloat())
          result = Location::fromFPR(m_fprAllocator.allocate(*this, RegisterBinding::fromValue(value), nextLRUKey(), hint.isFPR() ? hint.asFPR() : InvalidFPRReg));
-@@ -5660,6 +5795,10 @@ Location BBQJIT::loadIfNecessary(Value value)
+@@ -5667,6 +5802,10 @@ Location BBQJIT::loadIfNecessary(Value value)
      if (Options::verboseBBQJITAllocation()) [[unlikely]]
          dataLogLn("BBQ\tLoading value ", value, " if necessary");
      Location loc = locationOf(value);
@@ -12735,6 +12858,75 @@ index 9bfe0b47..93933af9 100644
          default:
              break;
          }
+diff --git a/Source/JavaScriptCore/wasm/WasmIPIntSlowPaths.cpp b/Source/JavaScriptCore/wasm/WasmIPIntSlowPaths.cpp
+index b006db51..78ae4a25 100644
+--- a/Source/JavaScriptCore/wasm/WasmIPIntSlowPaths.cpp
++++ b/Source/JavaScriptCore/wasm/WasmIPIntSlowPaths.cpp
+@@ -209,6 +209,64 @@ static inline RefPtr<Wasm::JITCallee> jitCompileAndSetHeuristics(Wasm::IPIntCall
+         return replacement;
+     }
+ 
++#if CPU(ADDRESS32)
++    if (!Options::useWasmIPInt()) {
++        // riscos (0.0.0.415): 32-bit has no interpreter to carry on with, so this
++        // must come back with code wherever it can. Two cases gave none, and the
++        // caller then ended the task:
++        // - another thread is compiling this function (threads share a module, and
++        //   start in the same functions): wait for it;
++        // - no room for compiled code: free what dead code holds, and try again.
++        //   If that fails too it's an "Out of memory" error in the page, and the
++        //   next call tries again, as there may be room by then.
++        bool collected = false;
++        while (true) {
++            bool compileHere = false;
++            bool compiling = false;
++            bool outOfMemory = false;
++            {
++                Locker locker { tierUpCounter.m_lock };
++                switch (tierUpCounter.compilationStatus(memoryMode)) {
++                case Wasm::IPIntTierUpCounter::CompilationStatus::Failed:
++                    if (tierUpCounter.compilationError(memoryMode) != Wasm::CompilationError::OutOfMemory)
++                        return nullptr;
++                    [[fallthrough]];
++                case Wasm::IPIntTierUpCounter::CompilationStatus::NotCompiled:
++                    compileHere = true;
++                    tierUpCounter.setCompilationStatus(memoryMode, Wasm::IPIntTierUpCounter::CompilationStatus::Compiling);
++                    break;
++                case Wasm::IPIntTierUpCounter::CompilationStatus::Compiling:
++                    compiling = true;
++                    break;
++                case Wasm::IPIntTierUpCounter::CompilationStatus::Compiled:
++                    break;
++                }
++            }
++            if (compiling) {
++                WTF::sleep(1_ms);
++                continue;
++            }
++            if (compileHere) {
++                auto plan = Wasm::BBQPlan::create(instance->vm(), const_cast<Wasm::ModuleInformation&>(moduleInformation), functionIndex, Ref { callee }, Ref { instance->module() }, Ref(*instance->calleeGroup()), Wasm::Plan::dontFinalize());
++                Wasm::ensureWorklist().enqueue(plan.get());
++                plan->waitForCompletion();
++                Locker locker { tierUpCounter.m_lock };
++                outOfMemory = tierUpCounter.compilationStatus(memoryMode) == Wasm::IPIntTierUpCounter::CompilationStatus::Failed
++                    && tierUpCounter.compilationError(memoryMode) == Wasm::CompilationError::OutOfMemory;
++            }
++            if (outOfMemory && !collected) {
++                collected = true;
++                WasmSlowPathWithoutCallFrameTracer tracer(instance->vm());
++                instance->vm().heap.collectNow(Sync, CollectionScope::Full);
++                continue;
++            }
++            if (outOfMemory)
++                dataLogLn("WebAssembly: no room left for compiled code");
++            return getReplacement();
++        }
++    }
++#endif
++
+     bool compile = false;
+     {
+         Locker locker { tierUpCounter.m_lock };
 diff --git a/Source/JavaScriptCore/wasm/WasmIRGeneratorHelpers.h b/Source/JavaScriptCore/wasm/WasmIRGeneratorHelpers.h
 index 4692cb89..a870eeac 100644
 --- a/Source/JavaScriptCore/wasm/WasmIRGeneratorHelpers.h
@@ -12821,6 +13013,65 @@ index 4692cb89..a870eeac 100644
  }
  
  } } // namespace JSC::Wasm
+diff --git a/Source/JavaScriptCore/wasm/WasmMemory.cpp b/Source/JavaScriptCore/wasm/WasmMemory.cpp
+index 5c0d4d9f..ac84a8b9 100644
+--- a/Source/JavaScriptCore/wasm/WasmMemory.cpp
++++ b/Source/JavaScriptCore/wasm/WasmMemory.cpp
+@@ -218,24 +218,51 @@ RefPtr<Memory> Memory::tryCreate(VM& vm, PageCount initial, PageCount maximum, M
+     }
+     case MemorySharingMode::Shared: {
+         char* slowMemory = nullptr;
++#if CPU(ADDRESS32)
++        // riscos (0.0.0.414): threaded programs usually ask to be able to grow to
++        // 2 or 4 GB (Emscripten's setting), which a 32-bit machine hasn't got the
++        // addresses for; 4 GB was even 0 as a size_t. The memory can grow as far
++        // as is reserved here, and a program is told if it asks for more, as it
++        // is when memory runs out. (RISC OS's programs share these addresses.)
++        uint64_t reservedBytes = 0;
++        for (uint64_t limit : { 512 * MB, 384 * MB, 256 * MB, 192 * MB, 128 * MB, 64 * MB, 0 * MB }) {
++            uint64_t bytes = std::max(initialBytes, std::min<uint64_t>(maximumBytes, limit));
++            if (bytes == reservedBytes)
++                continue;
++            reservedBytes = bytes;
++            slowMemory = std::bit_cast<char*>(BufferMemoryManager::singleton().tryAllocateGrowableBoundsCheckingMemory(static_cast<size_t>(bytes)).basePtr);
++            if (slowMemory)
++                break;
++        }
++#else
++        const uint64_t reservedBytes = maximumBytes;
+         tryAllocate(vm,
+             [&] () -> BufferMemoryResult::Kind {
+                 auto result = BufferMemoryManager::singleton().tryAllocateGrowableBoundsCheckingMemory(maximumBytes);
+                 slowMemory = std::bit_cast<char*>(result.basePtr);
+                 return result.kind;
+             });
++#endif
+         if (!slowMemory) {
+             BufferMemoryManager::singleton().freePhysicalBytes(initialBytes);
+             return nullptr;
+         }
+ 
++#if OS(RISCOS)
++        if (initialBytes && !OSAllocator::tryProtect(slowMemory, initialBytes, true, true)) {
++            BufferMemoryManager::singleton().freeGrowableBoundsCheckingMemory(slowMemory, reservedBytes);
++            BufferMemoryManager::singleton().freePhysicalBytes(initialBytes);
++            return nullptr;
++        }
++#else
+         constexpr bool readable = false;
+         constexpr bool writable = false;
+-        OSAllocator::protect(slowMemory + initialBytes, maximumBytes - initialBytes, readable, writable);
++        OSAllocator::protect(slowMemory + initialBytes, reservedBytes - initialBytes, readable, writable);
++#endif
+ 
+-        auto handle = adoptRef(*new BufferMemoryHandle(slowMemory, initialBytes, maximumBytes, initial, maximum, MemorySharingMode::Shared, MemoryMode::BoundsChecking));
++        auto handle = adoptRef(*new BufferMemoryHandle(slowMemory, initialBytes, reservedBytes, initial, maximum, MemorySharingMode::Shared, MemoryMode::BoundsChecking));
+         auto span = handle->mutableSpan();
+-        auto content = SharedArrayBufferContents::create(span, maximumBytes, WTF::move(handle), nullptr, SharedArrayBufferContents::Mode::WebAssembly);
++        auto content = SharedArrayBufferContents::create(span, reservedBytes, WTF::move(handle), nullptr, SharedArrayBufferContents::Mode::WebAssembly);
+         return Memory::create(WTF::move(content), addressType, WTF::move(growSuccessCallback));
+     }
+     }
 diff --git a/Source/JavaScriptCore/wasm/WasmOperations.cpp b/Source/JavaScriptCore/wasm/WasmOperations.cpp
 index 2034d2ca..e84523e9 100644
 --- a/Source/JavaScriptCore/wasm/WasmOperations.cpp
@@ -12972,10 +13223,22 @@ index 316febea..3624dd2e 100644
  MacroAssemblerCodeRef<JITThunkPtrTag> crashDueToOMGStackOverflowGenerator(const AbstractLocker&);
  #if ENABLE(WEBASSEMBLY_BBQJIT)
 diff --git a/Source/JavaScriptCore/wasm/js/JSWebAssemblyInstance.h b/Source/JavaScriptCore/wasm/js/JSWebAssemblyInstance.h
-index 1ca722ca..d165cfeb 100644
+index 1ca722ca..fb02f8bb 100644
 --- a/Source/JavaScriptCore/wasm/js/JSWebAssemblyInstance.h
 +++ b/Source/JavaScriptCore/wasm/js/JSWebAssemblyInstance.h
-@@ -217,7 +217,7 @@ public:
+@@ -107,7 +107,11 @@ public:
+     {
+         cachedMemoryBaseSizePairs()[i] = {
+             m_memories[i]->basePointer(),
++#if CPU(ARM)
++            m_memories[i]->memory().size() // riscos: as updateCachedMemories below. A shared memory's capacity is what it may grow to, not all there
++#else
+             m_memories[i]->mappedCapacity()
++#endif
+         };
+     }
+ 
+@@ -217,7 +221,7 @@ public:
                  cachedMemoryBaseSizePairs()[i] = {
                      m_memories[i]->basePointer(),
  #if CPU(ARM)
@@ -13031,7 +13294,7 @@ index efad5309..1305d9a2 100644
  
          JSRegExpResult result = matchDisjunction(pattern->m_body.get(), context, /* btrack= */ false);
 diff --git a/Source/JavaScriptCore/yarr/YarrJIT.cpp b/Source/JavaScriptCore/yarr/YarrJIT.cpp
-index fbaab7df..4d5e0854 100644
+index cca90200..25141755 100644
 --- a/Source/JavaScriptCore/yarr/YarrJIT.cpp
 +++ b/Source/JavaScriptCore/yarr/YarrJIT.cpp
 @@ -53,7 +53,62 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -13375,7 +13638,7 @@ index fbaab7df..4d5e0854 100644
              m_jit.and32(surrogateTagMask, character);
              m_jit.compare32(MacroAssembler::Equal, character, surrogatePairTags, character);
              m_jit.add32(MacroAssembler::TrustedImm32(1), character);
-@@ -3859,6 +4062,9 @@ class YarrGenerator final : public YarrJITInfo {
+@@ -3861,6 +4064,9 @@ class YarrGenerator final : public YarrJITInfo {
                  // We will reenter after the check, and assume the input position to have been
                  // set as appropriate to this alternative.
                  defineReentryLabel(op);
@@ -13385,7 +13648,7 @@ index fbaab7df..4d5e0854 100644
  
  #if ENABLE(YARR_JIT_UNICODE_EXPRESSIONS) && ENABLE(YARR_JIT_UNICODE_CAN_INCREMENT_INDEX_FOR_NON_BMP)
                  // Initialize after reentry to ensure fresh register state on backtrack retries,
-@@ -4085,6 +4291,9 @@ class YarrGenerator final : public YarrJITInfo {
+@@ -4087,6 +4293,9 @@ class YarrGenerator final : public YarrJITInfo {
                          op.m_jumps.append(jumpIfNoAvailableInput());
                      } else if (priorAlternative->m_minimumSize > alternative->m_minimumSize)
                          m_jit.sub32(MacroAssembler::Imm32(priorAlternative->m_minimumSize - alternative->m_minimumSize), m_regs.index);
@@ -13395,7 +13658,7 @@ index fbaab7df..4d5e0854 100644
                  } else if (op.m_nextOp == notFound) {
                      // This is the reentry point for the End of 'once through' alternatives,
                      // jumped to when the last alternative fails to match.
-@@ -6704,6 +6913,12 @@ class YarrGenerator final : public YarrJITInfo {
+@@ -6696,6 +6905,12 @@ class YarrGenerator final : public YarrJITInfo {
          registers.add(ARMRegisters::r6, IgnoreVectors);
          registers.add(ARMRegisters::r8, IgnoreVectors);
          registers.add(ARMRegisters::r10, IgnoreVectors);
@@ -13408,7 +13671,7 @@ index fbaab7df..4d5e0854 100644
  #elif CPU(RISCV64)
  #endif
          return registers;
-@@ -6727,6 +6942,14 @@ class YarrGenerator final : public YarrJITInfo {
+@@ -6719,6 +6934,14 @@ class YarrGenerator final : public YarrJITInfo {
              size_t stackSizeForCalleeSaves = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(m_calleeSaves.registerCount() * sizeof(UCPURegister));
  #if CPU(X86_64) || CPU(ARM64)
              m_jit.subPtr(GPRInfo::callFrameRegister, CCallHelpers::TrustedImm32(stackSizeForCalleeSaves), MacroAssembler::stackPointerRegister);
@@ -13423,7 +13686,7 @@ index fbaab7df..4d5e0854 100644
  #else
              m_jit.subPtr(GPRInfo::callFrameRegister, CCallHelpers::TrustedImm32(stackSizeForCalleeSaves), m_regs.regT0);
              m_jit.move(m_regs.regT0, MacroAssembler::stackPointerRegister);
-@@ -6989,9 +7212,20 @@ public:
+@@ -6981,9 +7204,20 @@ public:
              functionChecks<YarrCodeBlock::YarrJITCodeMatchOnly16>();
  #if CPU(ARM_THUMB2)
              // Not enough argument registers: try to load the 5th argument from the stack
@@ -13445,7 +13708,7 @@ index fbaab7df..4d5e0854 100644
  #else
              // The MatchingContextHolder* arrives in the 5th argument register.
              MacroAssembler::RegisterID matchingContext = GPRInfo::argumentGPR4;
-@@ -7007,7 +7241,7 @@ public:
+@@ -6999,7 +7233,7 @@ public:
              m_jit.move(m_regs.regT0, MacroAssembler::stackPointerRegister);
          }
  
@@ -13454,7 +13717,7 @@ index fbaab7df..4d5e0854 100644
          if (m_decodeSurrogatePairs)
              m_jit.getEffectiveAddress(MacroAssembler::BaseIndex(m_regs.input, m_regs.length, MacroAssembler::TimesTwo), m_regs.endOfStringAddress);
  #endif
-@@ -7019,6 +7253,10 @@ public:
+@@ -7011,6 +7245,10 @@ public:
              m_jit.move(GPRInfo::argumentGPR4, m_regs.matchingContext);
  #else
              ASSERT(GPRInfo::argumentGPR4 == m_regs.matchingContext);
@@ -13465,7 +13728,7 @@ index fbaab7df..4d5e0854 100644
  #endif
              m_jit.move(MacroAssembler::TrustedImm32(matchLimit), m_regs.remainingMatchCount);
  
-@@ -7179,7 +7417,7 @@ public:
+@@ -7163,7 +7401,7 @@ public:
              m_jit.move(m_regs.regT0, MacroAssembler::stackPointerRegister);
          }
  
@@ -13474,7 +13737,7 @@ index fbaab7df..4d5e0854 100644
          if (m_decodeSurrogatePairs)
              m_jit.getEffectiveAddress(MacroAssembler::BaseIndex(m_regs.input, m_regs.length, MacroAssembler::TimesTwo), m_regs.endOfStringAddress);
  #endif
-@@ -7548,7 +7786,11 @@ static MacroAssemblerCodeRef<JITThunkPtrTag> tryReadUnicodeCharSlowThunkGenerato
+@@ -7532,7 +7770,11 @@ static MacroAssemblerCodeRef<JITThunkPtrTag> tryReadUnicodeCharSlowThunkGenerato
      CCallHelpers jit(nullptr);
  
      jit.tagReturnAddress();
@@ -13960,7 +14223,7 @@ index 8d33272c..61e2cdb4 100644
  
  extern const char xdg_mime_type_unknown[];
 diff --git a/Source/WTF/wtf/AvailableMemory.cpp b/Source/WTF/wtf/AvailableMemory.cpp
-index 2f0e28a3..405a746e 100644
+index 95ea4ab0..ffffcac9 100644
 --- a/Source/WTF/wtf/AvailableMemory.cpp
 +++ b/Source/WTF/wtf/AvailableMemory.cpp
 @@ -55,6 +55,11 @@
@@ -13994,7 +14257,7 @@ index 2f0e28a3..405a746e 100644
 +    if (!_swix(OS_ReadDynamicArea, _IN(0) | _OUT(1), 6, &freePool) && freePool > 0)
 +        total = std::min(total, static_cast<size_t>(freePool) / 2);
 +    return std::max<size_t>(std::min<size_t>(total, 512 * MB), 64 * MB);
- #elif OS(FREEBSD) || OS(LINUX)
+ #elif OS(LINUX)
      struct sysinfo info;
      if (!sysinfo(&info))
 @@ -182,7 +202,7 @@ size_t availableMemory()
@@ -14030,14 +14293,15 @@ index 3a1b4ad5..9f4ee230 100644
      MemoryStatus(size_t memoryFootprint, double percentAvailableMemoryInUse)
          : memoryFootprint(memoryFootprint)
 diff --git a/Source/WTF/wtf/CMakeLists.txt b/Source/WTF/wtf/CMakeLists.txt
-index 9a413b18..91bb84f7 100644
+index 9a413b18..f7179118 100644
 --- a/Source/WTF/wtf/CMakeLists.txt
 +++ b/Source/WTF/wtf/CMakeLists.txt
-@@ -214,6 +214,7 @@ set(WTF_PUBLIC_HEADERS
+@@ -214,6 +214,8 @@ set(WTF_PUBLIC_HEADERS
      Nonmovable.h
      NotFound.h
      NumberOfCores.h
 +    StradaGuard.h
++    StradaVariable.h
      OSAllocator.h
      OSObjectPtr.h
      OSRandomSource.h
@@ -15468,7 +15732,7 @@ index 1ca37097..d0506f47 100644
 +
  } // namespace WTF
 diff --git a/Source/WTF/wtf/glib/RunLoopGLib.cpp b/Source/WTF/wtf/glib/RunLoopGLib.cpp
-index c7f4555a..f772e331 100644
+index 8eaabedd..7de9b91f 100644
 --- a/Source/WTF/wtf/glib/RunLoopGLib.cpp
 +++ b/Source/WTF/wtf/glib/RunLoopGLib.cpp
 @@ -32,6 +32,10 @@
@@ -15663,7 +15927,7 @@ index c7f4555a..f772e331 100644
  
      m_source = adoptGRef(g_source_new(&RunLoop::s_runLoopSourceFunctions, sizeof(RunLoopSource)));
      auto& runLoopSource = *reinterpret_cast<RunLoopSource*>(m_source.get());
-@@ -226,6 +383,19 @@ void RunLoop::stop()
+@@ -228,6 +385,19 @@ void RunLoop::stop()
  void RunLoop::wakeUp()
  {
      g_source_set_ready_time(m_source.get(), 0);
@@ -15683,7 +15947,7 @@ index c7f4555a..f772e331 100644
  }
  
  RunLoop::CycleResult RunLoop::cycle(RunLoopMode)
-@@ -381,6 +551,13 @@ void RunLoop::TimerBase::start(Seconds interval, bool repeat)
+@@ -383,6 +553,13 @@ void RunLoop::TimerBase::start(Seconds interval, bool repeat)
      m_interval = interval;
      m_isRepeating = repeat;
      updateReadyTime();
@@ -20057,7 +20321,7 @@ index c27d8d47..1f52872d 100644
      if (scriptedAnimationController && window())
          scriptedAnimationController->serviceRequestAnimationFrameCallbacks(window()->frozenNowTimestamp());
 diff --git a/Source/WebCore/html/HTMLCanvasElement.cpp b/Source/WebCore/html/HTMLCanvasElement.cpp
-index 61a2ae4d..c1c9ce20 100644
+index db51f1ce..04360969 100644
 --- a/Source/WebCore/html/HTMLCanvasElement.cpp
 +++ b/Source/WebCore/html/HTMLCanvasElement.cpp
 @@ -100,6 +100,12 @@
@@ -20073,7 +20337,7 @@ index 61a2ae4d..c1c9ce20 100644
  #if PLATFORM(COCOA)
  #include "VideoFrameCV.h"
  #include <pal/cf/CoreMediaSoftLink.h>
-@@ -771,7 +777,7 @@ RefPtr<ImageData> HTMLCanvasElement::getImageData()
+@@ -776,7 +782,7 @@ RefPtr<ImageData> HTMLCanvasElement::getImageData()
  
  RefPtr<VideoFrame> HTMLCanvasElement::toVideoFrame()
  {
@@ -20548,7 +20812,7 @@ index 06e9a596..297f1c3d 100644
      if (m_page->chrome().client().shouldTriggerRenderingUpdate(m_rescheduledRenderingUpdateCount)) {
          triggerRenderingUpdate();
 diff --git a/Source/WebCore/platform/GStreamer.cmake b/Source/WebCore/platform/GStreamer.cmake
-index 8084b5e5..b8b26fe8 100644
+index 05412aab..178dac4a 100644
 --- a/Source/WebCore/platform/GStreamer.cmake
 +++ b/Source/WebCore/platform/GStreamer.cmake
 @@ -1,6 +1,6 @@
@@ -20560,12 +20824,12 @@ index 8084b5e5..b8b26fe8 100644
          GLib::GioUnix
      )
 diff --git a/Source/WebCore/platform/VideoFrame.cpp b/Source/WebCore/platform/VideoFrame.cpp
-index 423db07d..d9348e4f 100644
+index 983d494d..6aad2c0f 100644
 --- a/Source/WebCore/platform/VideoFrame.cpp
 +++ b/Source/WebCore/platform/VideoFrame.cpp
-@@ -78,7 +78,8 @@ bool VideoFrame::is10bits() const
- #endif
+@@ -76,7 +76,8 @@ bool VideoFrame::is10bits() const
  }
+ #endif
  
 -#if !PLATFORM(COCOA) && !USE(GSTREAMER)
 +// riscos: the reelcore build's are in mediastream/riscos/VideoFrameRISCOS.cpp
@@ -27457,7 +27721,7 @@ index e5885cc5..2217ae7d 100644
  
  void FontCache::platformPurgeInactiveFontData()
 diff --git a/Source/WebCore/platform/graphics/skia/PlatformDisplaySkia.cpp b/Source/WebCore/platform/graphics/skia/PlatformDisplaySkia.cpp
-index 22bcc672..55645616 100644
+index 4c6116d9..431182be 100644
 --- a/Source/WebCore/platform/graphics/skia/PlatformDisplaySkia.cpp
 +++ b/Source/WebCore/platform/graphics/skia/PlatformDisplaySkia.cpp
 @@ -24,6 +24,7 @@
@@ -27554,7 +27818,7 @@ index 22bcc672..55645616 100644
          GrGLInterfaces::MakeEpoxyEGL()
  #else
          GrGLInterfaces::MakeEGL()
-@@ -335,8 +396,27 @@ private:
+@@ -345,8 +406,27 @@ private:
  
      explicit SkiaGLContext(std::unique_ptr<GLContext>&& glContext)
      {
@@ -27582,7 +27846,7 @@ index 22bcc672..55645616 100644
  
          // FIXME: Add shader cache.
          GrContextOptions options;
-@@ -346,8 +426,15 @@ private:
+@@ -356,8 +436,15 @@ private:
          // lookup which is a slow-path in certain tiled GPUs (such as Vivante/etnaviv). Since we
          // don't use any mipmapping, it's safe to disable that, and avoid performance hits.
          options.fSharpenMipmappedTextures = false;
@@ -27598,7 +27862,7 @@ index 22bcc672..55645616 100644
          if (auto bytes = glyphCacheTextureMaximumBytes())
              options.fGlyphCacheTextureMaximumBytes = *bytes;
  
-@@ -357,6 +444,11 @@ private:
+@@ -367,6 +454,11 @@ private:
              m_sampleCount = initializeMSAASampleCount(m_skiaGrContext.get());
              m_maxResourceCacheBytes = initializeMaxResourceCacheBytes(m_skiaGrContext.get());
          }
@@ -27610,7 +27874,7 @@ index 22bcc672..55645616 100644
      }
  
      std::unique_ptr<GLContext> m_skiaGLContext WTF_GUARDED_BY_LOCK(m_lock);
-@@ -367,8 +459,137 @@ private:
+@@ -377,8 +469,137 @@ private:
  };
  #endif
  
@@ -28468,10 +28732,10 @@ index b3de116c..35c6f9f1 100644
      bool m_contentsRectClipsDescendants { false };
      FloatRoundedRect m_contentsClippingRect;
 diff --git a/Source/WebCore/platform/graphics/skia/SkiaPaintingEngine.cpp b/Source/WebCore/platform/graphics/skia/SkiaPaintingEngine.cpp
-index 372d6133..4002020e 100644
+index a2cf8599..ff7549ec 100644
 --- a/Source/WebCore/platform/graphics/skia/SkiaPaintingEngine.cpp
 +++ b/Source/WebCore/platform/graphics/skia/SkiaPaintingEngine.cpp
-@@ -258,6 +258,9 @@ Ref<CoordinatedTileBuffer> SkiaPaintingEngine::replay(const GraphicsLayerCoordin
+@@ -261,6 +261,9 @@ Ref<CoordinatedTileBuffer> SkiaPaintingEngine::replay(const GraphicsLayerCoordin
      buffer->beginPainting();
  
      m_paintingWorkerPool->postTask([platformLayer = WTF::move(platformLayer), buffer = Ref { buffer }, tileRect, dirtyRect, recording = WTF::move(recording), threadSafeGrContext = WTF::move(threadSafeGrContext)]() mutable {
@@ -28481,7 +28745,7 @@ index 372d6133..4002020e 100644
          if (auto* canvas = buffer->canvas()) {
              auto replayPicture = [](const sk_sp<SkPicture>& picture, SkCanvas* canvas, const IntRect& recordRect, const IntRect& tileRect, const IntRect& dirtyRect, bool isDDLBuffer) {
                  canvas->save();
-@@ -286,6 +289,11 @@ Ref<CoordinatedTileBuffer> SkiaPaintingEngine::replay(const GraphicsLayerCoordin
+@@ -289,6 +292,11 @@ Ref<CoordinatedTileBuffer> SkiaPaintingEngine::replay(const GraphicsLayerCoordin
              WTFEndSignpost(canvas, PaintTile);
          }
  
@@ -28493,7 +28757,7 @@ index 372d6133..4002020e 100644
          buffer->completePainting();
          platformLayer->didPaintTile();
      });
-@@ -299,7 +307,14 @@ unsigned SkiaPaintingEngine::numberOfCPUPaintingThreads()
+@@ -302,7 +310,14 @@ unsigned SkiaPaintingEngine::numberOfCPUPaintingThreads()
      static unsigned numberOfThreads = 0;
  
      std::call_once(onceFlag, [] {
@@ -29237,7 +29501,7 @@ index 7fd1ee8f..9a59beaf 100644
  class GLFence;
  
 diff --git a/Source/WebCore/platform/graphics/texmap/coordinated/GraphicsLayerCoordinated.cpp b/Source/WebCore/platform/graphics/texmap/coordinated/GraphicsLayerCoordinated.cpp
-index 5aa9b03f..ab30fe1b 100644
+index ad86f188..c877438c 100644
 --- a/Source/WebCore/platform/graphics/texmap/coordinated/GraphicsLayerCoordinated.cpp
 +++ b/Source/WebCore/platform/graphics/texmap/coordinated/GraphicsLayerCoordinated.cpp
 @@ -85,7 +85,7 @@ GraphicsLayerCoordinated::GraphicsLayerCoordinated(Type layerType, GraphicsLayer
@@ -32666,7 +32930,7 @@ index cca01352..fa682a4c 100644
  #endif
  
 diff --git a/Source/WebCore/platform/mock/MockRealtimeVideoSource.cpp b/Source/WebCore/platform/mock/MockRealtimeVideoSource.cpp
-index e302df52..f03af88a 100644
+index 2f250f67..dd1af177 100644
 --- a/Source/WebCore/platform/mock/MockRealtimeVideoSource.cpp
 +++ b/Source/WebCore/platform/mock/MockRealtimeVideoSource.cpp
 @@ -61,22 +61,11 @@
@@ -33083,7 +33347,7 @@ index 4ce5076c..523cb74e 100644
      protect(m_networkProcess->parentProcessConnection())->send(Messages::NetworkProcessProxy::TerminateWebProcess(m_webProcessIdentifier), 0);
  }
 diff --git a/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp b/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp
-index 4e605974..6abc24ec 100644
+index ebb8c4af..f4862ec6 100644
 --- a/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp
 +++ b/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp
 @@ -114,6 +114,19 @@
@@ -33401,18 +33665,18 @@ index eccd8b13..58fc8094 100644
  
  void Storage::dispatchWriteOperation(std::unique_ptr<WriteOperation> writeOperationPtr)
 diff --git a/Source/WebKit/NetworkProcess/soup/NetworkDataTaskSoup.cpp b/Source/WebKit/NetworkProcess/soup/NetworkDataTaskSoup.cpp
-index 923518ce..894320fb 100644
+index 7b1a4cc9..2f78b214 100644
 --- a/Source/WebKit/NetworkProcess/soup/NetworkDataTaskSoup.cpp
 +++ b/Source/WebKit/NetworkProcess/soup/NetworkDataTaskSoup.cpp
-@@ -44,6 +44,7 @@
- #include <WebCore/PublicSuffixStore.h>
+@@ -45,6 +45,7 @@
+ #include <WebCore/RegistrableDomain.h>
  #include <WebCore/SharedBuffer.h>
  #include <WebCore/ShouldRelaxThirdPartyCookieBlocking.h>
 +#include <wtf/text/StringBuilder.h>
  #include <WebCore/SoupNetworkSession.h>
  #include <WebCore/TimingAllowOrigin.h>
  #include <pal/text/TextEncoding.h>
-@@ -1005,6 +1006,45 @@ void NetworkDataTaskSoup::gotHeadersCallback(SoupMessage* soupMessage, NetworkDa
+@@ -1009,6 +1010,45 @@ void NetworkDataTaskSoup::gotHeadersCallback(SoupMessage* soupMessage, NetworkDa
          return;
      }
      ASSERT(task->m_soupMessage.get() == soupMessage);
@@ -33473,10 +33737,10 @@ index dc26ae7a..149bd23e 100644
  }
  
 diff --git a/Source/WebKit/NetworkProcess/soup/NetworkSessionSoup.cpp b/Source/WebKit/NetworkProcess/soup/NetworkSessionSoup.cpp
-index 597173a0..ea327d0c 100644
+index 2e2025cf..855761c3 100644
 --- a/Source/WebKit/NetworkProcess/soup/NetworkSessionSoup.cpp
 +++ b/Source/WebKit/NetworkProcess/soup/NetworkSessionSoup.cpp
-@@ -37,6 +37,10 @@
+@@ -38,6 +38,10 @@
  #include <libsoup/soup.h>
  #include <wtf/TZoneMallocInlines.h>
  
@@ -33487,7 +33751,7 @@ index 597173a0..ea327d0c 100644
  namespace WebKit {
  using namespace WebCore;
  
-@@ -85,6 +89,9 @@ void NetworkSessionSoup::setCookiePersistentStorage(const String& storagePath, S
+@@ -86,6 +90,9 @@ void NetworkSessionSoup::setCookiePersistentStorage(const String& storagePath, S
          jar = adoptGRef(soup_cookie_jar_text_new(storagePath.utf8().data(), FALSE));
          break;
      case SoupCookiePersistentStorageType::SQLite:
@@ -36435,10 +36699,10 @@ index cf1b0f58..0892880a 100644
      const size_t headerAndSourceSize = headerSize(data.metaData.version) + data.metaData.sourceSize;
      const size_t actionsOffset = headerAndSourceSize;
 diff --git a/Source/WebKit/UIProcess/API/glib/WebKitProtocolHandler.cpp b/Source/WebKit/UIProcess/API/glib/WebKitProtocolHandler.cpp
-index 8752d807..c6c5a73b 100644
+index a85a0c7b..5662a1e6 100644
 --- a/Source/WebKit/UIProcess/API/glib/WebKitProtocolHandler.cpp
 +++ b/Source/WebKit/UIProcess/API/glib/WebKitProtocolHandler.cpp
-@@ -757,7 +757,7 @@ void WebKitProtocolHandler::handleGPU(WebKitURISchemeRequest* request, RenderPro
+@@ -756,7 +756,7 @@ void WebKitProtocolHandler::handleGPU(WebKitURISchemeRequest* request, RenderPro
          if (hasEGLContext)
              addEGLInfo(hardwareAccelerationObject);
      } else {
@@ -36482,7 +36746,7 @@ index 298508fc..6701b82a 100644
      }
  
 diff --git a/Source/WebKit/UIProcess/API/glib/WebKitWebContext.cpp b/Source/WebKit/UIProcess/API/glib/WebKitWebContext.cpp
-index 3072a66b..e4a62d97 100644
+index c8efdc2c..ade1fd86 100644
 --- a/Source/WebKit/UIProcess/API/glib/WebKitWebContext.cpp
 +++ b/Source/WebKit/UIProcess/API/glib/WebKitWebContext.cpp
 @@ -439,7 +439,22 @@ static void webkitWebContextConstructed(GObject* object)
@@ -36591,7 +36855,7 @@ index e3408aa8..9451d0ba 100644
 +}
 +#endif
 diff --git a/Source/WebKit/UIProcess/API/gtk/WebKitWebViewBase.cpp b/Source/WebKit/UIProcess/API/gtk/WebKitWebViewBase.cpp
-index 7646e921..367908dc 100644
+index 7173f704..9d435f0b 100644
 --- a/Source/WebKit/UIProcess/API/gtk/WebKitWebViewBase.cpp
 +++ b/Source/WebKit/UIProcess/API/gtk/WebKitWebViewBase.cpp
 @@ -29,6 +29,10 @@
@@ -36753,10 +37017,10 @@ index be40fa0e..e877a961 100644
  
  void DrawingAreaProxyCoordinatedGraphics::exitAcceleratedCompositingMode(uint64_t, UpdateInfo&& updateInfo)
 diff --git a/Source/WebKit/UIProcess/Inspector/gtk/WebInspectorUIProxyGtk.cpp b/Source/WebKit/UIProcess/Inspector/gtk/WebInspectorUIProxyGtk.cpp
-index 3b2efc39..258f24fb 100644
+index 2cda3806..8f1d0274 100644
 --- a/Source/WebKit/UIProcess/Inspector/gtk/WebInspectorUIProxyGtk.cpp
 +++ b/Source/WebKit/UIProcess/Inspector/gtk/WebInspectorUIProxyGtk.cpp
-@@ -442,6 +442,11 @@ static constexpr unsigned s_minimumAttachedHeight = 250;
+@@ -443,6 +443,11 @@ static constexpr unsigned s_minimumAttachedHeight = 250;
  
  bool WebInspectorUIProxy::platformCanAttach(bool)
  {
@@ -36769,7 +37033,7 @@ index 3b2efc39..258f24fb 100644
      if (!inspectedPage)
          return false;
 diff --git a/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp b/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp
-index b20208ab..14b16e7c 100644
+index b20208ab..366b918f 100644
 --- a/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp
 +++ b/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp
 @@ -25,6 +25,7 @@
@@ -36984,7 +37248,7 @@ index b20208ab..14b16e7c 100644
  
  #if OS(ANDROID)
      if (auto* processManager = wpe_process_manager_get_default()) {
-@@ -190,6 +355,11 @@ void ProcessLauncher::launchProcess()
+@@ -190,6 +355,16 @@ void ProcessLauncher::launchProcess()
  
      realExecutablePath = FileSystem::fileSystemRepresentation(executablePath);
      unsigned nargs = 4; // size of the argv array for g_spawn_async()
@@ -36992,22 +37256,29 @@ index b20208ab..14b16e7c 100644
 +    // (0.0.0.366) a site given extra security: a web task without the JIT
 +    bool extraSecurity = m_launchOptions.extraInitializationData.get<HashTranslatorASCIILiteral>("enable-enhanced-security"_s) == "1"_s;
 +    nargs += extraSecurity;
++    // (0.0.0.414) a page that asked to be isolated (Cross-Origin-Opener-Policy and
++    // Cross-Origin-Embedder-Policy) has a web task of its own, and may use
++    // SharedArrayBuffer: threads in WebAssembly
++    bool sharedArrayBuffer = m_launchOptions.processType == ProcessLauncher::ProcessType::Web && m_client && m_client->shouldEnableSharedArrayBuffer();
++    nargs += sharedArrayBuffer;
 +#endif
  
  #if ENABLE(DEVELOPER_MODE)
      Vector<CString> prefixArgs;
-@@ -216,6 +386,10 @@ void ProcessLauncher::launchProcess()
+@@ -216,6 +391,12 @@ void ProcessLauncher::launchProcess()
      argv[i++] = const_cast<char*>(realExecutablePath.data());
      argv[i++] = processIdentifier.get();
      argv[i++] = webkitSocket.get();
 +#if OS(RISCOS)
 +    if (extraSecurity)
 +        argv[i++] = const_cast<char*>("--extra-security");
++    if (sharedArrayBuffer)
++        argv[i++] = const_cast<char*>("--shared-array-buffer");
 +#endif
  #if ENABLE(DEVELOPER_MODE)
      if (configureJSCForTesting)
          argv[i++] = const_cast<char*>("--configure-jsc-for-testing");
-@@ -231,6 +405,23 @@ void ProcessLauncher::launchProcess()
+@@ -231,6 +412,23 @@ void ProcessLauncher::launchProcess()
      // must not use a child setup fuction.
      //
      // Please keep this comment in sync with the duplicate comment in XDGDBusProxy::launch.
@@ -37031,7 +37302,7 @@ index b20208ab..14b16e7c 100644
      GRefPtr<GSubprocessLauncher> launcher = adoptGRef(g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_INHERIT_FDS));
      int webkitClientSocketValue = webkitSocketPair.client.release();
      g_subprocess_launcher_take_fd(launcher.get(), webkitClientSocketValue, webkitClientSocketValue);
-@@ -320,6 +511,9 @@ void ProcessLauncher::terminateProcess()
+@@ -320,6 +518,9 @@ void ProcessLauncher::terminateProcess()
      if (!m_processID)
          return;
  
@@ -37041,7 +37312,7 @@ index b20208ab..14b16e7c 100644
  #if OS(ANDROID)
      if (auto* processManager = wpe_process_manager_get_default()) {
          wpe_process_manager_terminate(processManager, m_processID);
-@@ -347,6 +541,7 @@ void ProcessLauncher::terminateProcess()
+@@ -347,6 +548,7 @@ void ProcessLauncher::terminateProcess()
  #endif
  
  #endif
@@ -37050,7 +37321,7 @@ index b20208ab..14b16e7c 100644
      m_processID = 0;
  }
 diff --git a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp
-index bf0084e1..9a384602 100644
+index f5db2f79..00756419 100644
 --- a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp
 +++ b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp
 @@ -126,6 +126,23 @@
@@ -37089,7 +37360,7 @@ index bf0084e1..9a384602 100644
  void NetworkProcessProxy::getNetworkProcessConnection(WebProcessProxy& webProcessProxy, CompletionHandler<void(NetworkProcessConnectionInfo&&)>&& reply)
  {
      RELEASE_LOG(ProcessSuspension, "%p - NetworkProcessProxy::getNetworkProcessConnection: Taking a background assertion because web process pid %i (core identifier %" PRIu64 ") is requesting a connection", this, webProcessProxy.processID(), webProcessProxy.coreProcessIdentifier().toUInt64());
-@@ -357,6 +379,9 @@ void NetworkProcessProxy::getNetworkProcessConnection(WebProcessProxy& webProces
+@@ -359,6 +381,9 @@ void NetworkProcessProxy::getNetworkProcessConnection(WebProcessProxy& webProces
              RELEASE_LOG_ERROR(Process, "NetworkProcessProxy::getNetworkProcessConnection: connection identifier is empty");
              return reply({ });
          }
@@ -37099,7 +37370,7 @@ index bf0084e1..9a384602 100644
  
  #if USE(UNIX_DOMAIN_SOCKETS) || OS(WINDOWS)
          reply(NetworkProcessConnectionInfo { WTF::move(*identifier), cookieAcceptPolicy });
-@@ -488,6 +513,14 @@ void NetworkProcessProxy::networkProcessDidTerminate(ProcessTerminationReason re
+@@ -490,6 +515,14 @@ void NetworkProcessProxy::networkProcessDidTerminate(ProcessTerminationReason re
  {
      Ref protectedThis { *this };
  
@@ -37114,7 +37385,7 @@ index bf0084e1..9a384602 100644
      if (RefPtr downloadProxyMap = m_downloadProxyMap.get())
          downloadProxyMap->invalidate();
  #if ENABLE(LEGACY_CUSTOM_PROTOCOL_MANAGER)
-@@ -646,6 +679,9 @@ void NetworkProcessProxy::logDiagnosticMessage(WebPageProxyIdentifier pageID, co
+@@ -648,6 +681,9 @@ void NetworkProcessProxy::logDiagnosticMessage(WebPageProxyIdentifier pageID, co
  
  void NetworkProcessProxy::terminateWebProcess(WebCore::ProcessIdentifier webProcessIdentifier)
  {
@@ -37124,31 +37395,6 @@ index bf0084e1..9a384602 100644
      if (auto process = WebProcessProxy::processForIdentifier(webProcessIdentifier))
          process->requestTermination(ProcessTerminationReason::RequestedByNetworkProcess);
  }
-@@ -2069,10 +2105,24 @@ void NetworkProcessProxy::addAllowedFirstPartyForCookies(WebProcessProxy& webPro
-         madeChange = true;
-         pair.first = LoadedWebArchive::Yes;
-     }
-+#if OS(RISCOS)
-+    // riscos: always ask the network task, even when this task already has
-+    // the site: the first request for it may still be on its way there. Two
-+    // tabs loading the same site at once (the addresses Strada is started
-+    // with, or a tab reopened beside one showing the same site) otherwise
-+    // let the second tab's page load before the network task has heard
-+    // that the task may use the site's cookies; the network task then
-+    // takes the load as forged and ends the task, and both tabs with it.
-+    // The network task handles the requests in order, so the reply to this
-+    // one comes after the first has been applied.
-+    UNUSED_VARIABLE(madeChange);
-+    sendWithAsyncReply(Messages::NetworkProcess::AddAllowedFirstPartyForCookies(webProcessProxy.coreProcessIdentifier(), firstPartyForCookies, loadedWebArchive), WTF::move(completionHandler));
-+#else
-     if (madeChange)
-         sendWithAsyncReply(Messages::NetworkProcess::AddAllowedFirstPartyForCookies(webProcessProxy.coreProcessIdentifier(), firstPartyForCookies, loadedWebArchive), WTF::move(completionHandler));
-     else
-         completionHandler();
-+#endif
- }
- 
- void NetworkProcessProxy::addAllowedWebPageProxyIdentifier(WebProcessProxy& webProcessProxy, WebPageProxyIdentifier pageID)
 diff --git a/Source/WebKit/UIProcess/WebFullScreenManagerProxy.h b/Source/WebKit/UIProcess/WebFullScreenManagerProxy.h
 index 2e782758..de8b9e23 100644
 --- a/Source/WebKit/UIProcess/WebFullScreenManagerProxy.h
@@ -37164,7 +37410,7 @@ index 2e782758..de8b9e23 100644
  #include <wtf/RefCounted.h>
  #include <wtf/RefPtr.h>
 diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
-index da5d5767..66c8c0f1 100644
+index 90c12b42..9e60eb74 100644
 --- a/Source/WebKit/UIProcess/WebPageProxy.cpp
 +++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
 @@ -505,6 +505,23 @@
@@ -37201,7 +37447,7 @@ index da5d5767..66c8c0f1 100644
  
      Ref process = m_legacyMainFrameProcess;
      process->addExistingWebPage(*this, WebProcessProxy::BeginsUsingDataStore::Yes);
-@@ -5927,6 +5947,11 @@ void WebPageProxy::receivedNavigationActionPolicyDecision(WebProcessProxy& proce
+@@ -5929,6 +5949,11 @@ void WebPageProxy::receivedNavigationActionPolicyDecision(WebProcessProxy& proce
  
      if (preferences->enhancedSecurityForceDisabled())
          enhancedSecurity = EnhancedSecurity::Disabled;
@@ -37213,7 +37459,7 @@ index da5d5767..66c8c0f1 100644
  
      if (shouldUseEnhancedSecurityHeuristics(preferences) && enhancedSecurity != EnhancedSecurity::EnabledPolicy)
          protect(this->websiteDataStore())->trackEnhancedSecurityForDomain(RegistrableDomain { navigation.currentRequest().url() }, enhancedSecurity);
-@@ -10536,6 +10561,9 @@ void WebPageProxy::performProcessSwapForNavigationResponse(API::Navigation& navi
+@@ -10538,6 +10563,9 @@ void WebPageProxy::performProcessSwapForNavigationResponse(API::Navigation& navi
  
  void WebPageProxy::triggerBrowsingContextGroupSwitchForNavigation(WebCore::NavigationIdentifier navigationID, BrowsingContextGroupSwitchDecision browsingContextGroupSwitchDecision, const Site& responseSite, NetworkResourceLoadIdentifier existingNetworkResourceLoadIdentifierToResume, CompletionHandler<void(std::optional<WebCore::ProcessIdentifier> destinationWebProcess)>&& completionHandler)
  {
@@ -37236,7 +37482,7 @@ index da5d5767..66c8c0f1 100644
  
  static bool NODELETE shouldReloadAfterProcessTermination(ProcessTerminationReason reason)
 diff --git a/Source/WebKit/UIProcess/WebProcessPool.cpp b/Source/WebKit/UIProcess/WebProcessPool.cpp
-index 5c749fc7..23c817a9 100644
+index 3b284fd8..c8561f6e 100644
 --- a/Source/WebKit/UIProcess/WebProcessPool.cpp
 +++ b/Source/WebKit/UIProcess/WebProcessPool.cpp
 @@ -178,6 +178,23 @@
@@ -37263,7 +37509,7 @@ index 5c749fc7..23c817a9 100644
  namespace WebKit {
  using namespace WebCore;
  
-@@ -834,6 +851,11 @@ Ref<WebProcessProxy> WebProcessPool::createNewWebProcess(WebsiteDataStore* websi
+@@ -844,6 +861,11 @@ Ref<WebProcessProxy> WebProcessPool::createNewWebProcess(WebsiteDataStore* websi
      auto processProxy = WebProcessProxy::create(*this, websiteDataStore, lockdownMode, enhancedSecurity, isPrewarmed, crossOriginMode, WebProcessProxy::ShouldLaunchProcess::Yes);
      initializeNewWebProcess(processProxy, websiteDataStore, isPrewarmed, enableWebAssemblyDebugger, jscOptions);
      m_processes.append(processProxy.copyRef());
@@ -37275,7 +37521,7 @@ index 5c749fc7..23c817a9 100644
  
      return processProxy;
  }
-@@ -2262,6 +2284,10 @@ void WebProcessPool::processForNavigation(WebPageProxy& page, WebFrameProxy& fra
+@@ -2272,6 +2294,10 @@ void WebProcessPool::processForNavigation(WebPageProxy& page, WebFrameProxy& fra
  
      ASSERT(isolatedProcessType != WebProcessProxy::IsolatedProcessType::Shared);
      auto [process, suspendedPage, reason] = processForNavigationInternal(page, frame, navigation, sourceURL, isolatedProcessType, mainFrameSite, processSwapRequestedByClient, lockdownMode, enhancedSecurity, frameInfo, dataStore.copyRef());
@@ -37286,7 +37532,7 @@ index 5c749fc7..23c817a9 100644
  
      // We are process-swapping so automatic process prewarming would be beneficial if the client has not explicitly enabled / disabled it.
      bool doingAnAutomaticProcessSwap = processSwapRequestedByClient == ProcessSwapRequestedByClient::No && process.ptr() != sourceProcess.ptr();
-@@ -2298,6 +2324,9 @@ void WebProcessPool::prepareProcessForNavigation(Ref<WebProcessProxy>&& process,
+@@ -2308,6 +2334,9 @@ void WebProcessPool::prepareProcessForNavigation(Ref<WebProcessProxy>&& process,
          // Since the IPC is asynchronous, make sure the destination process and suspended page are still valid.
          if (process->state() == AuxiliaryProcessProxy::State::Terminated && previousAttemptsCount < maximumNumberOfAttempts) {
              // The destination process crashed during the IPC to the network process, use a new process.
@@ -37297,7 +37543,7 @@ index 5c749fc7..23c817a9 100644
              Ref fallbackProcess = processForSite(dataStore, isolatedProcessType, site, mainFrameSite, { }, lockdownMode, enhancedSecurity, page->configuration(), WebCore::ProcessSwapDisposition::None);
              prepareProcessForNavigation(WTF::move(fallbackProcess), page, nullptr, reason, isolatedProcessType, site, mainFrameSite, navigation, lockdownMode, enhancedSecurity, loadedWebArchive, WTF::move(dataStore), WTF::move(completionHandler), previousAttemptsCount + 1);
 diff --git a/Source/WebKit/UIProcess/WebProcessProxy.cpp b/Source/WebKit/UIProcess/WebProcessProxy.cpp
-index c1902d39..d7fd3ce0 100644
+index 15b71daa..e1df9887 100644
 --- a/Source/WebKit/UIProcess/WebProcessProxy.cpp
 +++ b/Source/WebKit/UIProcess/WebProcessProxy.cpp
 @@ -172,6 +172,23 @@
@@ -37324,7 +37570,7 @@ index c1902d39..d7fd3ce0 100644
  namespace WebKit {
  using namespace WebCore;
  
-@@ -1949,6 +1966,9 @@ void WebProcessProxy::requestTermination(ProcessTerminationReason reason)
+@@ -1953,6 +1970,9 @@ void WebProcessProxy::requestTermination(ProcessTerminationReason reason)
  
      Ref protectedThis { *this };
      WEBPROCESSPROXY_RELEASE_LOG_ERROR(Process, "requestTermination: reason=%" PUBLIC_LOG_STRING, processTerminationReasonToString(reason).characters());
@@ -43660,7 +43906,7 @@ index 85bc7f23..9adbed70 100644
  
  void WebProcess::platformSetWebsiteDataStoreParameters(WebProcessDataStoreParameters&&)
 diff --git a/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp b/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
-index abac72c8..2f051ce4 100644
+index abac72c8..be1160c2 100644
 --- a/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
 +++ b/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
 @@ -25,9 +25,19 @@
@@ -44381,7 +44627,7 @@ index abac72c8..2f051ce4 100644
          bindtextdomain(GETTEXT_PACKAGE, LOCALEDIR);
          bind_textdomain_codeset(GETTEXT_PACKAGE, "UTF-8");
  
-@@ -93,8 +770,166 @@ public:
+@@ -93,8 +770,169 @@ public:
      }
  };
  
@@ -44464,10 +44710,13 @@ index abac72c8..2f051ce4 100644
 +    // (0.0.0.366) for a site given extra security (Menu > Extra security for
 +    // this site): no JIT, which is where most attacks on a browser start, and
 +    // no WebAssembly. Read when JavaScriptCore starts
-+    if (argc > 3 && !strcmp(argv[3], "--extra-security")) {
-+        setenv("JSC_useJIT", "0", 1);
-+        setenv("JSC_useWasm", "0", 1);
-+        riscosExtraSecurity = true;
++    for (int i = 3; i < argc; i++) {
++        if (!strcmp(argv[i], "--extra-security")) {
++            setenv("JSC_useJIT", "0", 1);
++            setenv("JSC_useWasm", "0", 1);
++            riscosExtraSecurity = true;
++        } else if (!strcmp(argv[i], "--shared-array-buffer"))
++            setenv("JSC_useSharedArrayBuffer", "1", 1); // (0.0.0.414) an isolated page (ProcessLauncherGLib.cpp)
 +    }
 +    riscosMainOnWorker() = riscosWantMainOnWorker();
 +    // stage 2 (0.0.0.180): one GC marker per worker core. JSC's default is
@@ -44603,7 +44852,7 @@ index 7e4fbbd9..4c0922c3 100644
 +    set_property(TARGET mimalloc-obj PROPERTY POSITION_INDEPENDENT_CODE OFF)
 +endif ()
 diff --git a/Source/cmake/GStreamerChecks.cmake b/Source/cmake/GStreamerChecks.cmake
-index d36e7190..5e723da2 100644
+index e163de6b..2b9010fb 100644
 --- a/Source/cmake/GStreamerChecks.cmake
 +++ b/Source/cmake/GStreamerChecks.cmake
 @@ -1,4 +1,10 @@
@@ -44618,7 +44867,7 @@ index d36e7190..5e723da2 100644
        if (USE_GSTREAMER_FULL)
            find_package(GStreamer 1.18.4 REQUIRED COMPONENTS full)
            if (NOT PC_GSTREAMER_FULL_FOUND)
-@@ -52,7 +58,13 @@ if (USE_GSTREAMER)
+@@ -56,7 +62,13 @@ if (USE_GSTREAMER)
        endif ()
  endif ()
  
@@ -44634,7 +44883,7 @@ index d36e7190..5e723da2 100644
          SET_AND_EXPOSE_TO_BUILD(USE_LIBWEBRTC FALSE)
          # OpenSSL is required for SFrame encryption support.
 diff --git a/Source/cmake/OptionsGTK.cmake b/Source/cmake/OptionsGTK.cmake
-index 4d55b2dc..01d0c56d 100644
+index d33db43b..0f741728 100644
 --- a/Source/cmake/OptionsGTK.cmake
 +++ b/Source/cmake/OptionsGTK.cmake
 @@ -254,7 +254,11 @@ if (NOT USE_GTK4)
@@ -44684,10 +44933,10 @@ index d96e1850..39231942 100644
      # Install JavaScript shell
 diff --git a/Tools/MiniBrowser/gtk/BrowserBlocker.c b/Tools/MiniBrowser/gtk/BrowserBlocker.c
 new file mode 100644
-index 00000000..2627ab80
+index 00000000..ec139e11
 --- /dev/null
 +++ b/Tools/MiniBrowser/gtk/BrowserBlocker.c
-@@ -0,0 +1,432 @@
+@@ -0,0 +1,455 @@
 +/*
 + * BrowserBlocker: Strada's built-in blocker, and which YouTube site is used.
 + *
@@ -44812,6 +45061,22 @@ index 00000000..2627ab80
 +    "        get: function () { return initial; }, set: function (v) { initial = prune(v); } });\n"
 +    "    } catch (e) { }\n"
 +    "  }\n"
++    "})();\n";
++
++/* 0.0.0.416: RPCEmu's web version (Qt for WebAssembly). Qt's loader won't start
++   a program in a browser without WebGL, whether or not it uses it, and RPCEmu
++   draws with a 2D canvas only. So that check, on that site, is answered; nothing
++   can be drawn with what it gets. Takes itself out if Strada gets WebGL. */
++static const char qtLoaderScript[] =
++    "(function () {\n"
++    "  if (window.WebGLRenderingContext) return;\n"
++    "  window.WebGLRenderingContext = function WebGLRenderingContext() {};\n"
++    "  var real = HTMLCanvasElement.prototype.getContext;\n"
++    "  HTMLCanvasElement.prototype.getContext = function (type) {\n"
++    "    if (!this.isConnected && (type === 'webgl' || type === 'experimental-webgl'))\n"
++    "      return new WebGLRenderingContext();\n"
++    "    return real.apply(this, arguments);\n"
++    "  };\n"
 +    "})();\n";
 +
 +/* YouTube's desktop player and its embeds: Strada shows a playing video
@@ -44978,6 +45243,13 @@ index 00000000..2627ab80
 +        };
 +        WebKitUserScript *script = webkit_user_script_new(youtubeOverlayScript, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
 +            WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END, players, NULL);
++        webkit_user_content_manager_add_script(manager, script);
++        webkit_user_script_unref(script);
++    }
++    {
++        static const char *const sites[] = { "https://rpcemu.m-h.org.uk/*", NULL };
++        WebKitUserScript *script = webkit_user_script_new(qtLoaderScript, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
++            WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, sites, NULL);
 +        webkit_user_content_manager_add_script(manager, script);
 +        webkit_user_script_unref(script);
 +    }
