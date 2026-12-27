@@ -8,6 +8,9 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 27 December 2026
 
+- **0.0.0.424** When the GPU can't be given a page's buffer (no addresses or graphics
+  memory left), the last good picture stays and it's tried again. It read the page
+  back instead, which could show black.
 - **0.0.0.423** The toolbar menu has Zoom - 100% + along its top, as other browsers
   do; it stays open while they're used, and the percentage resets the view.
 - **0.0.0.422** Fixed: the Zoom sizes did nothing in the page's own menu, nor in the
