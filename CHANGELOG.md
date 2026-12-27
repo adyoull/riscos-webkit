@@ -8,6 +8,9 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 27 December 2026
 
+- **0.0.0.432** About 17 MB less for each tab: a thread's store of freed blocks
+  fills slowly, not half of it at once (UnixLib 5.0.3.19-web87). 0.0.0.431 was a
+  test build.
 - **0.0.0.430** Less memory for each tab: the JavaScript compiler's code pool gets
   memory as code is compiled, 256 KB at a time. Every page task had all 32 MB of it
   from the start, used or not. The browser and network tasks keep at most 8 MB of
