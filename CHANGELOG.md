@@ -8,6 +8,11 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 27 December 2026
 
+- **0.0.0.425** A site may hold at most 64 MB of video (and 8 MB of sound) ready;
+  it was 304 MB, more than half of what a tab can have. `Strada$VideoBuffer <MB>`
+  changes it. With a task for each tab, caches are freed before the tab's memory is
+  full. `Strada$MemoryLog on` writes what a page's memory is used for to its log.
+  UnixLib 5.0.3.19-web86.
 - **0.0.0.424** When the GPU can't be given a page's buffer (no addresses or graphics
   memory left), the last good picture stays and it's tried again. It read the page
   back instead, which could show black.
