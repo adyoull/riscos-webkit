@@ -2240,6 +2240,49 @@ index 8545b8bd..4017fc2d 100644
  #endif
  }
  
+diff --git a/Source/JavaScriptCore/jit/ExecutableAllocator.cpp b/Source/JavaScriptCore/jit/ExecutableAllocator.cpp
+index c9e3589b..39d8c060 100644
+--- a/Source/JavaScriptCore/jit/ExecutableAllocator.cpp
++++ b/Source/JavaScriptCore/jit/ExecutableAllocator.cpp
+@@ -931,6 +931,30 @@ private:
+             return nullptr;
+         }
+ 
++#if OS(RISCOS)
++        // (0.0.0.430) 256 KB at a time (each commit is two SWIs, passed on to
++        // core 0 from a worker core), kept until the task ends. Under this
++        // allocator's lock.
++        void notifyNeedPage(void* page, size_t count) override
++        {
++            constexpr size_t step = 256 * KB;
++            auto& reservation = m_fixedAllocator.m_reservation;
++            uintptr_t base = std::bit_cast<uintptr_t>(reservation.base());
++            uintptr_t end = base + reservation.size();
++            uintptr_t need = std::bit_cast<uintptr_t>(page);
++            for (size_t i = (need - base) / step; base + i * step < need + executablePageSize() * count; ++i) {
++                if (m_hasMemory.get(i))
++                    continue;
++                m_hasMemory.set(i);
++                uintptr_t from = base + i * step;
++                reservation.commit(std::bit_cast<void*>(from), std::min(step, end - from));
++            }
++        }
++
++        void notifyPageIsFree(void*, size_t) override { }
++
++        BitVector m_hasMemory; // each 256 KB
++#else
+         void notifyNeedPage(void* page, size_t count) override
+         {
+             m_fixedAllocator.m_reservation.commit(page, executablePageSize() * count);
+@@ -940,6 +964,7 @@ private:
+         {
+             m_fixedAllocator.m_reservation.decommit(page, executablePageSize() * count);
+         }
++#endif
+ #endif // !ENABLE(LIBPAS_JIT_HEAP)
+ 
+         FixedVMPoolExecutableAllocator& m_fixedAllocator;
 diff --git a/Source/JavaScriptCore/jit/FPRInfo.h b/Source/JavaScriptCore/jit/FPRInfo.h
 index cd919e70..3299da6a 100644
 --- a/Source/JavaScriptCore/jit/FPRInfo.h
@@ -16287,6 +16330,49 @@ index eef66bef..820a00bf 100644
      if (!handle)
          return { String(), FileHandle() };
  
+diff --git a/Source/WTF/wtf/posix/OSAllocatorPOSIX.cpp b/Source/WTF/wtf/posix/OSAllocatorPOSIX.cpp
+index ca44751e..64bb906f 100644
+--- a/Source/WTF/wtf/posix/OSAllocatorPOSIX.cpp
++++ b/Source/WTF/wtf/posix/OSAllocatorPOSIX.cpp
+@@ -134,6 +134,21 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
+ 
+ void* OSAllocator::tryReserveUncommitted(size_t bytes, Usage usage, void* address, bool writable, bool executable, bool jitCageEnabled, unsigned numGuardPagesToAddOnEachEnd)
+ {
++#if OS(RISCOS)
++    // (0.0.0.430) UnixLib gives a read/write mapping all its memory at once, so
++    // each page task had the JIT's whole 32 MB behind it, used or not. No access
++    // means addresses alone (the guard pages with them); commit() below gives
++    // the JIT's pages memory. Only its pool: others are used without a commit.
++    if (executable && usage == JSJITCodePages) {
++        size_t guardSize = numGuardPagesToAddOnEachEnd * pageSize();
++        void* base = mmap(address, bytes + 2 * guardSize, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
++        if (base == MAP_FAILED)
++            return nullptr;
++WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
++        return static_cast<uint8_t*>(base) + guardSize;
++WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
++    }
++#endif
+ #if OS(LINUX) || OS(HAIKU)
+     UNUSED_PARAM(usage);
+     void* result = tryReserveAndCommitImpl(bytes, usage, address, writable, executable, jitCageEnabled, numGuardPagesToAddOnEachEnd, /* uncommitted */ true);
+@@ -250,6 +265,16 @@ void OSAllocator::commit(void* address, size_t bytes, bool writable, bool execut
+     UNUSED_PARAM(executable);
+     while (madvise(address, bytes, MADV_FREE_REUSE) == -1 && errno == EAGAIN) { }
+ #else
++#if OS(RISCOS)
++    // (0.0.0.430) the JIT's pool, see tryReserveUncommitted
++    if (executable) {
++        if (mprotect(address, bytes, PROT_READ | PROT_EXEC | (writable ? PROT_WRITE : 0))) {
++            SAFE_FPRINTF(stderr, "JIT: no memory left for %u KB more of compiled code\n", static_cast<unsigned>(bytes / 1024));
++            CRASH();
++        }
++        return;
++    }
++#endif
+     // Non-MADV_FREE_REUSE reservations automatically commit on demand.
+     UNUSED_PARAM(address);
+     UNUSED_PARAM(bytes);
 diff --git a/Source/WTF/wtf/posix/ThreadingPOSIX.cpp b/Source/WTF/wtf/posix/ThreadingPOSIX.cpp
 index a64641f8..b580f946 100644
 --- a/Source/WTF/wtf/posix/ThreadingPOSIX.cpp
@@ -52811,7 +52897,7 @@ index e7cc9235..e4d922e9 100644
 +    target_link_options(MiniBrowser PRIVATE "-Wl,--wrap=open" "-Wl,--wrap=open64" "-Wl,--wrap=unlink" "-Wl,--wrap=rename" "-Wl,--wrap=connect" "-Wl,--wrap=execve" "-Wl,--wrap=system")
 +endif ()
 diff --git a/Tools/MiniBrowser/gtk/main.c b/Tools/MiniBrowser/gtk/main.c
-index 8722194f..583589ec 100644
+index 8722194f..665df3fd 100644
 --- a/Tools/MiniBrowser/gtk/main.c
 +++ b/Tools/MiniBrowser/gtk/main.c
 @@ -26,8 +26,19 @@
@@ -52942,7 +53028,7 @@ index 8722194f..583589ec 100644
 +/* riscos (0.0.0.292): the UnixLib Strada is linked with (Strada's own
 +   branch of riscos-unixlib; see its CHANGELOG). Set by hand; from 0.0.0.397
 +   build/link-split.sh stops if it isn't the library's own version. */
-+#define STRADA_UNIXLIB "5.0.3.19-web86"
++#define STRADA_UNIXLIB "5.0.3.19-web87"
 +
 +/* A module's help string ("Name  1.23 (21 Dec 2026)"), or NULL if it isn't
 +   loaded */
@@ -53319,7 +53405,7 @@ index 8722194f..583589ec 100644
          "win.reload", "F5", "<Ctrl>R", NULL,
          "win.reload-no-cache", "<Ctrl>F5", "<Ctrl><Shift>R", NULL,
          "win.toggle-inspector", "<Ctrl><Shift>I", "F12", NULL,
-@@ -755,12 +1161,142 @@ static void startup(GApplication *application)
+@@ -755,13 +1161,143 @@ static void startup(GApplication *application)
          "win.quit", "<Ctrl>Q", NULL,
          "find.next", "F3", "<Ctrl>G", NULL,
          "find.previous", "<Shift>F3", "<Ctrl><Shift>G", NULL,
@@ -53419,8 +53505,8 @@ index 8722194f..583589ec 100644
 +            if (__sync_bool_compare_and_swap(&riscosStreams[i], stream, 0))
 +                break;
 +    return NULL;
-+}
-+
+ }
+ 
 +_kernel_oserror* __wrap__kernel_swi(int number, _kernel_swi_regs* in, _kernel_swi_regs* out)
 +{
 +    if ((number & ~0x20000) == 0x400C0 /* Wimp_Initialise */) {
@@ -53457,11 +53543,12 @@ index 8722194f..583589ec 100644
 +    (void) data;
 +    _kernel_setenv("Strada$Ready", "1");
 +    return G_SOURCE_REMOVE;
- }
++}
 +#endif
- 
++
  static void colorSchemeChanged(GtkSettings *settings)
  {
+     gboolean useDarkMode = g_settings_get_enum(interfaceSettings, "color-scheme") == 1;
 @@ -803,8 +1339,56 @@ static void addUserScript(WebKitUserContentManager *userContentManager, const gc
          g_printerr("Failed to load user script at path '%s': %s\n", userScriptPath, error->message);
  }
@@ -53653,7 +53740,7 @@ index 8722194f..583589ec 100644
      g_clear_object(&webkitSettings);
      g_object_unref(webContext);
      g_object_unref(userContentManager);
-@@ -1007,10 +1676,368 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
+@@ -1007,10 +1676,378 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
  
      gtk_widget_grab_focus(firstTab);
      gtk_widget_show(GTK_WIDGET(mainWindow));
@@ -53693,6 +53780,16 @@ index 8722194f..583589ec 100644
 +// 32 MB only 24% of Octane's maps hit it (5,000), with 128 MB OS_DynamicArea
 +// calls fell to 2,333 and Octane gave 5,132 (7 Dec).
 +int __unixlib_mmap_cache_mb = 128;
++/* (0.0.0.430) That's for a page's JavaScript. The browser and network tasks
++   kept 12 to 25 MB of old window pictures and downloads for as long as they
++   ran: 8 MB there. The command line says which this is (before main, and
++   before the first large block sets the limit). */
++__attribute__((constructor(101))) static void riscosMapCacheSize(void)
++{
++    const char *line = NULL;
++    if (!_swix(OS_GetEnv, _OUT(0), &line) && line && !strstr(line, "--webkit-process web"))
++        __unixlib_mmap_cache_mb = 8;
++}
 +
 +/* riscos (0.0.0.248): malloc keeps room at the top of its heap. UnixLib's
 +   malloc (dlmalloc) gave memory back whenever 256 KB was free at the top
@@ -53773,8 +53870,8 @@ index 8722194f..583589ec 100644
 +            return (struct icu_area *) r.r[3];
 +        }
 +    }
- }
- 
++}
++
 +/* 0.0.0.146: whether another of Strada's tasks is running (the Task
 +   Manager's list, less this task): a shared area is removed only when
 +   none is, whatever its count says. */
@@ -53966,7 +54063,7 @@ index 8722194f..583589ec 100644
 +        setenv("JSC_useJIT", "false", 0);
 +        setenv("JSC_jitMemoryReservationSize", "65536", 0);
 +    }
-+}
+ }
 +#endif
 +
 +#ifdef __riscos__
@@ -53993,7 +54090,7 @@ index 8722194f..583589ec 100644
 +#ifdef __riscos__
 +extern char *program_invocation_short_name; /* (errno.h, with _GNU_SOURCE) */
 +#endif
-+
+ 
  int main(int argc, char *argv[])
  {
 +#ifdef __riscos__
@@ -54022,7 +54119,7 @@ index 8722194f..583589ec 100644
  #if ENABLE_DEVELOPER_MODE
      g_setenv("WEBKIT_INJECTED_BUNDLE_PATH", WEBKIT_INJECTED_BUNDLE_PATH, FALSE);
  #endif
-@@ -1019,6 +2046,19 @@ int main(int argc, char *argv[])
+@@ -1019,6 +2056,19 @@ int main(int argc, char *argv[])
      gtk_init();
  #else
      gtk_init(&argc, &argv);
@@ -54042,7 +54139,7 @@ index 8722194f..583589ec 100644
  #endif
  
      GOptionContext *context = g_option_context_new(NULL);
-@@ -1026,14 +2066,88 @@ int main(int argc, char *argv[])
+@@ -1026,14 +2076,88 @@ int main(int argc, char *argv[])
  #if !GTK_CHECK_VERSION(3, 98, 0)
      g_option_context_add_group(context, gtk_get_option_group(TRUE));
  #endif
@@ -54132,7 +54229,7 @@ index 8722194f..583589ec 100644
  
      if (!addSettingsGroupToContext(context, webkitSettings))
          g_clear_object(&webkitSettings);
-@@ -1081,7 +2195,14 @@ int main(int argc, char *argv[])
+@@ -1081,7 +2205,14 @@ int main(int argc, char *argv[])
          return 0;
      }
  
