@@ -8,6 +8,14 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 27 December 2026
 
+- **0.0.0.429** On a Pi 4 with MWC 1.24 or later each tab now has a page task of its
+  own (`Strada$TabTasks off`: one for them all, as before). Four tabs lasted 16
+  minutes that way; with one task they ran out of addresses in the third round.
+  Short copies, text hashing and the JavaScript compiler's code writing no
+  longer call memcpy for every 2 to 16 bytes: 5 to 10 times faster each on both a Pi 4
+  and an ARMX6 (hashing: by about a third). Names of 8 to 15 letters are compared
+  without a call. The watch on a tab's memory (0.0.0.425) is off unless
+  `Strada$SlotWatch` is `on`: a Pi 4 locked up twice with it on.
 - **0.0.0.428** Faults found by outside reviews of the patch and checked against the
   code. WebAssembly: `ref.i31` gave a wrong value, `throw_ref` of null could go
   unnoticed. A saved password with accents was filled in wrongly. The video overlay's

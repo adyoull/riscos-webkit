@@ -24,10 +24,11 @@ four in a row end as they start, a box says that pages can't load.
   <img alt="Strada, WebKit network and WebKit web content, and what passes between them" src="diagrams/tasks.svg">
 </picture>
 
-### A task for each tab (being tried, off by default)
+### A task for each tab
 
-`*Set Strada$TabTasks on` before starting Strada gives each tab a page task of
-its own, with the page's memory in that task's slot instead of dynamic areas.
+On a Pi 4 with MWC 1.24 or later (from 0.0.0.429), each tab has a page task of
+its own, with the page's memory in that task's slot instead of dynamic areas. It's off on the ARMX6 and on RISC OS on Linux.
+`*Set Strada$TabTasks on` or `off` before starting Strada chooses it yourself.
 
 - **A page that fails takes only its own tab.** Otherwise all the tabs share one
   page task.
@@ -43,8 +44,8 @@ its own, with the page's memory in that task's slot instead of dynamic areas.
   sixth of its speed; on a worker core, MWC keeps the memory mapped.
 - **Octane:** 5,574 on a Pi 4 (5,409 without this mode, 4,563 with it before
   0.0.0.411) and 1,363 on the ARMX6 (1,411 without). One run each.
-- **It costs** roughly 150 MB more for each tab. On a Pi 4, a YouTube page and two
-  others are enough to make one of the tabs sleep.
+- **It costs** about 30 MB more for each tab. On a Pi 4 with 2 GB free, a YouTube
+  page and two others are enough to make one of the tabs sleep.
 - **It needs MWC 1.24 or later.** Before that, a wake-up meant for one program
   could reach another whose memory is at the same address.
 
