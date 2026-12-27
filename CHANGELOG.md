@@ -5,6 +5,11 @@ Builds before 0.0.0.350 are described by subject in
 [docs/HISTORY.md](docs/HISTORY.md). UnixLib's own changes ("web85" and so on)
 are in riscos-unixlib-web's changelog.
 
+## 27 December 2026
+
+- **0.0.0.416** https://rpcemu.m-h.org.uk/ gets past Qt's check for WebGL, which it
+  doesn't use.
+
 ## 26 December 2026
 
 - **0.0.0.415** Fixed: a page, and every tab sharing its task, stopped when there was
