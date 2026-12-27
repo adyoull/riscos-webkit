@@ -116,6 +116,9 @@ In this build:
    Also Ctrl-L, Ctrl-S, Ctrl-F, Ctrl-R, Ctrl-D, Ctrl-P, Ctrl-W as other
    browsers have them. Back and forward are the arrow buttons (Menu on
    them lists the pages).
+ - Zoom: - and + at the top of the toolbar menu (click the percentage to
+   go back to 100%), or choose 50, 75, 100, 125 or 150% from Zoom to there,
+   or Zoom in the page's own menu. It's remembered for each site.
  - The three tasks share one copy of the program's code (132 MB), and each
    has memory of its own: allow a few hundred MB of free memory.
 

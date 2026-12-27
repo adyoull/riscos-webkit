@@ -8,6 +8,17 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 27 December 2026
 
+- **0.0.0.423** The toolbar menu has Zoom - 100% + along its top, as other browsers
+  do; it stays open while they're used, and the percentage resets the view.
+- **0.0.0.422** Fixed: the Zoom sizes did nothing in the page's own menu, nor in the
+  toolbar menu once a page's menu had been open.
+- **0.0.0.421** The five sizes in the page's own menu's Zoom (0.0.0.420 showed only
+  Reset view there: WebKit refused items that are one of several).
+- **0.0.0.420** Pages are their true size: a CSS pixel is a screen pixel, and
+  `devicePixelRatio` is 1. They were 90/96 of it, after the desktop's 90 dpi, which
+  also resampled every picture. New **Zoom** in the toolbar menu and the page's own
+  menu: 50, 75, 100, 125 and 150%, and Reset view (100%). The zoom is remembered for
+  each site; in a private window only until Strada quits.
 - **0.0.0.419** Fixed: WebAssembly's atomics had no memory barriers on 32-bit, so
   with threads on more than one core a lock could be seen as free before the data it
   guards (28 updates lost in two million on a Pi 4). Atomic loads and stores of up to
