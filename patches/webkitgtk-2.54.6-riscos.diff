@@ -7476,7 +7476,7 @@ index 368d4380..baadd68f 100644
      set(testapi_SOURCES
          ../API/tests/CompareAndSwapTest.cpp
 diff --git a/Source/JavaScriptCore/wasm/WasmBBQJIT.cpp b/Source/JavaScriptCore/wasm/WasmBBQJIT.cpp
-index f816493f..60022d9a 100644
+index f816493f..0c4f0833 100644
 --- a/Source/JavaScriptCore/wasm/WasmBBQJIT.cpp
 +++ b/Source/JavaScriptCore/wasm/WasmBBQJIT.cpp
 @@ -25,6 +25,7 @@
@@ -7487,6 +7487,15 @@ index f816493f..60022d9a 100644
  #include "WasmBBQJIT64.h"
  
  #if ENABLE(WEBASSEMBLY_BBQJIT)
+@@ -1041,7 +1042,7 @@ PartialResult BBQJIT::addLocal(Type type, uint32_t numberOfLocals)
+         emitStore(value, localLocation);
+         consume(value);
+         result = topValue(type.kind);
+-        Location resultLocation = allocate(result);
++        Location resultLocation = allocateWithHint(result, srcLocation);
+         emitMove(type.kind, srcLocation, resultLocation);
+     }
+     LOG_INSTRUCTION("TeeLocal", localIndex, value, RESULT(result));
 @@ -1120,6 +1121,12 @@ Address BBQJIT::materializePointer(Location pointerLocation, uint32_t uoffset)
  {
      Vector<Value, 8> arguments = { instanceValue(), delta, Value::fromI32(memoryIndex) };
@@ -7695,7 +7704,7 @@ index f816493f..60022d9a 100644
      // For multi-value return, a parallel move might be necessary. This is comparatively complex
      // and slow, so we limit it to this slow path.
      Vector<ShuffleStatus, N, OverflowHandler> statusVector(FillWith { }, srcVector.size(), ShuffleStatus::ToMove);
-@@ -5612,6 +5740,13 @@ Location BBQJIT::allocateWithHint(Value value, Location hint)
+@@ -5612,16 +5740,30 @@ Location BBQJIT::allocateWithHint(Value value, Location hint)
      if (value.isPinned())
          return value.asPinned();
  
@@ -7709,7 +7718,27 @@ index f816493f..60022d9a 100644
      Location result;
      if (value.isFloat())
          result = Location::fromFPR(m_fprAllocator.allocate(*this, RegisterBinding::fromValue(value), nextLRUKey(), hint.isFPR() ? hint.asFPR() : InvalidFPRReg));
-@@ -5667,6 +5802,10 @@ Location BBQJIT::loadIfNecessary(Value value)
+     else if (!typeNeedsGPR2(value.type()))
+         result = Location::fromGPR(m_gprAllocator.allocate(*this, RegisterBinding::fromValue(value), nextLRUKey(), hint.isGPR() ? hint.asGPR() : InvalidGPRReg));
+     else if constexpr (is32Bit()) {
+-        // FIXME: Add hint support for GPR2s.
++        // riscos (0.0.0.417): the operand's own pair, the same way round. Without
++        // the hints a result could be given it swapped, or half of it, and the
++        // operations that write one half before they've read the other (64-bit
++        // shifts and rotates) then gave a wrong answer.
++        GPRReg hintLo = hint.isGPR2() ? hint.asGPRlo() : hint.isGPR() ? hint.asGPR() : InvalidGPRReg;
++        GPRReg hintHi = hint.isGPR2() ? hint.asGPRhi() : InvalidGPRReg;
+         auto lruKey = nextLRUKey();
+-        GPRReg lo = m_gprAllocator.allocate(*this, RegisterBinding::fromValue(value), lruKey);
+-        GPRReg hi = m_gprAllocator.allocate(*this, RegisterBinding::fromValue(value), lruKey);
++        GPRReg lo = m_gprAllocator.allocate(*this, RegisterBinding::fromValue(value), lruKey, hintLo);
++        GPRReg hi = m_gprAllocator.allocate(*this, RegisterBinding::fromValue(value), lruKey, hintHi);
++        if (hint.isGPR2() && (lo == hintHi || hi == hintLo))
++            std::swap(lo, hi);
+         result = Location::fromGPR2(hi, lo);
+     } else
+         RELEASE_ASSERT_NOT_REACHED();
+@@ -5667,6 +5809,10 @@ Location BBQJIT::loadIfNecessary(Value value)
      if (Options::verboseBBQJITAllocation()) [[unlikely]]
          dataLogLn("BBQ\tLoading value ", value, " if necessary");
      Location loc = locationOf(value);
@@ -7721,7 +7750,7 @@ index f816493f..60022d9a 100644
          if (Options::verboseBBQJITAllocation()) [[unlikely]]
              dataLogLn("BBQ\tLoading local ", value, " to ", loc);
 diff --git a/Source/JavaScriptCore/wasm/WasmBBQJIT.h b/Source/JavaScriptCore/wasm/WasmBBQJIT.h
-index a0a5ff80..b1950801 100644
+index a0a5ff80..a9f11696 100644
 --- a/Source/JavaScriptCore/wasm/WasmBBQJIT.h
 +++ b/Source/JavaScriptCore/wasm/WasmBBQJIT.h
 @@ -1184,7 +1184,12 @@ public:
@@ -7752,7 +7781,27 @@ index a0a5ff80..b1950801 100644
  #endif
  
          // conservatively force bounds checking if memoryIndex != 0
-@@ -2164,6 +2177,18 @@ public:
+@@ -1214,9 +1227,19 @@ public:
+                 } else
+                     m_jit.move(pointerLocation.asGPR(), wasmScratchGPR);
+             } else {
++#if USE(JSVALUE32_64)
++                // riscos: a pointer is 32 bits here, so pointer + boundary can wrap past
++                // 4GB and then pass the check below. Catch the wrap, and a boundary
++                // that doesn't fit in 32 bits at all.
++                if (boundary > std::numeric_limits<uint32_t>::max())
++                    recordJumpToThrowException(ExceptionType::OutOfBoundsMemoryAccess, m_jit.jump());
++                m_jit.move(TrustedImm32(static_cast<int32_t>(static_cast<uint32_t>(boundary))), wasmScratchGPR);
++                recordJumpToThrowException(ExceptionType::OutOfBoundsMemoryAccess, m_jit.branchAdd32(ResultCondition::Carry, pointerLocation.asGPR(), wasmScratchGPR));
++#else
+                 m_jit.zeroExtend32ToWord(pointerLocation.asGPR(), wasmScratchGPR);
+                 if (boundary)
+                     m_jit.addPtr(TrustedImmPtr(boundary), wasmScratchGPR);
++#endif
+             }
+ 
+             recordJumpToThrowException(ExceptionType::OutOfBoundsMemoryAccess, m_jit.branchPtr(RelationalCondition::AboveOrEqual, wasmScratchGPR, boundsCheckingSizeRegister));
+@@ -2164,6 +2187,18 @@ public:
  
      PartialResult addSIMDBitwiseSelect(ExpressionType, ExpressionType, ExpressionType, ExpressionType&);
  
@@ -7773,10 +7822,10 @@ index a0a5ff80..b1950801 100644
      void emitVectorMul(SIMDInfo info, Location left, Location right, Location result);
 diff --git a/Source/JavaScriptCore/wasm/WasmBBQJIT32_64.cpp b/Source/JavaScriptCore/wasm/WasmBBQJIT32_64.cpp
 new file mode 100644
-index 00000000..06ef8048
+index 00000000..cf6da91c
 --- /dev/null
 +++ b/Source/JavaScriptCore/wasm/WasmBBQJIT32_64.cpp
-@@ -0,0 +1,4576 @@
+@@ -0,0 +1,4632 @@
 +/*
 + * Copyright (C) 2019-2023 Apple Inc. All rights reserved.
 + *
@@ -8609,6 +8658,12 @@ index 00000000..06ef8048
 +    // Block #done:
 +    //     Move oldValue, result
 +
++    // riscos: WebAssembly's atomics are sequentially consistent, and LDREX/STREX
++    // alone order nothing: another core could see a lock freed before the data
++    // it guards. DMB before and after, as C++ does for seq_cst on ARMv7. (After a
++    // compare that fails too: see emitAtomicCompareExchange.)
++    m_jit.loadFence(); // DMB ISH: a full barrier
++
 +    // Prepare
 +    auto reloopLabel = m_jit.label();
 +    switch (accessWidth) {
@@ -8649,6 +8704,7 @@ index 00000000..06ef8048
 +        RELEASE_ASSERT_NOT_REACHED();
 +    }
 +    m_jit.branchTest32(ResultCondition::NonZero, wasmScratchGPR2).linkTo(reloopLabel, &m_jit);
++    m_jit.loadFence();
 +}
 +
 +[[nodiscard]] Value BBQJIT::emitAtomicLoadOp(ExtAtomicOpType loadOp, Type valueType, Location pointer, uint64_t uoffset)
@@ -8713,6 +8769,25 @@ index 00000000..06ef8048
 +        RELEASE_ASSERT_NOT_REACHED();
 +    }
 +
++    // riscos: an aligned load of up to 32 bits is atomic by itself
++    if (accessWidth(loadOp) != Width64) {
++        m_jit.loadFence();
++        switch (accessWidth(loadOp)) {
++        case Width8:
++            m_jit.load8(address, cur.asGPR());
++            break;
++        case Width16:
++            m_jit.load16(address, cur.asGPR());
++            break;
++        default:
++            m_jit.load32(address, cur.asGPR());
++            break;
++        }
++        m_jit.loadFence();
++        emitSanitizeAtomicResult(loadOp, valueType.kind, cur, resultLocation);
++        return result;
++    }
++
 +    emitAtomicOpGeneric(loadOp, address, old, cur, [&](Location old, Location cur) {
 +        if (old.isGPR2()) {
 +            ASSERT(cur.asGPRlo() != old.asGPRhi());
@@ -8762,6 +8837,24 @@ index 00000000..06ef8048
 +    }
 +    default:
 +        RELEASE_ASSERT_NOT_REACHED();
++    }
++
++    // riscos: and so is an aligned store
++    if (accessWidth(storeOp) != Width64) {
++        m_jit.loadFence();
++        switch (accessWidth(storeOp)) {
++        case Width8:
++            m_jit.store8(source.asGPR(), address);
++            break;
++        case Width16:
++            m_jit.store16(source.asGPR(), address);
++            break;
++        default:
++            m_jit.store32(source.asGPR(), address);
++            break;
++        }
++        m_jit.loadFence();
++        return;
 +    }
 +
 +    emitAtomicOpGeneric(storeOp, address, old, cur, [&](Location, Location cur) {
@@ -9046,7 +9139,10 @@ index 00000000..06ef8048
 +        }
 +    });
 +    emitSanitizeAtomicResult(op, valueType.kind, a, resultLocation);
++    Jump done = m_jit.jump();
 +    failure.link(&m_jit);
++    m_jit.loadFence();
++    done.link(&m_jit);
 +
 +    return result;
 +}
@@ -10197,8 +10293,13 @@ index 00000000..06ef8048
 +    ScratchScope<2, 0> scratches(*this, lhsLocation, rhsLocation, resultLocation);
 +    auto tmpHi = scratches.gpr(0);
 +    auto tmpLo = scratches.gpr(1);
-+    m_jit.move(lhsLocation.asGPRhi(), resultLocation.asGPRhi());
-+    m_jit.move(lhsLocation.asGPRlo(), resultLocation.asGPRlo());
++    // riscos (0.0.0.417): with a constant on the left the result may be the shift
++    // count's own pair. Rotate the constant where it is (the scratch pair) then,
++    // and move it at the end.
++    Location finalLocation = resultLocation;
++    if (resultLocation.asGPRlo() == shift || resultLocation.asGPRlo() == carry || resultLocation.asGPRhi() == shift || resultLocation.asGPRhi() == carry)
++        resultLocation = lhsLocation;
++    emitMoveRegister(TypeKind::I64, lhsLocation, resultLocation);
 +    m_jit.and32(TrustedImm32(63), shift, shift);
 +    auto rotate = m_jit.branch32(RelationalCondition::LessThan, shift, TrustedImm32(32));
 +    // swap
@@ -10223,6 +10324,7 @@ index 00000000..06ef8048
 +    m_jit.or32(tmpHi, resultLocation.asGPRhi());
 +    m_jit.or32(tmpLo, resultLocation.asGPRlo());
 +    zero.link(&m_jit);
++    emitMoveRegister(TypeKind::I64, resultLocation, finalLocation);
 +}
 +
 +[[nodiscard]] PartialResult BBQJIT::addI64Clz(Value operand, Value& result)
@@ -12236,7 +12338,10 @@ index 00000000..06ef8048
 +    case TypeKind::Nofuncref:
 +    case TypeKind::Noexternref:
 +        if (dst.asGPRlo() == src.asGPRhi()) {
-+            ASSERT(dst.asGPRhi() != src.asGPRlo());
++            if (dst.asGPRhi() == src.asGPRlo()) { // riscos: the same pair the other way round (was an ASSERT)
++                m_jit.swap(src.asGPRhi(), src.asGPRlo());
++                break;
++            }
 +            m_jit.move(src.asGPRhi(), dst.asGPRhi());
 +            m_jit.move(src.asGPRlo(), dst.asGPRlo());
 +            break;
@@ -44933,10 +45038,10 @@ index d96e1850..39231942 100644
      # Install JavaScript shell
 diff --git a/Tools/MiniBrowser/gtk/BrowserBlocker.c b/Tools/MiniBrowser/gtk/BrowserBlocker.c
 new file mode 100644
-index 00000000..ec139e11
+index 00000000..6faa545b
 --- /dev/null
 +++ b/Tools/MiniBrowser/gtk/BrowserBlocker.c
-@@ -0,0 +1,455 @@
+@@ -0,0 +1,461 @@
 +/*
 + * BrowserBlocker: Strada's built-in blocker, and which YouTube site is used.
 + *
@@ -45066,9 +45171,15 @@ index 00000000..ec139e11
 +/* 0.0.0.416: RPCEmu's web version (Qt for WebAssembly). Qt's loader won't start
 +   a program in a browser without WebGL, whether or not it uses it, and RPCEmu
 +   draws with a 2D canvas only. So that check, on that site, is answered; nothing
-+   can be drawn with what it gets. Takes itself out if Strada gets WebGL. */
++   can be drawn with what it gets. Takes itself out if Strada gets WebGL.
++   Qt also draws only part of its windows when a page's scale is below 1, and
++   on RISC OS it's 90/96 (the desktop's dots per inch): it's told 1 instead. */
 +static const char qtLoaderScript[] =
 +    "(function () {\n"
++    "  var scale = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');\n"
++    "  if (scale && scale.get)\n"
++    "    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, enumerable: true,\n"
++    "      get: function () { return Math.max(1, scale.get.call(window)); } });\n"
 +    "  if (window.WebGLRenderingContext) return;\n"
 +    "  window.WebGLRenderingContext = function WebGLRenderingContext() {};\n"
 +    "  var real = HTMLCanvasElement.prototype.getContext;\n"
