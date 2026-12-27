@@ -15835,7 +15835,7 @@ index 00000000..9fe2ba2a
 +
 +#endif
 diff --git a/Source/WTF/wtf/Threading.cpp b/Source/WTF/wtf/Threading.cpp
-index 830f8b7f..1fff23f0 100644
+index 830f8b7f..f96e60de 100644
 --- a/Source/WTF/wtf/Threading.cpp
 +++ b/Source/WTF/wtf/Threading.cpp
 @@ -58,8 +58,25 @@
@@ -15864,7 +15864,28 @@ index 830f8b7f..1fff23f0 100644
  // During suspend, suspend or resume should not be executed from the other threads.
  // We use global lock instead of per thread lock.
  // Consider the following case, there are threads A and B.
-@@ -277,6 +294,10 @@ Ref<Thread> Thread::create(ASCIILiteral name, Function<void()>&& entryPoint, Thr
+@@ -274,9 +291,31 @@ Ref<Thread> Thread::create(ASCIILiteral name, Function<void()>&& entryPoint, Thr
+         context->ref(); // Adopted by Thread::entryPoint
+         if (stackSpec.kind() == StackAllocationSpecification::Kind::Default) {
+             auto maybeSize = stackSize(threadType);
++#if OS(RISCOS)
++            // (0.0.0.434) A thread on a worker core has all its stack's memory
++            // from the start (a page can't be added there when it's touched):
++            // 1 MB each, 10 or so in every page task. Deepest seen on YouTube
++            // and BBC News (27 Dec 2026): Skia's 27 KB, the collector's helpers
++            // 10 KB, the compositor 42 KB. Only these, by name: threads that
++            // run scripts or compile keep the usual size.
++            struct { const char* name; size_t size; } static constexpr sizes[] = {
++                { "SkiaCPUWorker", 256 * KB }, { "Heap Helper Thread", 256 * KB },
++                { "org.webkit.ThreadedCompositor", 512 * KB }, { "Image decoder worker", 512 * KB }, { "Parallel worker", 512 * KB },
++            };
++            if (riscosThreadWantsWorkerCore(name.characters())) {
++                for (auto& each : sizes) {
++                    if (!strncmp(name.characters(), each.name, strlen(each.name)))
++                        maybeSize = each.size;
++                }
++            }
++#endif
              if (maybeSize)
                  stackSpec = StackAllocationSpecification::RequestSize(maybeSize.value());
          }
@@ -44456,7 +44477,7 @@ index 85bc7f23..9adbed70 100644
  
  void WebProcess::platformSetWebsiteDataStoreParameters(WebProcessDataStoreParameters&&)
 diff --git a/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp b/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
-index abac72c8..be1160c2 100644
+index abac72c8..a0ef18ea 100644
 --- a/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
 +++ b/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
 @@ -25,9 +25,19 @@
@@ -45177,7 +45198,7 @@ index abac72c8..be1160c2 100644
          bindtextdomain(GETTEXT_PACKAGE, LOCALEDIR);
          bind_textdomain_codeset(GETTEXT_PACKAGE, "UTF-8");
  
-@@ -93,8 +770,169 @@ public:
+@@ -93,8 +770,174 @@ public:
      }
  };
  
@@ -45227,8 +45248,10 @@ index abac72c8..be1160c2 100644
 +    arguments = { argc, argv };
 +    pthread_attr_t attr;
 +    pthread_attr_init(&attr);
-+    // a main thread's depth for JavaScript and layout; mapped as it's made
-+    pthread_attr_setstacksize(&attr, 8 * 1024 * 1024);
++    // a main thread's depth for JavaScript and layout; mapped as it's made.
++    // (0.0.0.434) 2 MB (it was 8): a task for each tab has one, all of it real
++    // memory, and YouTube used 126 KB. Other browsers give scripts about 1 MB.
++    pthread_attr_setstacksize(&attr, 2 * 1024 * 1024);
 +    pthread_attr_setmwc_np(&attr, 1);
 +    pthread_t thread;
 +    int error = pthread_create(&thread, &attr, riscosMainThread, &arguments);
@@ -45287,7 +45310,10 @@ index abac72c8..be1160c2 100644
 +        // 848 with 16 MB / 128 MB; a normal start is about 835 either way.
 +        // A *Set value wins.
 +        setenv("JSC_smallHeapSize", "16777216", 0);
-+        setenv("JSC_largeHeapSize", "134217728", 0);
++        // (0.0.0.435) 64 MB where each tab has a task: every one of them filled
++        // 128 MB before its first collection. BBC News 181 MB, not 210, and
++        // Octane the same (5583, 5510); 32 MB: 177 and 5246 (27 Dec 2026).
++        setenv("JSC_largeHeapSize", riscosTabTasks() ? "67108864" : "134217728", 0);
 +        // riscos: UnixLib's malloc caches twice as deep in stage 2. Stage-2
 +        // Octane on 0.0.0.198 (rc67): depth 1 4969, 2 5123, 4 4867;
 +        // UnixLib's lock taken 264,578 / 157,403 / 142,670 times. Set here
