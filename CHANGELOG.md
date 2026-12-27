@@ -8,6 +8,10 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 27 December 2026
 
+- **0.0.0.430** Less memory for each tab: the JavaScript compiler's code pool gets
+  memory as code is compiled, 256 KB at a time. Every page task had all 32 MB of it
+  from the start, used or not. The browser and network tasks keep at most 8 MB of
+  freed blocks for reuse (it was 128, which is meant for a page's JavaScript).
 - **0.0.0.429** On a Pi 4 with MWC 1.24 or later each tab now has a page task of its
   own (`Strada$TabTasks off`: one for them all, as before). Four tabs lasted 16
   minutes that way; with one task they ran out of addresses in the third round.
