@@ -1,0 +1,12 @@
+<!DOCTYPE html><meta charset=utf-8><title>Locks</title><style>body{margin:14px;font:18px sans-serif}pre{font-size:17px}</style><h2>WebAssembly locks</h2><pre id=o></pre><script>
+const say=s=>o.textContent+=s+'\n',now=()=>performance.now();
+const code='onmessage=async e=>{const d=e.data;if(d.mod){self.x=(await WebAssembly.instantiate(d.mod,{e:{m:d.mem}})).exports;postMessage(1);return}postMessage(x[d.f](...d.a))}';
+const call=(w,m)=>new Promise((r,j)=>{w.onmessage=e=>r(e.data);w.onerror=e=>j(e.message);w.postMessage(m)});
+(async()=>{try{
+ const by=Uint8Array.from(atob('AGFzbQEAAAABGQVgAX8AYAJ/fwF/YAF/AX9gAn9/AGAAAX8CDAEBZQFtAgOAAoCABAMLCgABAAICAAIDAgQHRwoDYWRkAAAEd29yawABBmxvY2tlZAACBHdhaXQAAwR3YWtlAAQDYTY0AAUEcGVlawAGBHBva2UABwRncm93AAgEc2l6ZQAJCvIBChgAA0BBwABBAf4eAgAaIABBAWsiAA0ACwshAANAIAFBjczlAGxB3+a74wNqIQEgAEEBayIADQALIAELVQADQAJAA0BBgAFBAEEB/kgCAEUNAUGAAUEBQoDC1y/+AQIAGgwACwtBwAFBwAEoAgBBAWo2AgBBgAFBAP4XAgBBgAFBAf4AAgAaIABBAWsiAA0ACwsQACAAQQBCgOSX0BL+AQIACxMAIABBAf4XAgAgAEHjAP4AAgALHAADQEGAAkKBgICAEP4fAwAaIABBAWsiAA0ACwsHACAAKAIACwkAIAAgATYCAAsGACAAQAALBAA/AAs='),c=>c.charCodeAt(0));
+ const mem=new WebAssembly.Memory({initial:256,maximum:65536,shared:true}),mod=await WebAssembly.compile(by),x=(await WebAssembly.instantiate(mod,{e:{m:mem}})).exports,W=[];
+ for(let i=0;i<4;i++){const w=new Worker(URL.createObjectURL(new Blob([code])));await call(w,{mod,mem});W.push(w)}
+ let lost=0;const N=50000;for(let k=0;k<10;k++){x.poke(192,0);const t=now();await Promise.all(W.map(w=>call(w,{f:'locked',a:[N]})));const g=x.peek(192);lost+=4*N-g;say((g==4*N?'ok    ':'WRONG ')+g+' of '+4*N+', '+(now()-t|0)+' ms')}
+ let t=now();await Promise.all(W.map(w=>call(w,{f:'add',a:[1000000]})));say('4,000,000 atomic adds '+(now()-t|0)+' ms');
+ say(lost?lost+' LOST':'ALL OK')}catch(e){say('stopped '+e)}})();
+</script>

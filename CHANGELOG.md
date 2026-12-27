@@ -8,6 +8,15 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 27 December 2026
 
+- **0.0.0.419** Fixed: WebAssembly's atomics had no memory barriers on 32-bit, so
+  with threads on more than one core a lock could be seen as free before the data it
+  guards (28 updates lost in two million on a Pi 4). Atomic loads and stores of up to
+  32 bits are now single instructions.
+- **0.0.0.418** https://rpcemu.m-h.org.uk/ draws its whole window: Qt drew only part
+  of it because Strada's page scale is 90/96, so on that site a scale below 1 is
+  given as 1.
+  Fixed: a WebAssembly atomic access whose address and offset together went past
+  4 GB could wrap round and be allowed; it's now an out of bounds error.
 - **0.0.0.417** Fixed: 64-bit shifts and rotates in WebAssembly could give a wrong
   answer on 32-bit, when the result was given its operand's registers the other way
   round.
