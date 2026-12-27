@@ -35134,6 +35134,21 @@ index e6b36ab5..cc766309 100644
  [Legacy] MessageParam RiceBackend.SendData data WebCore::SharedMemory::Handle
  [Legacy] MessageParam RiceBackendProxy.NotifyIncomingData data WebCore::SharedMemory::Handle
 +[Legacy] MessageParam AcceleratedBackingStore.RiscosVideoBuffers handles Vector<WebCore::SharedMemory::Handle>
+diff --git a/Source/WebKit/Shared/API/glib/WebKitContextMenuItem.cpp b/Source/WebKit/Shared/API/glib/WebKitContextMenuItem.cpp
+index 3743c176..35a71d6b 100644
+--- a/Source/WebKit/Shared/API/glib/WebKitContextMenuItem.cpp
++++ b/Source/WebKit/Shared/API/glib/WebKitContextMenuItem.cpp
+@@ -175,7 +175,9 @@ WebKitContextMenuItem* webkit_context_menu_item_new(GtkAction* action)
+ WebKitContextMenuItem* webkit_context_menu_item_new_from_gaction(GAction* action, const gchar* label, GVariant* target)
+ {
+     g_return_val_if_fail(G_IS_ACTION(action), nullptr);
+-    g_return_val_if_fail(!g_action_get_state_type(action) || g_variant_type_equal(g_action_get_state_type(action), G_VARIANT_TYPE_BOOLEAN), nullptr);
++    // riscos: or one of several (its target is the state it sets), which GTK marks.
++    g_return_val_if_fail(!g_action_get_state_type(action) || g_variant_type_equal(g_action_get_state_type(action), G_VARIANT_TYPE_BOOLEAN)
++        || (target && g_variant_is_of_type(target, g_action_get_state_type(action))), nullptr);
+     g_return_val_if_fail(label, nullptr);
+     g_return_val_if_fail(!target || g_variant_is_of_type(target, g_action_get_parameter_type(action)), nullptr);
+ 
 diff --git a/Source/WebKit/Shared/AuxiliaryProcess.cpp b/Source/WebKit/Shared/AuxiliaryProcess.cpp
 index 991c8a8a..2a2f567a 100644
 --- a/Source/WebKit/Shared/AuxiliaryProcess.cpp
@@ -35623,6 +35638,30 @@ index 64bcde96..47986f65 100644
  #if ENABLE(DEVELOPER_MODE)
      static const char* execDirectory = g_getenv("WEBKIT_EXEC_PATH");
      if (execDirectory) {
+diff --git a/Source/WebKit/Shared/glib/WebContextMenuItemGlib.cpp b/Source/WebKit/Shared/glib/WebContextMenuItemGlib.cpp
+index 49d634dd..e48d7b67 100644
+--- a/Source/WebKit/Shared/glib/WebContextMenuItemGlib.cpp
++++ b/Source/WebKit/Shared/glib/WebContextMenuItemGlib.cpp
+@@ -70,13 +70,17 @@ static bool isGActionChecked(GAction* action)
+     if (!g_action_get_state_type(action))
+         return false;
+ 
+-    ASSERT(g_variant_type_equal(g_action_get_state_type(action), G_VARIANT_TYPE_BOOLEAN));
++    // riscos: an action that's one of several (Strada's zooms) is marked by GTK,
++    // from the item's target.
++    if (!g_variant_type_equal(g_action_get_state_type(action), G_VARIANT_TYPE_BOOLEAN))
++        return false;
++
+     GRefPtr<GVariant> state = adoptGRef(g_action_get_state(action));
+     return g_variant_get_boolean(state.get());
+ }
+ 
+ WebContextMenuItemGlib::WebContextMenuItemGlib(GAction* action, const String& title, GVariant* target)
+-    : WebContextMenuItemData(g_action_get_state_type(action) ? ContextMenuItemType::CheckableAction : ContextMenuItemType::Action, ContextMenuItemBaseApplicationTag, String { title }, g_action_get_enabled(action), isGActionChecked(action))
++    : WebContextMenuItemData(g_action_get_state_type(action) && g_variant_type_equal(g_action_get_state_type(action), G_VARIANT_TYPE_BOOLEAN) ? ContextMenuItemType::CheckableAction : ContextMenuItemType::Action, ContextMenuItemBaseApplicationTag, String { title }, g_action_get_enabled(action), isGActionChecked(action))
+     , m_gAction(action)
+     , m_gActionTarget(target)
+ {
 diff --git a/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp b/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
 index 7d054a56..e99384f1 100644
 --- a/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
@@ -36960,7 +36999,7 @@ index e3408aa8..9451d0ba 100644
 +}
 +#endif
 diff --git a/Source/WebKit/UIProcess/API/gtk/WebKitWebViewBase.cpp b/Source/WebKit/UIProcess/API/gtk/WebKitWebViewBase.cpp
-index 7173f704..9d435f0b 100644
+index 7173f704..9d80afa2 100644
 --- a/Source/WebKit/UIProcess/API/gtk/WebKitWebViewBase.cpp
 +++ b/Source/WebKit/UIProcess/API/gtk/WebKitWebViewBase.cpp
 @@ -29,6 +29,10 @@
@@ -36974,7 +37013,22 @@ index 7173f704..9d435f0b 100644
  #include "APIPageConfiguration.h"
  #include "AcceleratedBackingStore.h"
  #include "Display.h"
-@@ -943,6 +947,35 @@ static gboolean webkitWebViewBaseDraw(GtkWidget* widget, cairo_t* cr)
+@@ -456,7 +460,14 @@ static void refreshInternalScaling(WebKitWebViewBase* self)
+     // or other boxes holding text won't find their contents overflowing or
+     // wrapping weirdly.
+ 
++#if defined(__riscos__)
++    // riscos (0.0.0.420): the desktop's 90 dpi made every page 90/96 of its size,
++    // its pictures resampled to fit, and a devicePixelRatio below 1. A CSS pixel
++    // is a screen pixel here, as in other browsers; the zoom is the user's.
++    double newPageScale = 1;
++#else
+     double newPageScale = WebCore::fontDPI() / 96.;
++#endif
+ 
+     // Adjust the page zoom if needed, updating the internal scale factor.
+     if (std::abs(newPageScale / self->priv->pageScaleFactor - 1.) > 0.02) {
+@@ -943,6 +954,35 @@ static gboolean webkitWebViewBaseDraw(GtkWidget* widget, cairo_t* cr)
      if (!gdk_cairo_get_clip_rectangle(cr, &clipRect))
          return FALSE;
  
@@ -37010,7 +37064,7 @@ index 7173f704..9d435f0b 100644
      bool notifyNextPresentationUpdate = false;
      if (!webViewBase->priv->isBlank) {
          bool showingNavigationSnapshot = webViewBase->priv->pageProxy->isShowingNavigationGestureSnapshot();
-@@ -964,6 +997,12 @@ static gboolean webkitWebViewBaseDraw(GtkWidget* widget, cairo_t* cr)
+@@ -964,6 +1004,12 @@ static gboolean webkitWebViewBaseDraw(GtkWidget* widget, cairo_t* cr)
      if (notifyNextPresentationUpdate)
          webkitWebViewBaseNextPresentationUpdateFrame(webViewBase);
  
@@ -45551,10 +45605,10 @@ index 00000000..7ccf8939
 +G_END_DECLS
 diff --git a/Tools/MiniBrowser/gtk/BrowserChoices.c b/Tools/MiniBrowser/gtk/BrowserChoices.c
 new file mode 100644
-index 00000000..f5df7fba
+index 00000000..da925120
 --- /dev/null
 +++ b/Tools/MiniBrowser/gtk/BrowserChoices.c
-@@ -0,0 +1,1059 @@
+@@ -0,0 +1,1117 @@
 +/*
 + * riscos: Strada's Choices. The settings a person would change, in plain
 + * words, as RISC OS programs have them (the RISC OS Style Guide's Choices
@@ -45574,6 +45628,7 @@ index 00000000..f5df7fba
 +#include "BrowserBlocker.h"
 +
 +#include "BrowserPasswords.h"
++#include "BrowserTab.h"
 +#include "BrowserWindow.h"
 +#include <stdlib.h>
 +#include <string.h>
@@ -45625,6 +45680,7 @@ index 00000000..f5df7fba
 +    /* (0.0.0.378) sites with answers of their own: "host=Allow" */
 +    char **siteAnswers[3];     /* by BrowserChoicesPermissionKind */
 +    char **noBlockerSites;     /* hosts */
++    char **siteZooms;          /* (0.0.0.420) "host=125" */
 +    /* Performance (when Strada next starts) */
 +    gboolean gpu;
 +    gboolean jit;
@@ -45755,6 +45811,8 @@ index 00000000..f5df7fba
 +        }
 +        g_strfreev(choices.noBlockerSites);
 +        choices.noBlockerSites = g_key_file_get_string_list(file, "Strada", "NoBlockerSites", NULL, NULL);
++        g_strfreev(choices.siteZooms);
++        choices.siteZooms = g_key_file_get_string_list(file, "Strada", "SiteZooms", NULL, NULL);
 +        choices.gpu = readBool(file, "GPU", choices.gpu);
 +        choices.jit = readBool(file, "JIT", choices.jit);
 +        choices.jsWorkers = readBool(file, "WorkersOnOtherCores", choices.jsWorkers);
@@ -45792,6 +45850,8 @@ index 00000000..f5df7fba
 +    }
 +    if (choices.noBlockerSites && *choices.noBlockerSites)
 +        g_key_file_set_string_list(file, "Strada", "NoBlockerSites", (const char *const *)choices.noBlockerSites, g_strv_length(choices.noBlockerSites));
++    if (choices.siteZooms && *choices.siteZooms)
++        g_key_file_set_string_list(file, "Strada", "SiteZooms", (const char *const *)choices.siteZooms, g_strv_length(choices.siteZooms));
 +    g_key_file_set_boolean(file, "Strada", "GPU", choices.gpu);
 +    g_key_file_set_boolean(file, "Strada", "JIT", choices.jit);
 +    g_key_file_set_boolean(file, "Strada", "WorkersOnOtherCores", choices.jsWorkers);
@@ -46059,6 +46119,57 @@ index 00000000..f5df7fba
 +        setSiteEntry(&choices.noBlockerSites, site, site);
 +    g_free(site);
 +    save();
++}
++
++/* The zooms chosen in private windows: "host=125", never saved */
++static char **privateZooms;
++
++/* As siteOf, and one name for all files on disc */
++static char *zoomSiteOf(const char *uri)
++{
++    if (uri && !g_ascii_strncasecmp(uri, "file:", 5))
++        return g_strdup("file:");
++    return siteOf(uri);
++}
++
++static int zoomIn(char **list, const char *site)
++{
++    int entry = siteEntry(list, site);
++    const char *text = entry >= 0 ? strchr(list[entry], '=') : NULL;
++    int percent = text ? atoi(text + 1) : 0;
++    return percent >= 30 && percent <= 300 ? percent : 0;
++}
++
++int browser_choices_zoom_for(const char *uri, gboolean isPrivate)
++{
++    load();
++    char *site = zoomSiteOf(uri);
++    int percent = 0;
++    if (site && isPrivate)
++        percent = zoomIn(privateZooms, site);
++    if (site && !percent)
++        percent = zoomIn(choices.siteZooms, site);
++    g_free(site);
++    return percent ? percent : choices.zoom;
++}
++
++void browser_choices_set_zoom_for(const char *uri, int percent, gboolean isPrivate)
++{
++    load();
++    char *site = zoomSiteOf(uri);
++    if (!site)
++        return;
++    char ***list = isPrivate ? &privateZooms : &choices.siteZooms;
++    setSiteEntry(list, site, NULL);
++    /* the Choices' own zoom (or its parent site's) needn't be kept */
++    if (browser_choices_zoom_for(uri, isPrivate) != percent) {
++        char *entry = g_strdup_printf("%s=%d", site, percent);
++        setSiteEntry(list, site, entry);
++        g_free(entry);
++    }
++    g_free(site);
++    if (!isPrivate)
++        save();
 +}
 +
 +/* (WebKitWebsitePolicies.cpp) pages with these policies aren't blocked */
@@ -46352,6 +46463,7 @@ index 00000000..f5df7fba
 +        apply(appliedTo);
 +        applyCookies();
 +        browser_blocker_update();
++        browser_tabs_update_zoom();
 +    }
 +    gtk_widget_destroy(GTK_WIDGET(dialog));
 +}
@@ -46509,7 +46621,7 @@ index 00000000..f5df7fba
 +    addRow(grid, &row, "_Smallest text", cw->minimumTextSize);
 +    gtk_grid_attach(GTK_GRID(grid), heading("Pages"), 0, row++, 3, 1);
 +    cw->zoom = spin(30, 300, 10);
-+    gtk_widget_set_tooltip_text(cw->zoom, "The zoom new tabs open at, per cent");
++    gtk_widget_set_tooltip_text(cw->zoom, "The zoom of pages, per cent. The menu's Zoom sets it for one site");
 +    addRow(grid, &row, "_Zoom (%)", cw->zoom);
 +    gtk_stack_add_titled(GTK_STACK(stack), grid, "appearance", "Appearance");
 +
@@ -46616,10 +46728,10 @@ index 00000000..f5df7fba
 +}
 diff --git a/Tools/MiniBrowser/gtk/BrowserChoices.h b/Tools/MiniBrowser/gtk/BrowserChoices.h
 new file mode 100644
-index 00000000..57127e41
+index 00000000..e66d9932
 --- /dev/null
 +++ b/Tools/MiniBrowser/gtk/BrowserChoices.h
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,78 @@
 +/*
 + * riscos: Strada's Choices (the settings a person would change), kept in
 + * <Choices$Write>.MiniBrowser.Choices, and the Choices window.
@@ -46655,8 +46767,12 @@ index 00000000..57127e41
 +/* (0.0.0.292) */
 +/* Open the pages that were open at quit, not the home page */
 +gboolean browser_choices_restore_pages(void);
-+/* The zoom new tabs start at (1.0 = 100%) */
++/* The zoom pages have unless their site has its own (1.0 = 100%) */
 +double browser_choices_zoom(void);
++/* (0.0.0.420) the zoom for the page at uri, per cent: its site's, else the
++   Choices'. Set in a private window, it's kept only until Strada quits */
++int browser_choices_zoom_for(const char *uri, gboolean isPrivate);
++void browser_choices_set_zoom_for(const char *uri, int percent, gboolean isPrivate);
 +/* Whether video and sound may start by themselves */
 +WebKitAutoplayPolicy browser_choices_autoplay(void);
 +/* --autoplay-policy was given: wins over the Choices this time */
@@ -49682,7 +49798,7 @@ index 00000000..5ddd136b
 +
 +G_END_DECLS
 diff --git a/Tools/MiniBrowser/gtk/BrowserTab.c b/Tools/MiniBrowser/gtk/BrowserTab.c
-index 0e7f9c7b..880e790a 100644
+index 0e7f9c7b..3c6e4497 100644
 --- a/Tools/MiniBrowser/gtk/BrowserTab.c
 +++ b/Tools/MiniBrowser/gtk/BrowserTab.c
 @@ -25,11 +25,17 @@
@@ -49876,7 +49992,7 @@ index 0e7f9c7b..880e790a 100644
      if (GTK_IS_INFO_BAR(child))
          gtk_container_remove(tab, child);
  }
-@@ -160,8 +293,57 @@ static void toggleAboutDataScriptMessageHandler(WebKitWebView *webView)
+@@ -160,8 +293,76 @@ static void toggleAboutDataScriptMessageHandler(WebKitWebView *webView)
      }
  }
  
@@ -49919,11 +50035,30 @@ index 0e7f9c7b..880e790a 100644
 +}
 +#endif
 +
++#ifdef __riscos__
++/* (0.0.0.420) each site has the zoom chosen for it, in every tab */
++static GList *allTabs;
++
++static void updateZoom(BrowserTab *tab)
++{
++    const char *uri = webkit_web_view_get_uri(tab->webView);
++    webkit_web_view_set_zoom_level(tab->webView, browser_choices_zoom_for(uri, webkit_web_view_is_ephemeral(tab->webView)) / 100.0);
++}
++
++void browser_tabs_update_zoom(void)
++{
++    for (GList *item = allTabs; item; item = item->next)
++        updateZoom(item->data);
++}
++#endif
++
  static void loadChanged(WebKitWebView *webView, WebKitLoadEvent loadEvent, BrowserTab *tab)
  {
 +#ifdef __riscos__
-+    if (loadEvent == WEBKIT_LOAD_COMMITTED)
++    if (loadEvent == WEBKIT_LOAD_COMMITTED) {
 +        g_object_set_data(G_OBJECT(webView), "strada-typed", NULL);
++        updateZoom(tab);
++    }
 +    /* riscos: the untitled page's name, now its address is final */
 +    if (loadEvent == WEBKIT_LOAD_FINISHED) {
 +        titleChanged(webView, NULL, tab);
@@ -49934,7 +50069,7 @@ index 0e7f9c7b..880e790a 100644
      if (loadEvent == WEBKIT_LOAD_COMMITTED)
          toggleAboutDataScriptMessageHandler(webView);
  
-@@ -275,7 +457,7 @@ static gboolean loadFailedWithTLSerrors(WebKitWebView *webView, const char *fail
+@@ -275,7 +476,7 @@ static gboolean loadFailedWithTLSerrors(WebKitWebView *webView, const char *fail
      gtk_box_prepend(GTK_BOX(tab), dialog);
  #else
      gtk_box_pack_start(GTK_BOX(tab), dialog, FALSE, FALSE, 0);
@@ -49943,7 +50078,7 @@ index 0e7f9c7b..880e790a 100644
      gtk_widget_show(dialog);
  #endif
  
-@@ -366,6 +548,29 @@ static gboolean decidePermissionRequest(WebKitWebView *webView, WebKitPermission
+@@ -366,6 +567,29 @@ static gboolean decidePermissionRequest(WebKitWebView *webView, WebKitPermission
      const gchar *title = NULL;
      gchar *text = NULL;
  
@@ -49973,7 +50108,7 @@ index 0e7f9c7b..880e790a 100644
      if (WEBKIT_IS_GEOLOCATION_PERMISSION_REQUEST(request)) {
          title = "Geolocation request";
          text = g_strdup("Allow geolocation request?");
-@@ -472,7 +677,7 @@ static gboolean decidePermissionRequest(WebKitWebView *webView, WebKitPermission
+@@ -472,7 +696,7 @@ static gboolean decidePermissionRequest(WebKitWebView *webView, WebKitPermission
      gtk_box_prepend(GTK_BOX(tab), dialog);
  #else
      gtk_box_pack_start(GTK_BOX(tab), dialog, FALSE, FALSE, 0);
@@ -49982,7 +50117,7 @@ index 0e7f9c7b..880e790a 100644
      gtk_widget_show(dialog);
  #endif
  
-@@ -534,10 +739,66 @@ static gboolean runColorChooserCallback(WebKitWebView *webView, WebKitColorChoos
+@@ -534,10 +758,66 @@ static gboolean runColorChooserCallback(WebKitWebView *webView, WebKitColorChoos
      return TRUE;
  }
  
@@ -50049,7 +50184,17 @@ index 0e7f9c7b..880e790a 100644
  }
  
  static void certificateDialogResponse(GtkDialog *dialog, int response, WebKitAuthenticationRequest *request)
-@@ -674,9 +935,15 @@ static void browserTabConstructed(GObject *gObject)
+@@ -656,6 +936,9 @@ static void browserTabFinalize(GObject *gObject)
+ {
+     BrowserTab *tab = BROWSER_TAB(gObject);
+ 
++#ifdef __riscos__
++    allTabs = g_list_remove(allTabs, tab);
++#endif
+     if (tab->fullScreenMessageLabelId)
+         g_source_remove(tab->fullScreenMessageLabelId);
+     if (tab->pointerLockMessageLabelId)
+@@ -674,9 +957,16 @@ static void browserTabConstructed(GObject *gObject)
      BrowserTab *tab = BROWSER_TAB(gObject);
  
      G_OBJECT_CLASS(browser_tab_parent_class)->constructed(gObject);
@@ -50057,6 +50202,7 @@ index 0e7f9c7b..880e790a 100644
 +    /* (0.0.0.292) the Choices' zoom for new tabs */
 +    if (browser_choices_zoom() != 1.0)
 +        webkit_web_view_set_zoom_level(tab->webView, browser_choices_zoom());
++    allTabs = g_list_prepend(allTabs, tab);
 +#endif
  
      tab->searchBar = gtk_search_bar_new();
@@ -50065,7 +50211,7 @@ index 0e7f9c7b..880e790a 100644
      gtk_search_bar_set_show_close_button(GTK_SEARCH_BAR(tab->searchBar), TRUE);
  #if GTK_CHECK_VERSION(3, 98, 5)
      gtk_search_bar_set_child(GTK_SEARCH_BAR(tab->searchBar), searchBox);
-@@ -700,6 +967,22 @@ static void browserTabConstructed(GObject *gObject)
+@@ -700,6 +990,22 @@ static void browserTabConstructed(GObject *gObject)
      gtk_widget_show(overlay);
  #endif
  
@@ -50088,7 +50234,7 @@ index 0e7f9c7b..880e790a 100644
      tab->statusLabel = gtk_label_new(NULL);
      gtk_widget_set_halign(tab->statusLabel, GTK_ALIGN_START);
      gtk_widget_set_valign(tab->statusLabel, GTK_ALIGN_END);
-@@ -708,6 +991,7 @@ static void browserTabConstructed(GObject *gObject)
+@@ -708,6 +1014,7 @@ static void browserTabConstructed(GObject *gObject)
      gtk_widget_set_margin_top(tab->statusLabel, 1);
      gtk_widget_set_margin_bottom(tab->statusLabel, 1);
      gtk_overlay_add_overlay(GTK_OVERLAY(overlay), tab->statusLabel);
@@ -50096,7 +50242,7 @@ index 0e7f9c7b..880e790a 100644
  
      tab->fullScreenMessageLabel = gtk_label_new(NULL);
      gtk_widget_set_halign(tab->fullScreenMessageLabel, GTK_ALIGN_CENTER);
-@@ -737,12 +1021,21 @@ static void browserTabConstructed(GObject *gObject)
+@@ -737,12 +1044,21 @@ static void browserTabConstructed(GObject *gObject)
      gtk_container_add(GTK_CONTAINER(overlay), GTK_WIDGET(tab->webView));
      gtk_widget_show(GTK_WIDGET(tab->webView));
  #endif
@@ -50118,7 +50264,7 @@ index 0e7f9c7b..880e790a 100644
  
      tab->titleSpinner = gtk_spinner_new();
  #if GTK_CHECK_VERSION(3, 98, 5)
-@@ -751,8 +1044,20 @@ static void browserTabConstructed(GObject *gObject)
+@@ -751,8 +1067,20 @@ static void browserTabConstructed(GObject *gObject)
      gtk_box_pack_start(GTK_BOX(hbox), tab->titleSpinner, FALSE, FALSE, 0);
  #endif
  
@@ -50139,7 +50285,7 @@ index 0e7f9c7b..880e790a 100644
      gtk_label_set_single_line_mode(GTK_LABEL(tab->titleLabel), TRUE);
  #if GTK_CHECK_VERSION(3, 98, 5)
      gtk_box_append(GTK_BOX(hbox), tab->titleLabel);
-@@ -791,7 +1096,13 @@ static void browserTabConstructed(GObject *gObject)
+@@ -791,7 +1119,13 @@ static void browserTabConstructed(GObject *gObject)
  #else
      tab->titleCloseButton = gtk_button_new_from_icon_name("window-close-symbolic", GTK_ICON_SIZE_MENU);
      gtk_button_set_relief(GTK_BUTTON(tab->titleCloseButton), GTK_RELIEF_NONE);
@@ -50153,7 +50299,7 @@ index 0e7f9c7b..880e790a 100644
  #endif
      gtk_widget_set_focus_on_click(tab->titleCloseButton, FALSE);
  
-@@ -806,6 +1117,9 @@ static void browserTabConstructed(GObject *gObject)
+@@ -806,6 +1140,9 @@ static void browserTabConstructed(GObject *gObject)
      g_signal_connect(tab->webView, "notify::is-loading", G_CALLBACK(isLoadingChanged), tab);
      g_signal_connect(tab->webView, "decide-policy", G_CALLBACK(decidePolicy), tab);
      g_signal_connect(tab->webView, "load-changed", G_CALLBACK(loadChanged), tab);
@@ -50163,7 +50309,7 @@ index 0e7f9c7b..880e790a 100644
      g_signal_connect(tab->webView, "load-failed-with-tls-errors", G_CALLBACK(loadFailedWithTLSerrors), tab);
      g_signal_connect(tab->webView, "permission-request", G_CALLBACK(decidePermissionRequest), tab);
      g_signal_connect(tab->webView, "run-color-chooser", G_CALLBACK(runColorChooserCallback), tab);
-@@ -852,8 +1166,75 @@ static void browser_tab_class_init(BrowserTabClass *klass)
+@@ -852,8 +1189,75 @@ static void browser_tab_class_init(BrowserTabClass *klass)
              G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY));
  }
  
@@ -50181,13 +50327,13 @@ index 0e7f9c7b..880e790a 100644
 +       search engine set in Choices (DuckDuckGo to start with).
 +   The returned string is newly allocated. */
 +static gboolean isHostWithPort(const char *text, const char *host)
-+{
+ {
 +    size_t length = strlen(host);
 +    return !g_ascii_strncasecmp(text, host, length) && (!text[length] || text[length] == ':' || text[length] == '/');
 +}
 +
 +static gboolean startsWithIPAddress(const char *text)
- {
++{
 +    /* the part before the first ':' or '/' */
 +    size_t end = strcspn(text, ":/");
 +    char *host = g_strndup(text, end);
@@ -50240,7 +50386,7 @@ index 0e7f9c7b..880e790a 100644
      if (g_str_equal(uri, "about:gpu"))
          return g_strdup("webkit://gpu");
  
-@@ -894,6 +1275,21 @@ void browser_tab_load_uri(BrowserTab *tab, const char *uri)
+@@ -894,6 +1298,21 @@ void browser_tab_load_uri(BrowserTab *tab, const char *uri)
      webkit_web_view_evaluate_javascript(tab->webView, strstr(uri, "javascript:"), -1, NULL, NULL, NULL, NULL, NULL);
  }
  
@@ -50262,7 +50408,7 @@ index 0e7f9c7b..880e790a 100644
  GtkWidget *browser_tab_get_title_widget(BrowserTab *tab)
  {
      g_return_val_if_fail(BROWSER_IS_TAB(tab), NULL);
-@@ -905,8 +1301,13 @@ void browser_tab_set_status_text(BrowserTab *tab, const char *text)
+@@ -905,8 +1324,13 @@ void browser_tab_set_status_text(BrowserTab *tab, const char *text)
  {
      g_return_if_fail(BROWSER_IS_TAB(tab));
  
@@ -50276,7 +50422,7 @@ index 0e7f9c7b..880e790a 100644
  }
  
  void browser_tab_toggle_inspector(BrowserTab *tab)
-@@ -931,11 +1332,26 @@ static gboolean browserTabIsSearchBarOpen(BrowserTab *tab)
+@@ -931,11 +1355,26 @@ static gboolean browserTabIsSearchBarOpen(BrowserTab *tab)
      return gtk_revealer_get_reveal_child(GTK_REVEALER(revealer));
  }
  
@@ -50304,7 +50450,7 @@ index 0e7f9c7b..880e790a 100644
  
  void browser_tab_stop_search(BrowserTab *tab)
 diff --git a/Tools/MiniBrowser/gtk/BrowserTab.h b/Tools/MiniBrowser/gtk/BrowserTab.h
-index 491cd8e3..8d08ac09 100644
+index 491cd8e3..be5eb1ef 100644
 --- a/Tools/MiniBrowser/gtk/BrowserTab.h
 +++ b/Tools/MiniBrowser/gtk/BrowserTab.h
 @@ -52,6 +52,7 @@ GtkWidget* browser_tab_new(WebKitWebView*);
@@ -50315,8 +50461,19 @@ index 491cd8e3..8d08ac09 100644
  void browser_tab_set_status_text(BrowserTab*, const char* text);
  void browser_tab_toggle_inspector(BrowserTab*);
  void browser_tab_start_search(BrowserTab*);
+@@ -59,6 +60,10 @@ void browser_tab_stop_search(BrowserTab*);
+ void browser_tab_enter_fullscreen(BrowserTab*);
+ void browser_tab_leave_fullscreen(BrowserTab*);
+ void browser_tab_set_background_color(BrowserTab*, GdkRGBA*);
++#ifdef __riscos__
++/* Each tab's zoom again, from what's chosen for its site */
++void browser_tabs_update_zoom(void);
++#endif
+ 
+ G_END_DECLS
+ 
 diff --git a/Tools/MiniBrowser/gtk/BrowserWindow.c b/Tools/MiniBrowser/gtk/BrowserWindow.c
-index e5c3084c..0740a49e 100644
+index e5c3084c..4f58c4ac 100644
 --- a/Tools/MiniBrowser/gtk/BrowserWindow.c
 +++ b/Tools/MiniBrowser/gtk/BrowserWindow.c
 @@ -33,6 +33,16 @@
@@ -50336,12 +50493,13 @@ index e5c3084c..0740a49e 100644
  #include <gdk/gdkkeysyms.h>
  #include <string.h>
  
-@@ -67,13 +77,24 @@ struct _BrowserWindow {
+@@ -67,20 +77,30 @@ struct _BrowserWindow {
      guint resetEntryProgressTimeoutId;
      gchar *sessionFile;
      GdkRGBA backgroundColor;
 +#ifdef __riscos__
 +    GtkWidget *menuPopover; /* the toolbar menu button's */
++    GtkWidget *zoomButton; /* in it: 100% */
 +    GMenu *bookmarksMenu;
 +    GMenu *historyMenu;
 +    GtkWidget *menuButton;
@@ -50357,11 +50515,11 @@ index e5c3084c..0740a49e 100644
 +static const char *defaultWindowTitle = "Strada"; /* riscos: the application's name */
 +#else
  static const char *defaultWindowTitle = "WebKitGTK MiniBrowser";
+-static const gdouble minimumZoomLevel = 0.5;
+-static const gdouble maximumZoomLevel = 3;
+-static const gdouble defaultZoomLevel = 1;
+-static const gdouble zoomStep = 1.2;
 +#endif
- static const gdouble minimumZoomLevel = 0.5;
- static const gdouble maximumZoomLevel = 3;
- static const gdouble defaultZoomLevel = 1;
-@@ -81,6 +102,8 @@ static const gdouble zoomStep = 1.2;
  
  G_DEFINE_TYPE(BrowserWindow, browser_window, GTK_TYPE_APPLICATION_WINDOW)
  
@@ -50370,7 +50528,7 @@ index e5c3084c..0740a49e 100644
  static char *getExternalURI(const char *uri)
  {
      /* From the user point of view we support about: prefix. */
-@@ -143,6 +166,99 @@ static void settingsCallback(GSimpleAction *action, GVariant *parameter, gpointe
+@@ -143,6 +163,99 @@ static void settingsCallback(GSimpleAction *action, GVariant *parameter, gpointe
      gtk_widget_show(window->settingsDialog);
  }
  
@@ -50470,7 +50628,7 @@ index e5c3084c..0740a49e 100644
  static void webViewURIChanged(WebKitWebView *webView, GParamSpec *pspec, BrowserWindow *window)
  {
      char *externalURI = getExternalURI(webkit_web_view_get_uri(webView));
-@@ -152,12 +268,22 @@ static void webViewURIChanged(WebKitWebView *webView, GParamSpec *pspec, Browser
+@@ -152,12 +265,22 @@ static void webViewURIChanged(WebKitWebView *webView, GParamSpec *pspec, Browser
      gtk_entry_set_text(GTK_ENTRY(window->uriEntry), externalURI ? externalURI : "");
  #endif
      g_free(externalURI);
@@ -50494,7 +50652,7 @@ index e5c3084c..0740a49e 100644
          title = defaultWindowTitle;
      char *privateTitle = NULL;
      if (webkit_web_view_is_controlled_by_automation(webView))
-@@ -384,6 +510,9 @@ static void browserWindowTryClose(GSimpleAction *action, GVariant *parameter, gp
+@@ -384,6 +507,9 @@ static void browserWindowTryClose(GSimpleAction *action, GVariant *parameter, gp
  {
      BrowserWindow *window = BROWSER_WINDOW(userData);
      browserWindowSaveSession(window);
@@ -50504,7 +50662,7 @@ index e5c3084c..0740a49e 100644
  
      GSList *webViews = NULL;
      int n = gtk_notebook_get_n_pages(GTK_NOTEBOOK(window->notebook));
-@@ -409,6 +538,15 @@ static void backForwardlistChanged(WebKitBackForwardList *backForwardlist, WebKi
+@@ -409,6 +535,15 @@ static void backForwardlistChanged(WebKitBackForwardList *backForwardlist, WebKi
  static void webViewClose(WebKitWebView *webView, BrowserWindow *window)
  {
      int tabsCount = gtk_notebook_get_n_pages(GTK_NOTEBOOK(window->notebook));
@@ -50520,7 +50678,7 @@ index e5c3084c..0740a49e 100644
      if (tabsCount == 1) {
  #if GTK_CHECK_VERSION(3, 98, 4)
          gtk_window_destroy(GTK_WINDOW(window));
-@@ -465,13 +603,24 @@ static void webViewReadyToShow(WebKitWebView *webView, BrowserWindow *window)
+@@ -465,13 +600,24 @@ static void webViewReadyToShow(WebKitWebView *webView, BrowserWindow *window)
      gtk_widget_show(GTK_WIDGET(window));
  }
  
@@ -50546,7 +50704,7 @@ index e5c3084c..0740a49e 100644
          NULL));
  
  #if GTK_CHECK_VERSION(3, 98, 0)
-@@ -515,10 +664,90 @@ static gboolean webViewLeaveFullScreen(WebKitWebView *webView, BrowserWindow *wi
+@@ -515,10 +661,90 @@ static gboolean webViewLeaveFullScreen(WebKitWebView *webView, BrowserWindow *wi
      return FALSE;
  }
  
@@ -50637,7 +50795,7 @@ index e5c3084c..0740a49e 100644
  }
  
  static gboolean webViewDecidePolicy(WebKitWebView *webView, WebKitPolicyDecision *decision, WebKitPolicyDecisionType decisionType, BrowserWindow *window)
-@@ -527,9 +756,30 @@ static gboolean webViewDecidePolicy(WebKitWebView *webView, WebKitPolicyDecision
+@@ -527,9 +753,30 @@ static gboolean webViewDecidePolicy(WebKitWebView *webView, WebKitPolicyDecision
          return FALSE;
  
      WebKitNavigationAction *navigationAction = webkit_navigation_policy_decision_get_navigation_action(WEBKIT_NAVIGATION_POLICY_DECISION(decision));
@@ -50669,7 +50827,7 @@ index e5c3084c..0740a49e 100644
  
      /* Multiple tabs are not allowed in editor mode. */
      if (webkit_web_view_is_editable(webView))
-@@ -544,7 +794,7 @@ static gboolean webViewDecidePolicy(WebKitWebView *webView, WebKitPolicyDecision
+@@ -544,7 +791,7 @@ static gboolean webViewDecidePolicy(WebKitWebView *webView, WebKitPolicyDecision
          "settings", webkit_web_view_get_settings(webView),
          "user-content-manager", webkit_web_view_get_user_content_manager(webView),
          "is-controlled-by-automation", webkit_web_view_is_controlled_by_automation(webView),
@@ -50678,7 +50836,7 @@ index e5c3084c..0740a49e 100644
          NULL));
      browser_window_append_view(window, newWebView);
      webkit_web_view_load_request(newWebView, webkit_navigation_action_get_request(navigationAction));
-@@ -555,6 +805,13 @@ static gboolean webViewDecidePolicy(WebKitWebView *webView, WebKitPolicyDecision
+@@ -555,6 +802,13 @@ static gboolean webViewDecidePolicy(WebKitWebView *webView, WebKitPolicyDecision
  
  static void webViewMouseTargetChanged(WebKitWebView *webView, WebKitHitTestResult *hitTestResult, guint mouseModifiers, BrowserWindow *window)
  {
@@ -50692,7 +50850,112 @@ index e5c3084c..0740a49e 100644
      if (!webkit_hit_test_result_context_is_link(hitTestResult)) {
          browserWindowSetStatusText(window, NULL);
          return;
-@@ -644,6 +901,44 @@ static void webViewZoomLevelChanged(GObject *object, GParamSpec *paramSpec, Brow
+@@ -562,46 +816,66 @@ static void webViewMouseTargetChanged(WebKitWebView *webView, WebKitHitTestResul
+     browserWindowSetStatusText(window, webkit_hit_test_result_get_link_uri(hitTestResult));
+ }
+ 
+-static gboolean browserWindowCanZoomIn(BrowserWindow *window)
++/* riscos (0.0.0.420): the zooms there are, per cent: the menu's five, then
++   further for Zoom In. The one chosen is remembered for the site */
++static const int zoomLevels[] = { 50, 75, 100, 125, 150, 175, 200, 250, 300 };
++
++static int browserWindowZoomPercent(BrowserWindow *window)
++{
++    return (int)(webkit_web_view_get_zoom_level(browser_tab_get_web_view(window->activeTab)) * 100 + 0.5);
++}
++
++/* The next level up or down, or 0 */
++static int browserWindowNextZoom(BrowserWindow *window, gboolean in)
++{
++    int now = browserWindowZoomPercent(window), next = 0;
++    for (guint i = 0; i < G_N_ELEMENTS(zoomLevels); i++) {
++        if (in && zoomLevels[i] > now)
++            return zoomLevels[i];
++        if (!in && zoomLevels[i] < now)
++            next = zoomLevels[i];
++    }
++    return next;
++}
++
++static void browserWindowSetZoom(BrowserWindow *window, int percent)
+ {
+     WebKitWebView *webView = browser_tab_get_web_view(window->activeTab);
+-    gdouble zoomLevel = webkit_web_view_get_zoom_level(webView) * zoomStep;
+-    return zoomLevel < maximumZoomLevel;
++    browser_choices_set_zoom_for(webkit_web_view_get_uri(webView), percent, webkit_web_view_is_ephemeral(webView));
++    /* the site's other tabs too; then this one, for a page with no site */
++    browser_tabs_update_zoom();
++    webkit_web_view_set_zoom_level(webView, percent / 100.0);
++}
++
++static gboolean browserWindowCanZoomIn(BrowserWindow *window)
++{
++    return browserWindowNextZoom(window, TRUE) != 0;
+ }
+ 
+ static gboolean browserWindowCanZoomOut(BrowserWindow *window)
+ {
+-    WebKitWebView *webView = browser_tab_get_web_view(window->activeTab);
+-    gdouble zoomLevel = webkit_web_view_get_zoom_level(webView) / zoomStep;
+-    return zoomLevel > minimumZoomLevel;
++    return browserWindowNextZoom(window, FALSE) != 0;
+ }
+ 
+ static gboolean browserWindowCanZoomDefault(BrowserWindow *window)
+ {
+-    WebKitWebView *webView = browser_tab_get_web_view(window->activeTab);
+-    return webkit_web_view_get_zoom_level(webView) != 1.0;
++    return browserWindowZoomPercent(window) != 100;
+ }
+ 
+ static gboolean browserWindowZoomIn(BrowserWindow *window)
+ {
+-    if (browserWindowCanZoomIn(window)) {
+-        WebKitWebView *webView = browser_tab_get_web_view(window->activeTab);
+-        gdouble zoomLevel = webkit_web_view_get_zoom_level(webView) * zoomStep;
+-        webkit_web_view_set_zoom_level(webView, zoomLevel);
+-        return TRUE;
+-    }
+-    return FALSE;
++    int percent = browserWindowNextZoom(window, TRUE);
++    if (percent)
++        browserWindowSetZoom(window, percent);
++    return percent != 0;
+ }
+ 
+ static gboolean browserWindowZoomOut(BrowserWindow *window)
+ {
+-    if (browserWindowCanZoomOut(window)) {
+-        WebKitWebView *webView = browser_tab_get_web_view(window->activeTab);
+-        gdouble zoomLevel = webkit_web_view_get_zoom_level(webView) / zoomStep;
+-        webkit_web_view_set_zoom_level(webView, zoomLevel);
+-        return TRUE;
+-    }
+-    return FALSE;
++    int percent = browserWindowNextZoom(window, FALSE);
++    if (percent)
++        browserWindowSetZoom(window, percent);
++    return percent != 0;
+ }
+ 
+ #if GTK_CHECK_VERSION(3, 98, 5)
+@@ -637,6 +911,15 @@ static void browserWindowUpdateZoomActions(BrowserWindow *window)
+     g_simple_action_set_enabled(G_SIMPLE_ACTION(action), browserWindowCanZoomOut(window));
+     action = g_action_map_lookup_action(G_ACTION_MAP(window), "zoom-default");
+     g_simple_action_set_enabled(G_SIMPLE_ACTION(action), browserWindowCanZoomDefault(window));
++    action = g_action_map_lookup_action(G_ACTION_MAP(window), "zoom");
++    g_simple_action_set_state(G_SIMPLE_ACTION(action), g_variant_new_int32(browserWindowZoomPercent(window)));
++#ifdef __riscos__
++    if (window->zoomButton) {
++        char text[8];
++        g_snprintf(text, sizeof text, "%d%%", browserWindowZoomPercent(window));
++        gtk_button_set_label(GTK_BUTTON(window->zoomButton), text);
++    }
++#endif
+ }
+ 
+ static void webViewZoomLevelChanged(GObject *object, GParamSpec *paramSpec, BrowserWindow *window)
+@@ -644,6 +927,44 @@ static void webViewZoomLevelChanged(GObject *object, GParamSpec *paramSpec, Brow
      browserWindowUpdateZoomActions(window);
  }
  
@@ -50737,7 +51000,7 @@ index e5c3084c..0740a49e 100644
  static void updateUriEntryIcon(BrowserWindow *window)
  {
      GtkEntry *entry = GTK_ENTRY(window->uriEntry);
-@@ -656,6 +951,7 @@ static void updateUriEntryIcon(BrowserWindow *window)
+@@ -656,6 +977,7 @@ static void updateUriEntryIcon(BrowserWindow *window)
      else
          gtk_entry_set_icon_from_icon_name(entry, GTK_ENTRY_ICON_PRIMARY, "document-new");
  }
@@ -50745,7 +51008,7 @@ index e5c3084c..0740a49e 100644
  
  static void faviconChanged(WebKitWebView *webView, GParamSpec *paramSpec, BrowserWindow *window)
  {
-@@ -729,8 +1025,31 @@ static void webViewMediaCaptureStateChanged(WebKitWebView* webView, GParamSpec*
+@@ -729,8 +1051,31 @@ static void webViewMediaCaptureStateChanged(WebKitWebView* webView, GParamSpec*
      }
  }
  
@@ -50777,7 +51040,7 @@ index e5c3084c..0740a49e 100644
      if (position != GTK_ENTRY_ICON_SECONDARY)
          return;
  
-@@ -751,7 +1070,11 @@ static void webViewUriEntryIconPressed(GtkEntry* entry, GtkEntryIconPosition pos
+@@ -751,7 +1096,11 @@ static void webViewUriEntryIconPressed(GtkEntry* entry, GtkEntryIconPosition pos
  static void webViewIsLoadingChanged(WebKitWebView *webView, GParamSpec *paramSpec, BrowserWindow *window)
  {
      gboolean isLoading = webkit_web_view_is_loading(webView);
@@ -50790,7 +51053,7 @@ index e5c3084c..0740a49e 100644
      gtk_button_set_icon_name(GTK_BUTTON(window->reloadOrStopButton), isLoading ? "process-stop-symbolic" : "view-refresh-symbolic");
  #else
      GtkWidget *image = gtk_button_get_image(GTK_BUTTON(window->reloadOrStopButton));
-@@ -759,6 +1082,9 @@ static void webViewIsLoadingChanged(WebKitWebView *webView, GParamSpec *paramSpe
+@@ -759,6 +1108,9 @@ static void webViewIsLoadingChanged(WebKitWebView *webView, GParamSpec *paramSpe
  #endif
      GAction *action = g_action_map_lookup_action(G_ACTION_MAP(window), "stop-load");
      g_simple_action_set_enabled(G_SIMPLE_ACTION(action), isLoading);
@@ -50800,10 +51063,37 @@ index e5c3084c..0740a49e 100644
  }
  
  static void zoomInCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
-@@ -777,30 +1103,84 @@ static void defaultZoomCallback(GSimpleAction *action, GVariant *parameter, gpoi
-     webkit_web_view_set_zoom_level(webView, defaultZoomLevel);
- }
+@@ -773,34 +1125,109 @@ static void zoomOutCallback(GSimpleAction *action, GVariant *parameter, gpointer
  
+ static void defaultZoomCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
+ {
+-    WebKitWebView *webView = browser_tab_get_web_view(BROWSER_WINDOW(userData)->activeTab);
+-    webkit_web_view_set_zoom_level(webView, defaultZoomLevel);
++    browserWindowSetZoom(BROWSER_WINDOW(userData), 100);
++}
++
++/* A level from the Zoom menu */
++static void zoomToCallback(GSimpleAction *action, GVariant *state, gpointer userData)
++{
++    BrowserWindow *window = BROWSER_WINDOW(userData);
++    int percent = g_variant_get_int32(state);
++    if (percent < 30 || percent > 300)
++        return;
++    /* (a chosen one leaves GTK's menu open) */
++    if (window->menuPopover)
++        gtk_popover_popdown(GTK_POPOVER(window->menuPopover));
++    browserWindowSetZoom(window, percent);
++    g_simple_action_set_state(action, g_variant_new_int32(percent));
++}
++
++/* (0.0.0.422) by name, not left to GSimpleAction: it only does this itself
++   while nothing else listens to the action, and WebKit does once it has been
++   in a page's menu */
++static void zoomActivated(GSimpleAction *action, GVariant *parameter, gpointer userData)
++{
++    g_action_change_state(G_ACTION(action), parameter);
++}
++
 +#ifdef __riscos__
 +/* riscos: Ctrl+Page Down and Ctrl+Page Up go round the tabs (GTK keeps Ctrl+Tab for moving between controls) */
 +static void nextTabCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
@@ -50820,9 +51110,9 @@ index e5c3084c..0740a49e 100644
 +    int count = gtk_notebook_get_n_pages(notebook);
 +    if (count > 1)
 +        gtk_notebook_set_current_page(notebook, (gtk_notebook_get_current_page(notebook) + count - 1) % count);
-+}
+ }
 +#endif
-+
+ 
  static void searchCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
  {
      browser_tab_start_search(BROWSER_WINDOW(userData)->activeTab);
@@ -50886,7 +51176,7 @@ index e5c3084c..0740a49e 100644
  }
  
  static void toggleWebInspector(GSimpleAction *action, GVariant *parameter, gpointer userData)
-@@ -837,7 +1217,7 @@ static void openPrivateWindow(GSimpleAction *action, GVariant *parameter, gpoint
+@@ -837,7 +1264,7 @@ static void openPrivateWindow(GSimpleAction *action, GVariant *parameter, gpoint
          "is-ephemeral", TRUE,
  #endif
          "is-controlled-by-automation", webkit_web_view_is_controlled_by_automation(webView),
@@ -50895,7 +51185,7 @@ index e5c3084c..0740a49e 100644
          NULL));
  #if GTK_CHECK_VERSION(3, 98, 0)
      GtkWidget *newWindow = browser_window_new(GTK_WINDOW(window), window->webContext, networkSession);
-@@ -854,8 +1234,129 @@ static void openPrivateWindow(GSimpleAction *action, GVariant *parameter, gpoint
+@@ -854,8 +1281,129 @@ static void openPrivateWindow(GSimpleAction *action, GVariant *parameter, gpoint
  static void focusLocationBar(GSimpleAction *action, GVariant *parameter, gpointer userData)
  {
      gtk_widget_grab_focus(BROWSER_WINDOW(userData)->uriEntry);
@@ -50904,8 +51194,8 @@ index e5c3084c..0740a49e 100644
 +       all selected, ready to be typed over */
 +    gtk_editable_select_region(GTK_EDITABLE(BROWSER_WINDOW(userData)->uriEntry), 0, -1);
 +#endif
-+}
-+
+ }
+ 
 +#ifdef __riscos__
 +/* riscos: the RISC OS ways in (BrowserRISCOS.c) */
 +/* A Save box chosen from a Wimp menu opens once the menu has gone (a
@@ -50939,8 +51229,8 @@ index e5c3084c..0740a49e 100644
 +static void helpCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
 +{
 +    browser_riscos_show_help();
- }
- 
++}
++
 +static void openInNewTab(BrowserWindow *window, const char *uri)
 +{
 +    WebKitWebView *webView = browser_tab_get_web_view(window->activeTab);
@@ -51025,7 +51315,7 @@ index e5c3084c..0740a49e 100644
  static void reloadPage(GSimpleAction *action, GVariant *parameter, gpointer userData)
  {
      WebKitWebView *webView = browser_tab_get_web_view(BROWSER_WINDOW(userData)->activeTab);
-@@ -880,7 +1381,13 @@ static void loadHomePage(GSimpleAction *action, GVariant *parameter, gpointer us
+@@ -880,7 +1428,13 @@ static void loadHomePage(GSimpleAction *action, GVariant *parameter, gpointer us
  {
      BrowserWindow *window = BROWSER_WINDOW(userData);
      WebKitWebView *webView = browser_tab_get_web_view(window->activeTab);
@@ -51039,7 +51329,7 @@ index e5c3084c..0740a49e 100644
  }
  
  static void toggleFullScreen(GSimpleAction *action, GVariant *parameter, gpointer userData)
-@@ -1032,6 +1539,9 @@ static void browserWindowFinalize(GObject *gObject)
+@@ -1032,6 +1586,9 @@ static void browserWindowFinalize(GObject *gObject)
  
      g_clear_object(&window->editActionGroup);
      g_clear_pointer(&window->sessionFile, g_free);
@@ -51049,7 +51339,7 @@ index e5c3084c..0740a49e 100644
  
      G_OBJECT_CLASS(browser_window_parent_class)->finalize(gObject);
  }
-@@ -1059,6 +1569,13 @@ typedef enum {
+@@ -1059,6 +1616,13 @@ typedef enum {
      TOOLBAR_BUTTON_MENU
  } ToolbarButtonType;
  
@@ -51063,7 +51353,7 @@ index e5c3084c..0740a49e 100644
  static GtkWidget *addToolbarButton(GtkWidget *box, ToolbarButtonType type, const char *iconName, const char *actionName)
  {
      GtkWidget *button;
-@@ -1067,7 +1584,7 @@ static GtkWidget *addToolbarButton(GtkWidget *box, ToolbarButtonType type, const
+@@ -1067,7 +1631,7 @@ static GtkWidget *addToolbarButton(GtkWidget *box, ToolbarButtonType type, const
  #if GTK_CHECK_VERSION(3, 98, 5)
          button = gtk_button_new_from_icon_name(iconName);
  #else
@@ -51072,7 +51362,7 @@ index e5c3084c..0740a49e 100644
  #endif
          break;
      case TOOLBAR_BUTTON_TOGGLE:
-@@ -1075,7 +1592,7 @@ static GtkWidget *addToolbarButton(GtkWidget *box, ToolbarButtonType type, const
+@@ -1075,7 +1639,7 @@ static GtkWidget *addToolbarButton(GtkWidget *box, ToolbarButtonType type, const
  #if GTK_CHECK_VERSION(3, 98, 5)
          gtk_button_set_icon_name(GTK_BUTTON(button), iconName);
  #else
@@ -51081,7 +51371,7 @@ index e5c3084c..0740a49e 100644
  #endif
          break;
      case TOOLBAR_BUTTON_MENU:
-@@ -1083,7 +1600,7 @@ static GtkWidget *addToolbarButton(GtkWidget *box, ToolbarButtonType type, const
+@@ -1083,7 +1647,7 @@ static GtkWidget *addToolbarButton(GtkWidget *box, ToolbarButtonType type, const
  #if GTK_CHECK_VERSION(3, 98, 5)
          gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(button), iconName);
  #else
@@ -51090,7 +51380,7 @@ index e5c3084c..0740a49e 100644
  #endif
  
          break;
-@@ -1257,11 +1774,462 @@ static void browserWindowSetupEditorToolbar(BrowserWindow *window)
+@@ -1257,11 +1821,471 @@ static void browserWindowSetupEditorToolbar(BrowserWindow *window)
  #endif
  }
  
@@ -51272,6 +51562,15 @@ index e5c3084c..0740a49e 100644
 +    webkit_context_menu_append(menu, webkit_context_menu_item_new_separator());
 +    webkit_context_menu_append(menu, actionItem(window, "new-tab", "New tab", NULL));
 +    webkit_context_menu_append(menu, actionItem(window, "find", "Find in page...", NULL));
++    WebKitContextMenu *zoom = webkit_context_menu_new();
++    for (int i = 0; i < 5; i++) {
++        char label[8];
++        g_snprintf(label, sizeof label, "%d%%", zoomLevels[i]);
++        webkit_context_menu_append(zoom, actionItem(window, "zoom", label, g_variant_new_int32(zoomLevels[i])));
++    }
++    webkit_context_menu_append(zoom, webkit_context_menu_item_new_separator());
++    webkit_context_menu_append(zoom, actionItem(window, "zoom-default", "Reset view", NULL));
++    webkit_context_menu_append(menu, webkit_context_menu_item_new_with_submenu("Zoom", zoom));
 +    webkit_context_menu_append(menu, actionItem(window, "print", "Print...", NULL));
 +    webkit_context_menu_append(menu, webkit_context_menu_item_new_separator());
 +    /* Saved logins for this site: choose one to fill it in */
@@ -51553,7 +51852,7 @@ index e5c3084c..0740a49e 100644
      if (window->activeTab) {
          browser_tab_set_status_text(window->activeTab, NULL);
          g_clear_object(&window->favicon);
-@@ -1277,6 +2245,10 @@ static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint
+@@ -1277,6 +2301,10 @@ static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint
      }
  
      window->activeTab = tab;
@@ -51564,7 +51863,7 @@ index e5c3084c..0740a49e 100644
  
      WebKitWebView *webView = browser_tab_get_web_view(window->activeTab);
      if (webkit_web_view_is_editable(webView)) {
-@@ -1299,6 +2271,11 @@ static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint
+@@ -1299,6 +2327,11 @@ static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint
      g_signal_connect(webView, "load-failed", G_CALLBACK(webViewLoadFailed), window);
      g_signal_connect(webView, "decide-policy", G_CALLBACK(webViewDecidePolicy), window);
      g_signal_connect(webView, "mouse-target-changed", G_CALLBACK(webViewMouseTargetChanged), window);
@@ -51576,7 +51875,7 @@ index e5c3084c..0740a49e 100644
      g_signal_connect(webView, "notify::zoom-level", G_CALLBACK(webViewZoomLevelChanged), window);
      g_signal_connect(webView, "notify::favicon", G_CALLBACK(faviconChanged), window);
      g_signal_connect(webView, "enter-fullscreen", G_CALLBACK(webViewEnterFullScreen), window);
-@@ -1311,6 +2288,8 @@ static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint
+@@ -1311,6 +2344,8 @@ static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint
      g_signal_connect_object(webView, "notify::display-capture-state", G_CALLBACK(webViewMediaCaptureStateChanged), window, 0);
  
      g_object_set(window->uriEntry, "secondary-icon-activatable", TRUE, NULL);
@@ -51585,7 +51884,7 @@ index e5c3084c..0740a49e 100644
      g_signal_connect(window->uriEntry, "icon-press", G_CALLBACK(webViewUriEntryIconPressed), window);
  
      WebKitBackForwardList *backForwardlist = webkit_web_view_get_back_forward_list(webView);
-@@ -1320,7 +2299,12 @@ static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint
+@@ -1320,19 +2355,63 @@ static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint
  
  static void browserWindowTabAddedOrRemoved(GtkNotebook *notebook, BrowserTab *tab, guint tabIndex, BrowserWindow *window)
  {
@@ -51595,12 +51894,69 @@ index e5c3084c..0740a49e 100644
 +#else
      gtk_notebook_set_show_tabs(GTK_NOTEBOOK(window->notebook), gtk_notebook_get_n_pages(notebook) > 1);
 +#endif
++}
++
++#ifdef __riscos__
++/* (0.0.0.423) Zoom - 100% + along the top of the toolbar menu, as other
++   browsers have it: buttons of our own, as a menu's own items close it */
++static GtkWidget *zoomRowButton(GtkWidget *row, const char *label, const char *action, const char *tip)
++{
++    GtkWidget *button = gtk_button_new_with_label(label);
++    gtk_actionable_set_action_name(GTK_ACTIONABLE(button), action);
++    gtk_widget_set_tooltip_text(button, tip);
++    gtk_widget_set_focus_on_click(button, FALSE);
++    gtk_box_pack_start(GTK_BOX(row), button, FALSE, FALSE, 0);
++    return button;
  }
  
++static void addZoomRow(BrowserWindow *window, GtkWidget *popover)
++{
++    GtkWidget *stack = gtk_bin_get_child(GTK_BIN(popover));
++    GtkWidget *box = GTK_IS_STACK(stack) ? gtk_stack_get_child_by_name(GTK_STACK(stack), "main") : NULL;
++    if (!GTK_IS_BOX(box)) {
++        g_warning("Strada: no place for the menu's zoom buttons");
++        return;
++    }
++    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
++    gtk_container_set_border_width(GTK_CONTAINER(row), 4);
++    GtkWidget *label = gtk_label_new("Zoom");
++    gtk_label_set_xalign(GTK_LABEL(label), 0);
++    gtk_box_pack_start(GTK_BOX(row), label, TRUE, TRUE, 4);
++    zoomRowButton(row, "\342\210\222", "win.zoom-out", "Zoom out");
++    window->zoomButton = zoomRowButton(row, "100%", "win.zoom-default", "Reset view (100%)");
++    /* as wide for 50% as for 300% */
++    gtk_widget_set_size_request(window->zoomButton, 56, -1);
++    g_object_add_weak_pointer(G_OBJECT(window->zoomButton), (gpointer *)&window->zoomButton);
++    zoomRowButton(row, "+", "win.zoom-in", "Zoom in");
++    gtk_box_pack_start(GTK_BOX(box), row, FALSE, FALSE, 0);
++    gtk_box_reorder_child(GTK_BOX(box), row, 0);
++    gtk_widget_show_all(row);
++}
++#endif
++
  static void browserWindowBuildPopoverMenu(BrowserWindow *window, GtkWidget *parent)
-@@ -1348,11 +2332,53 @@ static void browserWindowBuildPopoverMenu(BrowserWindow *window, GtkWidget *pare
+ {
+     GMenu *menu = g_menu_new();
+     GMenu *section = g_menu_new();
++#ifndef __riscos__
+     GMenuItem *item = g_menu_item_new("Zoom Out", "win.zoom-out");
+     g_menu_item_set_attribute(item, "verb-icon", "s", "zoom-out-symbolic");
+     g_menu_append_item(section, item);
+     g_object_unref(item);
+ 
+-    item = g_menu_item_new("Zoom Original", "win.zoom-default");
++    item = g_menu_item_new("Reset view", "win.zoom-default");
+     g_menu_item_set_attribute(item, "verb-icon", "s", "zoom-original-symbolic");
+     g_menu_append_item(section, item);
+     g_object_unref(item);
+@@ -1347,12 +2426,73 @@ static void browserWindowBuildPopoverMenu(BrowserWindow *window, GtkWidget *pare
+     g_menu_append_item(menu, sectionItem);
      g_object_unref(sectionItem);
      g_object_unref(section);
++#else
++    /* (0.0.0.423) - 100% + is addZoomRow's */
++    g_object_unref(section);
++#endif
  
 +#ifdef __riscos__
 +    section = g_menu_new();
@@ -51621,6 +51977,21 @@ index e5c3084c..0740a49e 100644
 +    g_menu_append(section, "Save as text...", "win.save-text");
 +    g_menu_append(section, "Print...", "win.print");
 +    g_menu_append(section, "Find in page...", "win.find");
++    GMenu *zoomMenu = g_menu_new();
++    GMenu *zoomSection = g_menu_new();
++    g_menu_append(zoomSection, "50%", "win.zoom(50)");
++    g_menu_append(zoomSection, "75%", "win.zoom(75)");
++    g_menu_append(zoomSection, "100%", "win.zoom(100)");
++    g_menu_append(zoomSection, "125%", "win.zoom(125)");
++    g_menu_append(zoomSection, "150%", "win.zoom(150)");
++    g_menu_append_section(zoomMenu, NULL, G_MENU_MODEL(zoomSection));
++    g_object_unref(zoomSection);
++    zoomSection = g_menu_new();
++    g_menu_append(zoomSection, "Reset view", "win.zoom-default");
++    g_menu_append_section(zoomMenu, NULL, G_MENU_MODEL(zoomSection));
++    g_object_unref(zoomSection);
++    g_menu_append_submenu(section, "Zoom to", G_MENU_MODEL(zoomMenu));
++    g_object_unref(zoomMenu);
 +    g_menu_append(section, "View source", "win.view-source");
 +    /* riscos (0.0.0.237): the Web Inspector (also Ctrl+Shift+I, and Inspect
 +       element on a page's own menu) */
@@ -51652,13 +52023,14 @@ index e5c3084c..0740a49e 100644
      g_menu_append_section(menu, NULL, G_MENU_MODEL(section));
      g_object_unref(section);
  
-@@ -1365,8 +2391,14 @@ static void browserWindowBuildPopoverMenu(BrowserWindow *window, GtkWidget *pare
+@@ -1365,8 +2505,15 @@ static void browserWindowBuildPopoverMenu(BrowserWindow *window, GtkWidget *pare
      g_object_unref(menu);
  
      gtk_menu_button_set_popover(GTK_MENU_BUTTON(parent), popover);
 +#ifdef __riscos__
 +    g_signal_connect(popover, "show", G_CALLBACK(popoverShown), window);
 +    window->menuPopover = popover;
++    addZoomRow(window, popover);
 +    g_object_add_weak_pointer(G_OBJECT(popover), (gpointer *)&window->menuPopover);
 +#endif
  }
@@ -51667,9 +52039,11 @@ index e5c3084c..0740a49e 100644
  static const GActionEntry actions[] = {
      { "reload", reloadPage, NULL, NULL, NULL, { 0 } },
      { "reload-no-cache", reloadPageIgnoringCache, NULL, NULL, NULL, { 0 } },
-@@ -1382,34 +2414,181 @@ static const GActionEntry actions[] = {
+@@ -1381,35 +2528,183 @@ static const GActionEntry actions[] = {
+     { "zoom-in", zoomInCallback, NULL, NULL, NULL, { 0 } },
      { "zoom-out", zoomOutCallback, NULL, NULL, NULL, { 0 } },
      { "zoom-default", defaultZoomCallback, NULL, NULL, NULL, { 0 } },
++    { "zoom", zoomActivated, "i", "100", zoomToCallback, { 0 } },
      { "find", searchCallback, NULL, NULL, NULL, { 0 } },
 +#ifdef __riscos__
 +    { "preferences", choicesCallback, NULL, NULL, NULL, { 0 } },
@@ -51850,7 +52224,7 @@ index e5c3084c..0740a49e 100644
  #else
      gtk_style_context_add_class(gtk_widget_get_style_context(navigationBox), GTK_STYLE_CLASS_LINKED);
  #endif
-@@ -1437,15 +2616,35 @@ static void browser_window_init(BrowserWindow *window)
+@@ -1437,15 +2732,35 @@ static void browser_window_init(BrowserWindow *window)
      gtk_widget_show(navigationBox);
  #endif
  
@@ -51886,7 +52260,7 @@ index e5c3084c..0740a49e 100644
  #if GTK_CHECK_VERSION(3, 98, 5)
      gtk_box_append(GTK_BOX(toolbar), window->uriEntry);
  #else
-@@ -1453,9 +2652,22 @@ static void browser_window_init(BrowserWindow *window)
+@@ -1453,9 +2768,22 @@ static void browser_window_init(BrowserWindow *window)
      gtk_widget_show(window->uriEntry);
  #endif
  
@@ -51909,7 +52283,7 @@ index e5c3084c..0740a49e 100644
      browserWindowBuildPopoverMenu(window, button);
  
      GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-@@ -1473,6 +2685,25 @@ static void browser_window_init(BrowserWindow *window)
+@@ -1473,6 +2801,25 @@ static void browser_window_init(BrowserWindow *window)
      g_signal_connect(window->notebook, "page-removed", G_CALLBACK(browserWindowTabAddedOrRemoved), window);
      gtk_notebook_set_show_tabs(GTK_NOTEBOOK(window->notebook), FALSE);
      gtk_notebook_set_show_border(GTK_NOTEBOOK(window->notebook), FALSE);
@@ -51935,7 +52309,7 @@ index e5c3084c..0740a49e 100644
  #if GTK_CHECK_VERSION(3, 98, 5)
      gtk_box_append(GTK_BOX(window->mainBox), window->notebook);
      gtk_window_set_child(GTK_WINDOW(window), vbox);
-@@ -1587,6 +2818,10 @@ void browser_window_append_view(BrowserWindow *window, WebKitWebView *webView)
+@@ -1587,6 +2934,10 @@ void browser_window_append_view(BrowserWindow *window, WebKitWebView *webView)
      gtk_notebook_append_page(GTK_NOTEBOOK(window->notebook), tab, browser_tab_get_title_widget(BROWSER_TAB(tab)));
  #if GTK_CHECK_VERSION(3, 98, 5)
      g_object_set(gtk_notebook_get_page(GTK_NOTEBOOK(window->notebook), tab), "tab-expand", TRUE, NULL);
@@ -51946,7 +52320,7 @@ index e5c3084c..0740a49e 100644
  #else
      gtk_container_child_set(GTK_CONTAINER(window->notebook), tab, "tab-expand", TRUE, NULL);
  #endif
-@@ -1601,6 +2836,17 @@ void browser_window_load_uri(BrowserWindow *window, const char *uri)
+@@ -1601,6 +2952,17 @@ void browser_window_load_uri(BrowserWindow *window, const char *uri)
      browser_tab_load_uri(window->activeTab, uri);
  }
  
@@ -51964,7 +52338,7 @@ index e5c3084c..0740a49e 100644
  void browser_window_load_session(BrowserWindow *window, const char *sessionFile)
  {
      g_return_if_fail(BROWSER_IS_WINDOW(window));
-@@ -1651,7 +2897,7 @@ void browser_window_load_session(BrowserWindow *window, const char *sessionFile)
+@@ -1651,7 +3013,7 @@ void browser_window_load_session(BrowserWindow *window, const char *sessionFile)
  #endif
                  "settings", webkit_web_view_get_settings(previousWebView),
                  "user-content-manager", webkit_web_view_get_user_content_manager(previousWebView),
@@ -51973,7 +52347,7 @@ index e5c3084c..0740a49e 100644
                  NULL));
              browser_window_append_view(window, webView);
          }
-@@ -1716,7 +2962,7 @@ WebKitWebView *browser_window_get_or_create_web_view_for_automation(BrowserWindo
+@@ -1716,7 +3078,7 @@ WebKitWebView *browser_window_get_or_create_web_view_for_automation(BrowserWindo
          "settings", webkit_web_view_get_settings(webView),
          "user-content-manager", webkit_web_view_get_user_content_manager(webView),
          "is-controlled-by-automation", TRUE,
@@ -51982,7 +52356,7 @@ index e5c3084c..0740a49e 100644
          NULL));
  #if GTK_CHECK_VERSION(3, 98, 0)
      GtkWidget *newWindow = browser_window_new(GTK_WINDOW(window), window->webContext, window->networkSession);
-@@ -1742,7 +2988,7 @@ WebKitWebView *browser_window_create_web_view_in_new_tab_for_automation(BrowserW
+@@ -1742,7 +3104,7 @@ WebKitWebView *browser_window_create_web_view_in_new_tab_for_automation(BrowserW
          "user-content-manager", webkit_web_view_get_user_content_manager(webView),
          "is-controlled-by-automation", TRUE,
          "automation-presentation-type", WEBKIT_AUTOMATION_BROWSING_CONTEXT_PRESENTATION_TAB,
