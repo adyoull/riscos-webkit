@@ -1,9 +1,10 @@
 # Changelog
 
-Strada's builds, newest first. Not every number was a build that was kept.
-Builds before 0.0.0.350 are described by subject in
-[docs/HISTORY.md](docs/HISTORY.md). UnixLib's own changes ("web85" and so on)
-are in riscos-unixlib-web's changelog.
+Strada's builds, newest first. Not every number was a build that was kept. Those
+before 0.0.0.350 were put together afterwards from the commits; where a commit
+gives no number, the change is under its date. [docs/HISTORY.md](docs/HISTORY.md)
+has the same work by subject, in more detail. UnixLib's own changes ("web85" and
+so on) are in riscos-unixlib-web's changelog.
 
 ## 27 December 2026
 
@@ -81,3 +82,201 @@ are in riscos-unixlib-web's changelog.
   decoder is given back when no video is open.
 - **0.0.0.350** TLS handshakes finish before the Wimp's turn; Strada's logo on its
   `about:` pages.
+- **0.0.0.346** Times for secure connections in the log (`WEBKIT_TLS_TIMES`).
+- **0.0.0.345** RISC OS 5's 128 MB limit on a dynamic area is lifted while Strada's
+  is made, and put back.
+
+## 23 December 2026
+
+- **0.0.0.344** Decoding video on the ARM comes after the page's own work on the
+  worker cores.
+- **0.0.0.343** Fixed: a video could be told it had pictures ready that it hadn't.
+- **0.0.0.342** UnixLib 5.0.3.17 (web74).
+- **0.0.0.341** A page is told of every dropped picture, so it can lower the quality.
+- **0.0.0.340** Fixed: the hardware decoder is closed before the page task ends when
+  page scripts run on a worker core.
+- **0.0.0.339** Fixed: iPlayer stopped at some changes of quality.
+- **0.0.0.338** Page scripts run on a worker core by default on the ARMX6 ("stage
+  2"). A playing video no longer slows the timers YouTube checks.
+- **0.0.0.337** The video decoder leaves core 0 more time for the page.
+- **0.0.0.336** The Choices' setting for videos that start by themselves works from
+  the next page or tab.
+- **0.0.0.335** Timers get a turn after a long redraw. Pages are put together on a
+  worker core by default.
+- **0.0.0.333** ARMX6: video by the GC320 by default (`Strada$Video2D off`: not). The
+  advert blocker can be turned off at once in the Choices, or by `--no-blocker`.
+- **0.0.0.331, 332** UnixLib web73: waits on worker cores keep time.
+- **0.0.0.330** A `file:` address given to a Strada already running opens. A box says
+  so when !MesaLibs can't be loaded.
+- **0.0.0.328** UnixLib 5.0.3.17-rc2 (web71).
+
+## 22 December 2026
+
+- **0.0.0.326, 327** UnixLib 5.0.3.16 (web69, web70): carrying on after a fault, with
+  each program's own registers.
+- **0.0.0.323 to 325** Strada's dynamic areas and threads have their own names in the
+  Task Manager and !Cores.
+- **0.0.0.317 to 322** JavaScript on 32-bit: megamorphic caches, compiled `/u` and `/v`
+  regular expressions, and the fast `for...of` over Map and Set.
+- **0.0.0.316** UnixLib 5.0.3.15-rc10 (web67).
+- **0.0.0.314, 315** Fixed: WebAssembly tail calls into another module or out to
+  JavaScript stopped the page task; some calls with SIMD arguments lost a value.
+- **0.0.0.312, 313** Review of the JITs. Fixed: a crash when Web Workers compiled at
+  the same time as the page; `String.prototype.at`; WebAssembly `select` of 64-bit
+  values and `nearest(-0.5)`.
+- **0.0.0.310, 311** Fixed: the picture stopped at a change of quality.
+  `Strada$VideoDecoder arm`: H.264 decoded on the ARM.
+- **0.0.0.309** Fixes from a code review: an unaligned load at every call with
+  variable arguments on the ARMX6, video drawn past the window's edge, and sites
+  opening Strada's `about:` pages.
+
+## 21 December 2026
+
+- **0.0.0.306, 307** Threads have priorities under MWC (`Strada$ThreadPriorities off`:
+  not).
+- **0.0.0.304** The JavaScript heap takes memory in bigger pieces.
+- **0.0.0.303** ARMX6: `Strada$Video2D on`, video scaled into the window by the GC320.
+- **0.0.0.302** `Strada$VideoMax`: the biggest picture asked for from video sites.
+- **0.0.0.300, 301** What's drawn over a video through a transparent group counts as
+  over it. FFmpeg devkit riscos26.
+- Numbers not recorded (up to 0.0.0.299): `Strada$` system variables in place of
+  `MiniBrowser$`, which are still read. Choices in sections; `about:about` and
+  `about:strada`. Closing the last window leaves Strada on the icon bar. The next
+  frame starts as soon as one is sent (`Strada$FrameAhead`).
+
+## 20 December 2026
+
+- **0.0.0.278** UnixLib 5.0.3.15-rc1 (web59).
+- **0.0.0.276** The GPU copies pages into the window through RISC3D 0.17's calls.
+- **0.0.0.271** WebAssembly atomics and shared memory work on 32-bit.
+- **0.0.0.269, 270** Fixed: a 64-bit WebAssembly load at an address that wasn't a whole
+  word ended the page task.
+- Numbers not recorded: ARMX6: libpng's and woff2's fast paths made safe for its CPU.
+  Only what a frame changes is given to the GPU to finish.
+
+## 18 and 19 December 2026
+
+- Numbers not recorded (0.0.0.249 to 268): ARMX6: pages drawn by the GPU without
+  being read back, and copied into the window by EtnaRender. DOMJIT on. Animations
+  that draw nothing no longer keep the page redrawing. The compositor can run on a
+  worker core.
+- **0.0.0.248** malloc keeps some memory at the top of its heap, so it asks RISC OS
+  less often.
+- **0.0.0.247** Fixed: the gap under BBC News's headlines; red and blue swapped with
+  the GPU off.
+- **0.0.0.245, 246** Fixed: BBC's "Your account" with the optimising JIT on.
+- **0.0.0.239** The Web Inspector (Ctrl-Shift-I).
+- **0.0.0.236** Web Workers and the garbage collector's thread run on MWC's worker
+  cores. Fixed: several WebAssembly memory operations on 32-bit.
+- **0.0.0.233** Painting threads, one for each worker core.
+
+## 12 to 17 December 2026
+
+- **0.0.0.231** Runs on the ARMX6: unaligned loads and stores are put right (UnixLib
+  web58).
+- **0.0.0.230** StradaIPC 0.02, on the SWI chunk, message and errors ROOL allocated.
+- Numbers not recorded (0.0.0.211 to 229): **WebKitGTK 2.54.3**, from 2.52.6, with the
+  32-bit JITs upstream had turned off or deleted put back. Pages put together by
+  Skia. YouTube plays on it. Service workers off unless asked for. FFmpeg with the
+  i.MX6's hardware decoder.
+- **0.0.0.210** Going back reloads a page unless `Strada$PageCache on`: kept pages used
+  up RISC OS's addresses.
+- **0.0.0.209** Fixed: a video's picture stayed over the next page. AV1 video with MWC,
+  if asked for.
+- Number not recorded: the page has Wimp scroll bars (`Strada$WimpScroll off`: not).
+- **0.0.0.207** Colour emoji.
+- **0.0.0.204, 205** WebAssembly SIMD, and WebKit's NEON string code, on 32-bit.
+
+## 4 to 11 December 2026: several cores
+
+- **0.0.0.203** The browser's output goes to a file.
+- **0.0.0.189** The desktop keeps running while Strada starts.
+- **0.0.0.188** The program is read while the loading window shows.
+- **0.0.0.187, 190 to 202** UnixLib web42 to web55: shorter waits for its locks, and a
+  bigger JavaScript heap when page scripts are on a worker core.
+- **0.0.0.186** Mbed TLS 3.6.8.
+- **0.0.0.158 to 184** "Stage 2" made quicker: frames, waits and wake-ups between the
+  worker core and core 0.
+- **0.0.0.152 to 157** "Stage 2" works: WebKit's main thread, with page scripts, on a
+  worker core.
+- **0.0.0.151** Shared areas left by the three tasks closing together are removed.
+- **0.0.0.148, 149** Pictures are decoded on the worker cores.
+- **0.0.0.145, 146** Fixed: the machine could lock up as Strada closed.
+
+## 28 to 30 November 2026
+
+- **0.0.0.108** YouTube's desktop site by default; video up to 30 frames a second.
+- **0.0.0.107** GPU memory claimed ahead for the page.
+- **0.0.0.103** GPU textures are kept for 30 s before they're given back.
+- **0.0.0.102** Mesa comes from !MesaLibs, and isn't built in.
+- **0.0.0.99** Speed-ups to parsing, style, layout and strings brought back from newer
+  WebKits.
+- **0.0.0.94** Built with a profile of real use.
+
+## 24 to 26 November 2026
+
+- **0.0.0.92, 93** Quicker unaligned loads, matrices and blurs (NEON).
+- **0.0.0.88 to 91** Zoom is told this is Chrome on Linux. The video overlay comes back
+  after a change of tab.
+- **0.0.0.87** The CSS selector JIT on 32-bit ARM.
+- **0.0.0.86** Fonts are matched once for each family and style.
+- **0.0.0.84, 85** The StradaIPC module: video frames go straight from the page task to
+  the screen.
+- **0.0.0.81 to 83** The GPU by default for pages with layers. Only what changed is
+  drawn. 32 MB for compiled code.
+- **0.0.0.75 to 78** Video decoded on a thread of its own.
+- **0.0.0.71 to 74** Fixed: seeking went back to the key frame. Videos may start with
+  sound.
+- **0.0.0.68 to 70, 79, 80** The page, and then video, shown by the GPU. The hardware
+  overlay stays the default for video.
+
+## 19 to 23 November 2026: WebKitGTK 2.52.6
+
+- **0.0.0.63 to 67** Video through a hardware overlay. A home page at the start.
+- **0.0.0.61, 62** Fixed: a page task that hung on closing.
+- **0.0.0.56 to 60** Pages copied into the window rather than blended, from shared
+  memory, in the screen's own colour order.
+- **0.0.0.51 to 53** A page's repeating timers are slowed while its video plays.
+- Numbers not recorded (0.0.0.35 to 50): **WebKitGTK 2.52.6**, from 2.44.0, built with
+  GCC 16 and drawn by Skia. The regular expression JIT on 32-bit. An advert and
+  tracker blocker.
+- **0.0.0.34** Hardware divide in compiled JavaScript, where the CPU has it.
+- **0.0.0.33** Memory is given back when Strada quits (UnixLib web16).
+
+## 17 and 18 November 2026
+
+- **0.0.0.32** YouTube's player (Media Source Extensions), with the Pi's hardware
+  decoder.
+- **0.0.0.31** Built for NEON. Fixed: two tabs loading one site ended the page task.
+- **0.0.0.30** Quicker pictures; secure connections resumed.
+- **0.0.0.29** Tabs on top and a toolbar under them. The padlock works.
+- **0.0.0.24 to 28** A front end to the RISC OS Style Guide: Save boxes, function keys,
+  Hotlist and History, files dropped on the window or icon.
+- **0.0.0.23** Memory and stacks in each task's own areas.
+- **0.0.0.21, 22** The GPU, through RISC3D. Off by default then.
+- **0.0.0.20** Downloads ask where to save with a Save box.
+
+## 9 to 12 November 2026: the first builds
+
+- **0.0.0.19** The disc cache stores files.
+- **0.0.0.18** Secure connections by Mbed TLS, in the network task.
+- **0.0.0.17** The desktop keeps running while a page works. The JIT on under RISC
+  OS 5.
+- **0.0.0.16** A loading window and icon at once. Links from other programs open.
+- **0.0.0.11 to 15** Fixed: aborts and guard pages on RISC OS 5 that RISC OS on Linux
+  let through.
+- **0.0.0.9, 10** Quicker screen updates and messages between the tasks.
+- **0.0.0.8** One copy of the program in memory for all three tasks.
+- **0.0.0.6, 7** NEON libraries. A busy task polls the Wimp far less.
+- **0.0.0.2 to 5** Fixed: memory shared between the tasks could go before it was
+  opened.
+- **0.0.0.1** The first numbered build, 9 November.
+
+## Before build numbers: 21 October to 9 November 2026
+
+- **9 Nov** Choices, saved passwords and a primary password.
+- **8 Nov** The name Strada; it was MiniBrowser. Web Audio; WebRTC calls, cameras and
+  screen sharing.
+- **1 Nov** JavaScript compiled by JavaScriptCore's JITs (Baseline and DFG).
+- **22 Oct** WebKitGTK 2.44.0: the first browser, with its tasks as Wimp tasks.
+- **21 Oct** JavaScriptCore alone: the `jsc` shell.
