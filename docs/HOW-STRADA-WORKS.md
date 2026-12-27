@@ -27,7 +27,8 @@ four in a row end as they start, a box says that pages can't load.
 ### A task for each tab
 
 On a Pi 4 with MWC 1.24 or later (from 0.0.0.429), each tab has a page task of
-its own, with the page's memory in that task's slot instead of dynamic areas. It's off on the ARMX6 and on RISC OS on Linux.
+its own, with the page's memory in that task's slot instead of
+dynamic areas. It's off on the ARMX6 and on RISC OS on Linux.
 `*Set Strada$TabTasks on` or `off` before starting Strada chooses it yourself.
 
 - **A page that fails takes only its own tab.** Otherwise all the tabs share one
@@ -42,8 +43,8 @@ its own, with the page's memory in that task's slot instead of dynamic areas. It
   as the ARMX6. The Wimp maps a task's slot out each time it polls. On core 0
   the script then had to have each page of its memory mapped back in, and lost a
   sixth of its speed; on a worker core, MWC keeps the memory mapped.
-- **Octane:** 5,574 on a Pi 4 (5,409 without this mode, 4,563 with it before
-  0.0.0.411) and 1,363 on the ARMX6 (1,411 without). One run each.
+- **Octane:** 5,725 on a Pi 4 with 0.0.0.429 (before it, 5,574 in this mode and
+  5,409 without), and 1,411 on the ARMX6 without this mode. One run each.
 - **It costs** about 30 MB more for each tab. On a Pi 4 with 2 GB free, a YouTube
   page and two others are enough to make one of the tabs sleep.
 - **It needs MWC 1.24 or later.** Before that, a wake-up meant for one program
