@@ -8,6 +8,9 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 27 December 2026
 
+- **0.0.0.427** A YouTube tab uses about 45 MB less: work buffers of the JavaScript
+  compiler that one very large function had made big were kept while the tab was
+  open. A site may hold 32 MB of video ready (64 in 0.0.0.425).
 - **0.0.0.425** A site may hold at most 64 MB of video (and 8 MB of sound) ready;
   it was 304 MB, more than half of what a tab can have. `Strada$VideoBuffer <MB>`
   changes it. With a task for each tab, caches are freed before the tab's memory is
