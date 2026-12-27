@@ -164,6 +164,26 @@ index 02a60298..6632a49d 100644
  #else
  #error "The cacheFlush support is missing on this platform."
  #endif
+diff --git a/Source/JavaScriptCore/assembler/AssemblerBuffer.cpp b/Source/JavaScriptCore/assembler/AssemblerBuffer.cpp
+index 462d0cd2..0dc6fa22 100644
+--- a/Source/JavaScriptCore/assembler/AssemblerBuffer.cpp
++++ b/Source/JavaScriptCore/assembler/AssemblerBuffer.cpp
+@@ -42,6 +42,15 @@ ThreadSpecificAssemblerData& threadSpecificAssemblerData()
+         [] () {
+             threadSpecificAssemblerDataPtr = new ThreadSpecificAssemblerData();
+         });
++#if OS(RISCOS)
++    // riscos (0.0.0.427): each thread that compiles keeps its biggest buffer
++    // for the next function. One function of YouTube's made that 35 MB, kept
++    // as long as the tab was open. One over 1 MB goes when the next compile
++    // starts (this is asked at the start and the end of each).
++    auto& kept = **threadSpecificAssemblerDataPtr;
++    if (kept.capacity() > 1024 * 1024)
++        kept.clear();
++#endif
+     return *threadSpecificAssemblerDataPtr;
+ }
+ 
 diff --git a/Source/JavaScriptCore/assembler/CPU.cpp b/Source/JavaScriptCore/assembler/CPU.cpp
 index d6b5afd6..65f800fa 100644
 --- a/Source/JavaScriptCore/assembler/CPU.cpp
@@ -393,7 +413,7 @@ index 89506ea0..4280eb37 100644
  
  inline bool optimizeForARM64()
 diff --git a/Source/JavaScriptCore/assembler/LinkBuffer.cpp b/Source/JavaScriptCore/assembler/LinkBuffer.cpp
-index 63fdfb78..c037fb7b 100644
+index 63fdfb78..858bc302 100644
 --- a/Source/JavaScriptCore/assembler/LinkBuffer.cpp
 +++ b/Source/JavaScriptCore/assembler/LinkBuffer.cpp
 @@ -24,6 +24,7 @@
@@ -425,6 +445,21 @@ index 63fdfb78..c037fb7b 100644
  
      return codeRef;
  }
+@@ -235,6 +250,14 @@ public:
+         if (m_bufferProvided)
+             return;
+ 
++#if OS(RISCOS)
++        // riscos (0.0.0.427): one over 1 MB isn't kept for the next function
++        // (YouTube: 7.6 MB, for good)
++        if (m_size > 1024 * 1024) {
++            BranchCompactionLinkBufferMalloc::free(m_data);
++            return;
++        }
++#endif
+         auto& threadSpecific = threadSpecificBranchCompactionLinkBuffer();
+         threadSpecific->takeBufferIfLarger(*this);
+ 
 diff --git a/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h b/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h
 index d764ed66..954f3a0f 100644
 --- a/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h
@@ -753,7 +788,7 @@ index d04dddf4..7f6b72ad 100644
  
  namespace JSC {
 diff --git a/Source/JavaScriptCore/bytecode/InlineCacheCompiler.cpp b/Source/JavaScriptCore/bytecode/InlineCacheCompiler.cpp
-index c6ad00c2..2abac6f3 100644
+index c6ad00c2..16c4dd90 100644
 --- a/Source/JavaScriptCore/bytecode/InlineCacheCompiler.cpp
 +++ b/Source/JavaScriptCore/bytecode/InlineCacheCompiler.cpp
 @@ -529,7 +529,7 @@ static bool NODELETE forInBy(AccessCase::AccessType type)
@@ -765,7 +800,7 @@ index c6ad00c2..2abac6f3 100644
  static bool NODELETE isStateless(AccessCase::AccessType type)
  {
      switch (type) {
-@@ -1327,9 +1327,198 @@ void InlineCacheCompiler::emitExplicitExceptionHandler()
+@@ -1327,9 +1327,202 @@ void InlineCacheCompiler::emitExplicitExceptionHandler()
          m_jit->jumpThunk(CodeLocationLabel(m_vm.getCTIStub(CommonJITThunkID::HandleException).retaggedCode<NoPtrTag>()));
  }
  
@@ -937,10 +972,14 @@ index c6ad00c2..2abac6f3 100644
 +    slowCases.append(jit.branchTest8(CCallHelpers::NonZero, CCallHelpers::Address(scratch3GPR, Entry::offsetOfReallocating())));
 +    jit.load32(CCallHelpers::Address(scratch3GPR, Entry::offsetOfNewStructureID()), scratch2GPR);
 +    jit.load16(CCallHelpers::Address(scratch3GPR, Entry::offsetOfOffset()), scratch3GPR);
-+    auto replace = jit.branch32(CCallHelpers::Equal, scratch2GPR, scratch1GPR);
-+    jit.store32(scratch2GPR, CCallHelpers::Address(baseGPR, JSCell::structureIDOffset()));
-+    replace.link(&jit);
++    // The value first, then the structure that says it's there (0.0.0.428): a
++    // compiler on another core that saw the structure first would read 0.0, as
++    // a cleared slot isn't "empty" on 32-bit. When the property was there
++    // already, this writes the structure it has.
 +    jit.storeProperty(valueRegs, baseGPR, scratch3GPR, scratch1GPR);
++    if (Options::useConcurrentJIT())
++        jit.storeFence();
++    jit.store32(scratch2GPR, CCallHelpers::Address(baseGPR, JSCell::structureIDOffset()));
 +}
 +#endif
 +
@@ -965,7 +1004,7 @@ index c6ad00c2..2abac6f3 100644
      allocator.lock(m_propertyCache.baseRegs());
      allocator.lock(m_propertyCache.valueRegs());
      allocator.lock(m_propertyCache.m_extraGPR);
-@@ -1342,7 +1531,7 @@ ScratchRegisterAllocator InlineCacheCompiler::makeDefaultScratchAllocator(GPRReg
+@@ -1342,7 +1535,7 @@ ScratchRegisterAllocator InlineCacheCompiler::makeDefaultScratchAllocator(GPRReg
      allocator.lock(m_propertyCache.m_arrayProfileGPR);
      allocator.lock(extraToLock);
  
@@ -974,7 +1013,7 @@ index c6ad00c2..2abac6f3 100644
          allocator.lock(GPRInfo::handlerGPR);
  
      return allocator;
-@@ -2036,6 +2225,12 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
+@@ -2036,6 +2229,12 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
  
      case AccessCase::ArrayLengthStore: {
          ASSERT(!accessCase.viaGlobalProxy());
@@ -987,7 +1026,7 @@ index c6ad00c2..2abac6f3 100644
  
          jit.load8(CCallHelpers::Address(baseGPR, JSCell::indexingTypeAndMiscOffset()), scratchGPR);
          jit.and32(CCallHelpers::TrustedImm32(IndexingModeMask), scratchGPR);
-@@ -2081,6 +2276,7 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
+@@ -2081,6 +2280,7 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
          } else
              m_failAndIgnore.append(failAndIgnore);
          return;
@@ -995,7 +1034,7 @@ index c6ad00c2..2abac6f3 100644
      }
  
      case AccessCase::RegExpLastIndexStore: {
-@@ -2468,7 +2664,7 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
+@@ -2468,7 +2668,7 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
          fallThrough.append(jit.branchIfNotTrue(m_propertyCache.propertyGPR()));
  #else
          fallThrough.append(jit.branch32(CCallHelpers::NotEqual, m_propertyCache.propertyTagGPR(), CCallHelpers::TrustedImm32(JSValue::BooleanTag)));
@@ -1004,7 +1043,7 @@ index c6ad00c2..2abac6f3 100644
  #endif
          emitDefaultGuard();
          break;
-@@ -2482,7 +2678,7 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
+@@ -2482,7 +2682,7 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
          fallThrough.append(jit.branchIfNotFalse(m_propertyCache.propertyGPR()));
  #else
          fallThrough.append(jit.branch32(CCallHelpers::NotEqual, m_propertyCache.propertyTagGPR(), CCallHelpers::TrustedImm32(JSValue::BooleanTag)));
@@ -1013,7 +1052,7 @@ index c6ad00c2..2abac6f3 100644
  #endif
          emitDefaultGuard();
          break;
-@@ -2982,6 +3178,92 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
+@@ -2982,6 +3182,92 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
          return;
      }
  
@@ -1106,7 +1145,7 @@ index c6ad00c2..2abac6f3 100644
      case AccessCase::IndexedMegamorphicLoad: {
  #if USE(JSVALUE64)
          ASSERT(!accessCase.viaGlobalProxy());
-@@ -3238,6 +3520,8 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
+@@ -3238,6 +3524,8 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
          return;
      }
  
@@ -1115,7 +1154,7 @@ index c6ad00c2..2abac6f3 100644
      case AccessCase::LoadMegamorphicGetter:
          // No structure guard; the getter cache lookup in generateAccessCase validates (structure, uid).
          break;
-@@ -3520,6 +3804,14 @@ void InlineCacheCompiler::generateAccessCase(unsigned index, AccessCase& accessC
+@@ -3520,6 +3808,14 @@ void InlineCacheCompiler::generateAccessCase(unsigned index, AccessCase& accessC
      case AccessCase::Setter:
      case AccessCase::LoadMegamorphicGetter:
      case AccessCase::IntrinsicGetter: {
@@ -1130,7 +1169,7 @@ index c6ad00c2..2abac6f3 100644
          if (accessCase.m_type == AccessCase::LoadMegamorphicGetter) {
              // Resolve the GetterSetter cell from the getter cache into scratchGPR, then fall through
              // to the shared getter-call sequence. A cache miss repatches to the generic slow path.
-@@ -3547,7 +3839,9 @@ void InlineCacheCompiler::generateAccessCase(unsigned index, AccessCase& accessC
+@@ -3547,7 +3843,9 @@ void InlineCacheCompiler::generateAccessCase(unsigned index, AccessCase& accessC
                  ok.link(&jit);
              } else
                  m_failAndRepatch.append(slowCases);
@@ -1141,7 +1180,7 @@ index c6ad00c2..2abac6f3 100644
              Structure* currStructure = accessCase.structure();
              if (auto* object = accessCase.tryGetAlternateBase())
                  currStructure = object->structure();
-@@ -4861,10 +5155,13 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
+@@ -4861,10 +5159,13 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
          case AccessType::InstanceOf:
              return AccessCase::create(vm(), codeBlock, AccessCase::InstanceOfMegamorphic, nullptr);
  
@@ -1156,7 +1195,7 @@ index c6ad00c2..2abac6f3 100644
  
              // Currently, we do not apply megamorphic cache for "length" property since Array#length and String#length are too common.
              if (!canUseMegamorphicGetById(vm(), identifier.uid()))
-@@ -4878,6 +5175,10 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
+@@ -4878,6 +5179,10 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
                          break;
                      }
                  }
@@ -1167,7 +1206,7 @@ index c6ad00c2..2abac6f3 100644
                  if (allGetters)
                      return AccessCase::create(vm(), codeBlock, AccessCase::LoadMegamorphicGetter, identifier);
              }
-@@ -4903,6 +5204,10 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
+@@ -4903,6 +5208,10 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
          }
          case AccessType::GetByVal:
          case AccessType::GetByValWithThis: {
@@ -1178,7 +1217,7 @@ index c6ad00c2..2abac6f3 100644
              unsigned numberOfUndesiredMegamorphicAccessVariants = 0;
              for (auto& accessCase : cases) {
                  if (accessCase->type() != AccessCase::Load && accessCase->type() != AccessCase::Miss)
-@@ -4922,7 +5227,6 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
+@@ -4922,7 +5231,6 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
  
              return AccessCase::create(vm(), codeBlock, AccessCase::IndexedMegamorphicLoad, nullptr);
          }
@@ -1186,7 +1225,7 @@ index c6ad00c2..2abac6f3 100644
          case AccessType::PutByIdStrict:
          case AccessType::PutByIdSloppy: {
              auto identifier = m_propertyCache.m_identifier;
-@@ -4951,7 +5255,8 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
+@@ -4951,7 +5259,8 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
                  allAreSimpleReplaceOrTransition = false;
  
  #if USE(JSVALUE32_64)
@@ -1196,7 +1235,7 @@ index c6ad00c2..2abac6f3 100644
  #endif
  
              if (allAreSimpleReplaceOrTransition)
-@@ -4988,9 +5293,12 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
+@@ -4988,9 +5297,12 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
                  return AccessCase::create(vm(), codeBlock, AccessCase::IndexedMegamorphicStore, nullptr);
              return nullptr;
          }
@@ -1210,7 +1249,7 @@ index c6ad00c2..2abac6f3 100644
              unsigned numberOfUndesiredMegamorphicAccessVariants = 0;
              for (auto& accessCase : cases) {
                  if (accessCase->type() != AccessCase::InHit && accessCase->type() != AccessCase::InMiss)
-@@ -5015,6 +5323,10 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
+@@ -5015,6 +5327,10 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
              return AccessCase::create(vm(), codeBlock, AccessCase::InMegamorphic, useHandlerIC() ? nullptr : identifier);
          }
          case AccessType::InByVal: {
@@ -1221,7 +1260,7 @@ index c6ad00c2..2abac6f3 100644
              unsigned numberOfUndesiredMegamorphicAccessVariants = 0;
              for (auto& accessCase : cases) {
                  if (accessCase->type() != AccessCase::InHit && accessCase->type() != AccessCase::InMiss)
-@@ -5034,7 +5346,6 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
+@@ -5034,7 +5350,6 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
  
              return AccessCase::create(vm(), codeBlock, AccessCase::IndexedMegamorphicIn, nullptr);
          }
@@ -1229,7 +1268,7 @@ index c6ad00c2..2abac6f3 100644
          default:
              break;
          }
-@@ -5446,6 +5757,10 @@ AccessGenerationResult InlineCacheCompiler::compile(const GCSafeConcurrentJSLock
+@@ -5446,6 +5761,10 @@ AccessGenerationResult InlineCacheCompiler::compile(const GCSafeConcurrentJSLock
  
  #if CPU(ADDRESS64)
  
@@ -1240,7 +1279,7 @@ index c6ad00c2..2abac6f3 100644
  template<bool ownProperty>
  static void loadHandlerImpl(VM&, CCallHelpers& jit, JSValueRegs baseJSR, JSValueRegs resultJSR, GPRReg scratch1GPR, GPRReg scratch2GPR)
  {
-@@ -5527,6 +5842,8 @@ MacroAssemblerCodeRef<JITThunkPtrTag> getByIdMissHandler(VM&)
+@@ -5527,6 +5846,8 @@ MacroAssemblerCodeRef<JITThunkPtrTag> getByIdMissHandler(VM&)
      return FINALIZE_THUNK(patchBuffer, JITThunkPtrTag, "GetById Miss handler"_s, "GetById Miss handler");
  }
  
@@ -1249,7 +1288,7 @@ index c6ad00c2..2abac6f3 100644
  template<bool isAccessor>
  static void customGetterHandlerImpl(VM& vm, CCallHelpers& jit, JSValueRegs baseJSR, JSValueRegs resultJSR, GPRReg propertyCacheGPR, GPRReg scratch1GPR, GPRReg scratch2GPR, GPRReg scratch3GPR)
  {
-@@ -5833,6 +6150,11 @@ MacroAssemblerCodeRef<JITThunkPtrTag> getByIdModuleNamespaceLoadHandler(VM&)
+@@ -5833,6 +6154,11 @@ MacroAssemblerCodeRef<JITThunkPtrTag> getByIdModuleNamespaceLoadHandler(VM&)
  }
  
  // FIXME: We may need to implement it in offline asm eventually to share it with non JIT environment.
@@ -1261,7 +1300,7 @@ index c6ad00c2..2abac6f3 100644
  MacroAssemblerCodeRef<JITThunkPtrTag> putByIdReplaceHandler(VM&)
  {
      CCallHelpers jit;
-@@ -5841,7 +6163,11 @@ MacroAssemblerCodeRef<JITThunkPtrTag> putByIdReplaceHandler(VM&)
+@@ -5841,7 +6167,11 @@ MacroAssemblerCodeRef<JITThunkPtrTag> putByIdReplaceHandler(VM&)
      using BaselineJITRegisters::PutById::valueJSR;
      using BaselineJITRegisters::PutById::propertyCacheGPR;
      using BaselineJITRegisters::PutById::scratch1GPR;
@@ -1273,7 +1312,7 @@ index c6ad00c2..2abac6f3 100644
  
      InlineCacheCompiler::emitDataICPrologue(jit);
      traceHandler(jit, ICEvent::PutByIdReplaceHandler);
-@@ -5862,6 +6188,8 @@ MacroAssemblerCodeRef<JITThunkPtrTag> putByIdReplaceHandler(VM&)
+@@ -5862,6 +6192,8 @@ MacroAssemblerCodeRef<JITThunkPtrTag> putByIdReplaceHandler(VM&)
      return FINALIZE_THUNK(patchBuffer, JITThunkPtrTag, "PutById Replace handler"_s, "PutById Replace handler");
  }
  
@@ -1282,7 +1321,7 @@ index c6ad00c2..2abac6f3 100644
  // FIXME: We may need to implement it in offline asm eventually to share it with non JIT environment.
  template<bool allocating, bool reallocating>
  static void transitionHandlerImpl(VM& vm, CCallHelpers& jit, CCallHelpers::JumpList& allocationFailure, JSValueRegs baseJSR, JSValueRegs valueJSR, GPRReg scratch1GPR, GPRReg scratch2GPR, GPRReg scratch3GPR, GPRReg scratch4GPR)
-@@ -7346,6 +7674,14 @@ MacroAssemblerCodeRef<JITThunkPtrTag> setPrivateBrandHandler(VM&)
+@@ -7346,6 +7678,14 @@ MacroAssemblerCodeRef<JITThunkPtrTag> setPrivateBrandHandler(VM&)
      return FINALIZE_THUNK(patchBuffer, JITThunkPtrTag, "SetPrivateBrand handler"_s, "SetPrivateBrand handler");
  }
  
@@ -1297,7 +1336,7 @@ index c6ad00c2..2abac6f3 100644
  AccessGenerationResult InlineCacheCompiler::compileHandler(const GCSafeConcurrentJSLocker&, Vector<AccessCase*, 16>&& poly, CodeBlock* codeBlock, AccessCase& accessCase)
  {
      SuperSamplerScope superSamplerScope(false);
-@@ -7457,6 +7793,69 @@ AccessGenerationResult InlineCacheCompiler::compileOneAccessCaseHandler(const Ve
+@@ -7457,6 +7797,69 @@ AccessGenerationResult InlineCacheCompiler::compileOneAccessCaseHandler(const Ve
              return finishPreCompiledCodeGeneration(stub.releaseNonNull());
          }
      } else {
@@ -1367,7 +1406,7 @@ index c6ad00c2..2abac6f3 100644
          if (!accessCase.usesPolyProto()) {
              Vector<ObjectPropertyCondition, 64> watchedConditions;
              Vector<ObjectPropertyCondition, 64> checkingConditions;
-@@ -8182,6 +8581,7 @@ AccessGenerationResult InlineCacheCompiler::compileOneAccessCaseHandler(const Ve
+@@ -8182,6 +8585,7 @@ AccessGenerationResult InlineCacheCompiler::compileOneAccessCaseHandler(const Ve
                  break;
              }
          }
@@ -1375,7 +1414,7 @@ index c6ad00c2..2abac6f3 100644
  
          SharedJITStubSet::Searcher searcher {
              SharedJITStubSet::propertyCacheKey(m_propertyCache),
-@@ -8196,7 +8596,38 @@ AccessGenerationResult InlineCacheCompiler::compileOneAccessCaseHandler(const Ve
+@@ -8196,7 +8600,38 @@ AccessGenerationResult InlineCacheCompiler::compileOneAccessCaseHandler(const Ve
          }
      }
  
@@ -1414,7 +1453,7 @@ index c6ad00c2..2abac6f3 100644
      m_allocator = &allocator;
      m_scratchGPR = allocator.allocateScratchGPR();
      if (needsScratchFPR(accessCase.m_type))
-@@ -8375,16 +8806,14 @@ MacroAssemblerCodeRef<JITStubRoutinePtrTag> InlineCacheCompiler::compileGetByDOM
+@@ -8375,16 +8810,14 @@ MacroAssemblerCodeRef<JITStubRoutinePtrTag> InlineCacheCompiler::compileGetByDOM
      return code;
  }
  
@@ -1433,7 +1472,7 @@ index c6ad00c2..2abac6f3 100644
  MacroAssemblerCodeRef<JITThunkPtrTag> putByIdTransitionNonAllocatingHandler(VM&) { return { }; }
  MacroAssemblerCodeRef<JITThunkPtrTag> putByIdTransitionNewlyAllocatingHandler(VM&) { return { }; }
  MacroAssemblerCodeRef<JITThunkPtrTag> putByIdTransitionReallocatingHandler(VM&) { return { }; }
-@@ -8474,7 +8903,6 @@ MacroAssemblerCodeRef<JITThunkPtrTag> deleteByValWithSymbolDeleteNonConfigurable
+@@ -8474,7 +8907,6 @@ MacroAssemblerCodeRef<JITThunkPtrTag> deleteByValWithSymbolDeleteNonConfigurable
  MacroAssemblerCodeRef<JITThunkPtrTag> deleteByValWithSymbolDeleteMissHandler(VM&) { return { }; }
  MacroAssemblerCodeRef<JITThunkPtrTag> checkPrivateBrandHandler(VM&) { return { }; }
  MacroAssemblerCodeRef<JITThunkPtrTag> setPrivateBrandHandler(VM&) { return { }; }
@@ -6810,7 +6849,7 @@ index fcd8b959..b066e4c2 100644
  {
      return isHeapBigInt();
 diff --git a/Source/JavaScriptCore/runtime/JSCJSValue.h b/Source/JavaScriptCore/runtime/JSCJSValue.h
-index 5d51535b..2dea93b9 100644
+index 5d51535b..b252416e 100644
 --- a/Source/JavaScriptCore/runtime/JSCJSValue.h
 +++ b/Source/JavaScriptCore/runtime/JSCJSValue.h
 @@ -155,7 +155,14 @@ public:
@@ -6829,7 +6868,7 @@ index 5d51535b..2dea93b9 100644
      static JSValue decodeConcurrent(const EncodedJSValue*);
  #else
      static JSValue decodeConcurrent(const volatile EncodedJSValue*);
-@@ -1312,21 +1319,50 @@ private:
+@@ -1312,21 +1319,51 @@ private:
      JSValue m_value;
  };
  
@@ -6868,7 +6907,8 @@ index 5d51535b..2dea93b9 100644
 +    if (g_riscosConcurrentJSValues) [[unlikely]] {
 +        uint32_t payload = static_cast<uint32_t>(static_cast<uint64_t>(value));
 +        uint32_t tag = static_cast<uint32_t>(static_cast<uint64_t>(value) >> 32);
-+        asm volatile("strd %1, %2, [%0]" : : "r"(&dest), "r"(payload), "r"(tag) : "memory");
++        // (0.0.0.429) what the value points to is seen first by the compiler's thread
++        asm volatile("dmb ishst\n\tstrd %1, %2, [%0]" : : "r"(&dest), "r"(payload), "r"(tag) : "memory");
 +        return;
 +    }
 +#endif
@@ -7822,10 +7862,10 @@ index a0a5ff80..a9f11696 100644
      void emitVectorMul(SIMDInfo info, Location left, Location right, Location result);
 diff --git a/Source/JavaScriptCore/wasm/WasmBBQJIT32_64.cpp b/Source/JavaScriptCore/wasm/WasmBBQJIT32_64.cpp
 new file mode 100644
-index 00000000..cf6da91c
+index 00000000..28309afb
 --- /dev/null
 +++ b/Source/JavaScriptCore/wasm/WasmBBQJIT32_64.cpp
-@@ -0,0 +1,4632 @@
+@@ -0,0 +1,4666 @@
 +/*
 + * Copyright (C) 2019-2023 Apple Inc. All rights reserved.
 + *
@@ -8212,7 +8252,7 @@ index 00000000..cf6da91c
 +            emitMoveConst(value, valueLocation);
 +        } else
 +            valueLocation = loadIfNecessary(value);
-+        ASSERT(valueLocation.isRegister());
++        ASSERT(valueLocation.isRegister() || type.kind == TypeKind::V128);
 +        consume(value);
 +
 +        switch (type.kind) {
@@ -9199,7 +9239,9 @@ index 00000000..cf6da91c
 +
 +    LOG_INSTRUCTION("RefI31", value, RESULT(result));
 +
-+    m_jit.lshift32(TrustedImm32(1), resultLocation.asGPRlo());
++    // riscos (0.0.0.428): from the operand's register, which needn't be the
++    // result's low half (a pair is put in order: fromGPR2)
++    m_jit.lshift32(initialValue.asGPR(), TrustedImm32(1), resultLocation.asGPRlo());
 +    m_jit.rshift32(TrustedImm32(1), resultLocation.asGPRlo());
 +    m_jit.move(TrustedImm32(JSValue::Int32Tag), resultLocation.asGPRhi());
 +    return { };
@@ -10555,6 +10597,10 @@ index 00000000..cf6da91c
 +        "F32Floor", TypeKind::F32,
 +        BLOCK(Value::fromF32(Math::floorFloat(operand.asF32()))),
 +        BLOCK(
++            if (MacroAssembler::supportsFloatingPointRounding()) {
++                m_jit.floorFloat(operandLocation.asFPR(), resultLocation.asFPR());
++                return;
++            }
 +            auto arg = Value::pinned(TypeKind::F32, operandLocation);
 +            consume(result);
 +            emitCCall(Math::floorFloat, Vector<Value, 8> { arg }, result);
@@ -10568,6 +10614,10 @@ index 00000000..cf6da91c
 +        "F64Floor", TypeKind::F64,
 +        BLOCK(Value::fromF64(Math::floorDouble(operand.asF64()))),
 +        BLOCK(
++            if (MacroAssembler::supportsFloatingPointRounding()) {
++                m_jit.floorDouble(operandLocation.asFPR(), resultLocation.asFPR());
++                return;
++            }
 +            auto arg = Value::pinned(TypeKind::F64, operandLocation);
 +            consume(result);
 +            emitCCall(Math::floorDouble, Vector<Value, 8> { arg }, result);
@@ -10581,6 +10631,10 @@ index 00000000..cf6da91c
 +        "F32Ceil", TypeKind::F32,
 +        BLOCK(Value::fromF32(Math::ceilFloat(operand.asF32()))),
 +        BLOCK(
++            if (MacroAssembler::supportsFloatingPointRounding()) {
++                m_jit.ceilFloat(operandLocation.asFPR(), resultLocation.asFPR());
++                return;
++            }
 +            auto arg = Value::pinned(TypeKind::F32, operandLocation);
 +            consume(result);
 +            emitCCall(Math::ceilFloat, Vector<Value, 8> { arg }, result);
@@ -10594,6 +10648,10 @@ index 00000000..cf6da91c
 +        "F64Ceil", TypeKind::F64,
 +        BLOCK(Value::fromF64(Math::ceilDouble(operand.asF64()))),
 +        BLOCK(
++            if (MacroAssembler::supportsFloatingPointRounding()) {
++                m_jit.ceilDouble(operandLocation.asFPR(), resultLocation.asFPR());
++                return;
++            }
 +            auto arg = Value::pinned(TypeKind::F64, operandLocation);
 +            consume(result);
 +            emitCCall(Math::ceilDouble, Vector<Value, 8> { arg }, result);
@@ -10607,6 +10665,10 @@ index 00000000..cf6da91c
 +        "F32Nearest", TypeKind::F32,
 +        BLOCK(Value::fromF32(std::nearbyintf(operand.asF32()))),
 +        BLOCK(
++            if (MacroAssembler::supportsFloatingPointRounding()) {
++                m_jit.roundTowardNearestIntFloat(operandLocation.asFPR(), resultLocation.asFPR());
++                return;
++            }
 +            auto arg = Value::pinned(TypeKind::F32, operandLocation);
 +            consume(result);
 +            emitCCall(Math::f32_nearest, Vector<Value, 8> { arg }, result);
@@ -10620,6 +10682,10 @@ index 00000000..cf6da91c
 +        "F64Nearest", TypeKind::F64,
 +        BLOCK(Value::fromF64(std::nearbyint(operand.asF64()))),
 +        BLOCK(
++            if (MacroAssembler::supportsFloatingPointRounding()) {
++                m_jit.m_assembler.vrint(ARMv7Assembler::VRintMode::N, resultLocation.asFPR(), operandLocation.asFPR());
++                return;
++            }
 +            auto arg = Value::pinned(TypeKind::F64, operandLocation);
 +            consume(result);
 +            emitCCall(Math::f64_nearest, Vector<Value, 8> { arg }, result);
@@ -10633,6 +10699,10 @@ index 00000000..cf6da91c
 +        "F32Trunc", TypeKind::F32,
 +        BLOCK(Value::fromF32(Math::truncFloat(operand.asF32()))),
 +        BLOCK(
++            if (MacroAssembler::supportsFloatingPointRounding()) {
++                m_jit.truncFloat(operandLocation.asFPR(), resultLocation.asFPR());
++                return;
++            }
 +            auto arg = Value::pinned(TypeKind::F32, operandLocation);
 +            consume(result);
 +            emitCCall(Math::truncFloat, Vector<Value, 8> { arg }, result);
@@ -10646,6 +10716,10 @@ index 00000000..cf6da91c
 +        "F64Trunc", TypeKind::F64,
 +        BLOCK(Value::fromF64(Math::truncDouble(operand.asF64()))),
 +        BLOCK(
++            if (MacroAssembler::supportsFloatingPointRounding()) {
++                m_jit.truncDouble(operandLocation.asFPR(), resultLocation.asFPR());
++                return;
++            }
 +            auto arg = Value::pinned(TypeKind::F64, operandLocation);
 +            consume(result);
 +            emitCCall(Math::truncDouble, Vector<Value, 8> { arg }, result);
@@ -10896,8 +10970,8 @@ index 00000000..cf6da91c
 +        flushRegisters();
 +    }
 +
-+    // Check for a null exception
-+    auto noexnref = m_jit.branch32(CCallHelpers::Equal, GPRInfo::argumentGPR2, TrustedImm32(JSValue::NullTag));
++    // Check for a null exception (0.0.0.428: in the tag's half of the pair, r3; it looked at the other)
++    auto noexnref = m_jit.branch32(CCallHelpers::Equal, GPRInfo::argumentGPR3, TrustedImm32(JSValue::NullTag));
 +
 +    m_jit.move(GPRInfo::wasmContextInstancePointer, GPRInfo::argumentGPR0);
 +    emitThrowRefImpl(m_jit);
@@ -15759,10 +15833,74 @@ index 830f8b7f..1fff23f0 100644
          RELEASE_ASSERT(success);
  
 diff --git a/Source/WTF/wtf/UnalignedAccess.h b/Source/WTF/wtf/UnalignedAccess.h
-index 1ca37097..d0506f47 100644
+index 1ca37097..4bbdfad9 100644
 --- a/Source/WTF/wtf/UnalignedAccess.h
 +++ b/Source/WTF/wtf/UnalignedAccess.h
-@@ -51,4 +51,73 @@ inline void unalignedStore(void* pointer, Type value)
+@@ -28,6 +28,9 @@
+ #include <type_traits>
+ #include <wtf/Platform.h>
+ #include <wtf/StdLibExtras.h>
++#if OS(RISCOS) && CPU(ARM_NEON)
++#include <arm_neon.h>
++#endif
+ 
+ namespace WTF {
+ 
+@@ -37,6 +40,25 @@ inline Type unalignedLoad(const void* pointer)
+     static_assert(std::is_trivially_copyable<Type>::value);
+     Type result { };
+     WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
++#if OS(RISCOS) && CPU(ARM_NEON)
++    // (0.0.0.429) built with -mno-unaligned-access, the memcpy below is a
++    // call for every load (130 to 230 ns for a short copy on the ARMX6, 15 to
++    // 40 so). Byte loads take any alignment
++    auto* bytes = static_cast<const uint8_t*>(pointer);
++    if constexpr (sizeof(Type) == 16) {
++        uint8x16_t value = vld1q_u8(bytes);
++        __builtin_memcpy(static_cast<void*>(&result), &value, 16);
++    } else if constexpr (sizeof(Type) == 8) {
++        uint8x8_t value = vld1_u8(bytes);
++        __builtin_memcpy(static_cast<void*>(&result), &value, 8);
++    } else if constexpr (sizeof(Type) == 4) {
++        uint32_t value = bytes[0] | (static_cast<uint32_t>(bytes[1]) << 8) | (static_cast<uint32_t>(bytes[2]) << 16) | (static_cast<uint32_t>(bytes[3]) << 24);
++        __builtin_memcpy(static_cast<void*>(&result), &value, 4);
++    } else if constexpr (sizeof(Type) == 2) {
++        uint16_t value = static_cast<uint16_t>(bytes[0] | (bytes[1] << 8));
++        __builtin_memcpy(static_cast<void*>(&result), &value, 2);
++    } else
++#endif
+     memcpy(&result, pointer, sizeof(Type));
+     WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
+     return result;
+@@ -47,8 +69,101 @@ inline void unalignedStore(void* pointer, Type value)
+ {
+     static_assert(std::is_trivially_copyable<Type>::value);
+     WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
++#if OS(RISCOS) && CPU(ARM_NEON)
++    auto* bytes = static_cast<uint8_t*>(pointer);
++    if constexpr (sizeof(Type) == 16) {
++        uint8x16_t from;
++        __builtin_memcpy(&from, static_cast<const void*>(&value), 16);
++        vst1q_u8(bytes, from);
++    } else if constexpr (sizeof(Type) == 8) {
++        uint8x8_t from;
++        __builtin_memcpy(&from, static_cast<const void*>(&value), 8);
++        vst1_u8(bytes, from);
++    } else if constexpr (sizeof(Type) == 4) {
++        uint32_t from;
++        __builtin_memcpy(&from, static_cast<const void*>(&value), 4);
++        bytes[0] = static_cast<uint8_t>(from);
++        bytes[1] = static_cast<uint8_t>(from >> 8);
++        bytes[2] = static_cast<uint8_t>(from >> 16);
++        bytes[3] = static_cast<uint8_t>(from >> 24);
++    } else if constexpr (sizeof(Type) == 2) {
++        uint16_t from;
++        __builtin_memcpy(&from, static_cast<const void*>(&value), 2);
++        bytes[0] = static_cast<uint8_t>(from);
++        bytes[1] = static_cast<uint8_t>(from >> 8);
++    } else
++#endif
+     memcpy(pointer, &value, sizeof(Type));
      WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
  }
  
@@ -16534,10 +16672,10 @@ index a22f2f95..fa5d3548 100644
          }
          if (length <= stride)
 diff --git a/Source/WTF/wtf/text/StringCommon.h b/Source/WTF/wtf/text/StringCommon.h
-index ae0e2996..6c86d962 100644
+index ae0e2996..86898047 100644
 --- a/Source/WTF/wtf/text/StringCommon.h
 +++ b/Source/WTF/wtf/text/StringCommon.h
-@@ -111,7 +111,34 @@ bool NODELETE equalIgnoringASCIICase(const char*, const char*);
+@@ -111,7 +111,42 @@ bool NODELETE equalIgnoringASCIICase(const char*, const char*);
  template<typename T>
  concept OneByteCharacterType = std::is_same_v<std::remove_const_t<T>, Latin1Character> || std::is_same_v<std::remove_const_t<T>, char8_t> || std::is_same_v<std::remove_const_t<T>, char>;
  
@@ -16550,10 +16688,18 @@ index ae0e2996..6c86d962 100644
 +// needs no alignment) 16 bytes at a time, the last 16 overlapping.
 +ALWAYS_INLINE bool riscosEqualBytes(const void* pa, const void* pb, size_t n)
 +{
-+    if (n < 16)
++    if (n < 8)
 +        return !memcmp(pa, pb, n);
 +    auto* a = static_cast<const uint8_t*>(pa);
 +    auto* b = static_cast<const uint8_t*>(pb);
++    if (n < 16) {
++        // (0.0.0.429) most names: two that overlap, no call (6 ns, not 15 to 26, on a Pi 4)
++WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
++        uint8x8_t first = veor_u8(vld1_u8(a), vld1_u8(b));
++        uint8x8_t last = veor_u8(vld1_u8(a + n - 8), vld1_u8(b + n - 8));
++WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
++        return !vget_lane_u64(vreinterpret_u64_u8(vorr_u8(first, last)), 0);
++    }
 +    size_t i = 0;
 +WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 +    for (; i + 16 <= n; i += 16) {
@@ -16572,7 +16718,7 @@ index ae0e2996..6c86d962 100644
  #if (CPU(X86_64) || CPU(ARM64)) && !ASAN_ENABLED
  template<OneByteCharacterType CharacterType>
  SUPPRESS_NODELETE ALWAYS_INLINE bool NODELETE equal(const CharacterType* a, std::span<const CharacterType> b)
-@@ -140,12 +167,12 @@ SUPPRESS_NODELETE ALWAYS_INLINE bool NODELETE equal(const CharacterType* a, std:
+@@ -140,12 +175,12 @@ SUPPRESS_NODELETE ALWAYS_INLINE bool NODELETE equal(const CharacterType* a, std:
      case 4: // Length is between 9 and 16 inclusive.
          return unalignedLoad<uint64_t>(a) == unalignedLoad<uint64_t>(b.data())
              && unalignedLoad<uint64_t>(a + length - 8) == unalignedLoad<uint64_t>(b.data() + length - 8);
@@ -16587,7 +16733,7 @@ index ae0e2996..6c86d962 100644
      }
      case 6: { // Length is between 33 and 64 inclusive.
          uint8x16_t cmp1 = vceqq_u8(unalignedLoad<uint8x16_t>(a), unalignedLoad<uint8x16_t>(b.data()));
-@@ -153,23 +180,23 @@ SUPPRESS_NODELETE ALWAYS_INLINE bool NODELETE equal(const CharacterType* a, std:
+@@ -153,23 +188,23 @@ SUPPRESS_NODELETE ALWAYS_INLINE bool NODELETE equal(const CharacterType* a, std:
          uint8x16_t cmp3 = vceqq_u8(unalignedLoad<uint8x16_t>(a + length - 32), unalignedLoad<uint8x16_t>(b.data() + length - 32));
          uint8x16_t cmp4 = vceqq_u8(unalignedLoad<uint8x16_t>(a + length - 16), unalignedLoad<uint8x16_t>(b.data() + length - 16));
          uint8x16_t combined = vandq_u8(vandq_u8(cmp1, cmp2), vandq_u8(cmp3, cmp4));
@@ -16615,7 +16761,7 @@ index ae0e2996..6c86d962 100644
      }
  #else
      default: // Length is longer than 16 bytes.
-@@ -205,12 +232,12 @@ SUPPRESS_NODELETE ALWAYS_INLINE bool NODELETE equal(const char16_t* a, std::span
+@@ -205,12 +240,12 @@ SUPPRESS_NODELETE ALWAYS_INLINE bool NODELETE equal(const char16_t* a, std::span
      case 3: // Length is between 5 and 8 inclusive (10-16 bytes).
          return unalignedLoad<uint64_t>(a) == unalignedLoad<uint64_t>(b.data())
              && unalignedLoad<uint64_t>(a + length - 4) == unalignedLoad<uint64_t>(b.data() + length - 4);
@@ -16630,7 +16776,7 @@ index ae0e2996..6c86d962 100644
      }
      case 5: { // Length is between 17 and 32 inclusive (34-64 bytes).
          uint16x8_t cmp1 = vceqq_u16(unalignedLoad<uint16x8_t>(a), unalignedLoad<uint16x8_t>(b.data()));
-@@ -218,25 +245,25 @@ SUPPRESS_NODELETE ALWAYS_INLINE bool NODELETE equal(const char16_t* a, std::span
+@@ -218,25 +253,25 @@ SUPPRESS_NODELETE ALWAYS_INLINE bool NODELETE equal(const char16_t* a, std::span
          uint16x8_t cmp3 = vceqq_u16(unalignedLoad<uint16x8_t>(a + length - 16), unalignedLoad<uint16x8_t>(b.data() + length - 16));
          uint16x8_t cmp4 = vceqq_u16(unalignedLoad<uint16x8_t>(a + length - 8), unalignedLoad<uint16x8_t>(b.data() + length - 8));
          uint16x8_t combined = vandq_u16(vandq_u16(cmp1, cmp2), vandq_u16(cmp3, cmp4));
@@ -16661,7 +16807,7 @@ index ae0e2996..6c86d962 100644
      }
  #else
      default: // Length is longer than 8 (16 bytes).
-@@ -306,6 +333,13 @@ ALWAYS_INLINE bool NODELETE equal(const char16_t* a, std::span<const char16_t> b
+@@ -306,6 +341,13 @@ ALWAYS_INLINE bool NODELETE equal(const char16_t* a, std::span<const char16_t> b
  
      return true;
  }
@@ -16675,7 +16821,7 @@ index ae0e2996..6c86d962 100644
  #else
  template<OneByteCharacterType CharacterType>
  ALWAYS_INLINE bool NODELETE equal(const CharacterType* a, std::span<const CharacterType> b)
-@@ -317,19 +351,37 @@ ALWAYS_INLINE bool NODELETE equal(const char16_t* a, std::span<const char16_t> b
+@@ -317,19 +359,37 @@ ALWAYS_INLINE bool NODELETE equal(const char16_t* a, std::span<const char16_t> b
  
  SUPPRESS_NODELETE ALWAYS_INLINE bool NODELETE equal(const Latin1Character* a, std::span<const char16_t> b)
  {
@@ -16716,7 +16862,7 @@ index ae0e2996..6c86d962 100644
                  return false;
          }
          return true;
-@@ -1112,7 +1164,7 @@ WTF_EXPORT_PRIVATE const char16_t* NODELETE find16NonASCIIAlignedImpl(std::span<
+@@ -1112,7 +1172,7 @@ WTF_EXPORT_PRIVATE const char16_t* NODELETE find16NonASCIIAlignedImpl(std::span<
  WTF_EXPORT_PRIVATE bool NODELETE isWellFormedUTF16(std::span<const char16_t>);
  WTF_EXPORT_PRIVATE void NODELETE toWellFormedUTF16(std::span<const char16_t> input, std::span<char16_t> output);
  
@@ -16725,7 +16871,7 @@ index ae0e2996..6c86d962 100644
  SUPPRESS_NODELETE ALWAYS_INLINE const Latin1Character* NODELETE find8NonASCII(std::span<const Latin1Character> data)
  {
      constexpr size_t thresholdLength = 16;
-@@ -1475,16 +1527,27 @@ inline bool equalIgnoringASCIICase(ASCIILiteral a, ASCIILiteral b)
+@@ -1475,16 +1535,27 @@ inline bool equalIgnoringASCIICase(ASCIILiteral a, ASCIILiteral b)
  }
  
  template<typename ElementType>
@@ -16757,7 +16903,7 @@ index ae0e2996..6c86d962 100644
  }
  
  inline void copyElements(std::span<uint16_t> destinationSpan, std::span<const uint8_t> sourceSpan)
-@@ -1495,7 +1558,7 @@ inline void copyElements(std::span<uint16_t> destinationSpan, std::span<const ui
+@@ -1495,7 +1566,7 @@ inline void copyElements(std::span<uint16_t> destinationSpan, std::span<const ui
      auto* __restrict source = sourceSpan.data();
      size_t length = sourceSpan.size();
  
@@ -16780,7 +16926,7 @@ index 35732c8b..7221a96d 100644
          size_t prefixLength = firstNonASCII - characters.data();
          size_t remainingLength = characters.size() - prefixLength;
 diff --git a/Source/WebCore/Modules/mediasource/SourceBuffer.cpp b/Source/WebCore/Modules/mediasource/SourceBuffer.cpp
-index 0e636fc9..2b853a85 100644
+index 0e636fc9..586968f0 100644
 --- a/Source/WebCore/Modules/mediasource/SourceBuffer.cpp
 +++ b/Source/WebCore/Modules/mediasource/SourceBuffer.cpp
 @@ -73,6 +73,22 @@
@@ -16846,6 +16992,15 @@ index 0e636fc9..2b853a85 100644
      if (!result) {
          ERROR_LOG(LOGIDENTIFIER, "ParsingFailed");
          appendError(true);
+@@ -1053,7 +1074,7 @@ Ref<MediaPromise> SourceBuffer::sourceBufferPrivateDidReceiveInitializationSegme
+         // 5.6 Set first initialization segment flag to true.
+         m_receivedFirstInitializationSegment = true;
+ 
+-#if !PLATFORM(WPE)
++#if !PLATFORM(WPE) && !OS(RISCOS) // riscos (0.0.0.428): a stream of sound alone has a smaller limit
+         if (hasVideo())
+ #endif
+             m_private->setMaximumBufferSize(maximumBufferSize());
 @@ -1089,6 +1110,7 @@ bool SourceBuffer::validateInitializationSegment(const SourceBufferPrivateClient
  
  void SourceBuffer::appendError(bool decodeError)
@@ -23952,10 +24107,10 @@ index 00000000..ba6583e2
 +#endif // ENABLE(VIDEO) && USE(REEL)
 diff --git a/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp b/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
 new file mode 100644
-index 00000000..6c64cbde
+index 00000000..a49d1c0f
 --- /dev/null
 +++ b/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReelMSE.cpp
-@@ -0,0 +1,1988 @@
+@@ -0,0 +1,2013 @@
 +/*
 + * Copyright (C) 2026 Andrew Youll
 + *
@@ -24077,8 +24232,16 @@ index 00000000..6c64cbde
 +// ---------------------------------------------------------------------------
 +// A sample cut out of an MP4 fragment
 +
++// riscos (0.0.0.425): how much video and sound the page holds (Strada$MemoryLog)
++static std::atomic<size_t> s_sampleBytes;
++size_t reelSampleBytes()
++{
++    return s_sampleBytes.load(std::memory_order_relaxed);
++}
++
 +class MediaSampleReel final : public MediaSample {
 +public:
++    ~MediaSampleReel() { s_sampleBytes.fetch_sub(m_data.capacity(), std::memory_order_relaxed); }
 +    static Ref<MediaSampleReel> create(Vector<uint8_t>&& data, const MediaTime& pts, const MediaTime& dts, const MediaTime& duration, TrackID trackID, bool sync, FloatSize size)
 +    {
 +        return adoptRef(*new MediaSampleReel(WTF::move(data), pts, dts, duration, trackID, sync, size));
@@ -24133,6 +24296,7 @@ index 00000000..6c64cbde
 +        , m_sync(sync)
 +        , m_size(size)
 +    {
++        s_sampleBytes.fetch_add(m_data.capacity(), std::memory_order_relaxed);
 +    }
 +
 +    Vector<uint8_t> m_data;
@@ -24568,6 +24732,22 @@ index 00000000..6c64cbde
 +    }
 +
 +    constexpr MediaPlatformType platformType() const final { return MediaPlatformType::GStreamer; }
++
++    // riscos (0.0.0.425): how much a site may hand over ahead of (and keep
++    // behind) what's playing. WebKit's own limit is 304 MB for a picture
++    // stream, more than half of all a tab can have here. 32 MB is half a minute
++    // of 1080p, over one and a half of YouTube's 720p; sound 8 MB. Past it the oldest goes,
++    // and the site is told to wait. *Set Strada$VideoBuffer <MB>; 0: WebKit's.
++    size_t platformMaximumBufferSize() const final
++    {
++        static const size_t video = [] {
++            const char* value = strada_variable("VideoBuffer");
++            return static_cast<size_t>(std::clamp(value ? atoi(value) : 32, 0, 304)) * MB;
++        }();
++        if (!video)
++            return 0;
++        return m_videoTrack || !m_audioTrack ? video : std::min<size_t>(video, 8 * MB);
++    }
 +
 +    bool hasInitializationSegment() const { return m_hasInit; }
 +    bool hasVideoTrack() const { return m_videoTrack; }
@@ -26185,10 +26365,10 @@ index 00000000..bef46efa
 +#endif // ENABLE(VIDEO) && ENABLE(MEDIA_SOURCE) && USE(REEL)
 diff --git a/Source/WebCore/platform/graphics/reel/ReelOverlay.cpp b/Source/WebCore/platform/graphics/reel/ReelOverlay.cpp
 new file mode 100644
-index 00000000..f6db8ef9
+index 00000000..10f80d16
 --- /dev/null
 +++ b/Source/WebCore/platform/graphics/reel/ReelOverlay.cpp
-@@ -0,0 +1,668 @@
+@@ -0,0 +1,670 @@
 +/*
 + * riscos: a playing video shown through a hardware overlay (ReelOverlay.h).
 + *
@@ -26222,7 +26402,7 @@ index 00000000..f6db8ef9
 +// Kept by whoever looks at it, as the surface may go meanwhile; the sink is
 +// the main thread's.
 +struct ReelOverlaySurface : public ThreadSafeRefCounted<ReelOverlaySurface> {
-+    ReelOverlaySink* sink { nullptr };
++    std::unique_ptr<ReelOverlaySink> sink; // (0.0.0.428) its own: the decoder may be using it as the page's surface goes
 +    std::atomic<uint64_t> serial { 1 };
 +    std::atomic<bool> usable { true };
 +    std::atomic<bool> around { false }; // (0.0.0.363) the route can blend captions into the picture
@@ -26324,7 +26504,7 @@ index 00000000..f6db8ef9
 +    s_compositing = surface;
 +}
 +
-+void reelSetOverlaySink(uint64_t id, ReelOverlaySink* sink)
++void reelSetOverlaySink(uint64_t id, std::unique_ptr<ReelOverlaySink>&& sink)
 +{
 +    Locker locker { s_surfacesLock };
 +    if (!sink) {
@@ -26332,7 +26512,7 @@ index 00000000..f6db8ef9
 +        return;
 +    }
 +    auto surface = adoptRef(*new ReelOverlaySurface);
-+    surface->sink = sink;
++    surface->sink = WTF::move(sink);
 +    surfaces().set(id, WTF::move(surface));
 +}
 +
@@ -26531,6 +26711,7 @@ index 00000000..f6db8ef9
 +
 +void ReelOverlayRoute::stopIfNotDrawn()
 +{
++    Locker locker { m_lock };
 +    ReelOverlayState::Placement placement = m_state->placement();
 +    if (m_active && placement.composite + 2 < reelOverlayCompositeSerial(placement.surface)) {
 +        if (overlayLogging())
@@ -26621,6 +26802,7 @@ index 00000000..f6db8ef9
 +
 +bool ReelOverlayRoute::showFrame(ReelCore* core)
 +{
++    Locker locker { m_lock };
 +    ReelOverlayState::Placement placement;
 +    if (!core || !usableNow(placement)) {
 +        stop();
@@ -26859,10 +27041,10 @@ index 00000000..f6db8ef9
 +#endif // USE(REEL)
 diff --git a/Source/WebCore/platform/graphics/reel/ReelOverlay.h b/Source/WebCore/platform/graphics/reel/ReelOverlay.h
 new file mode 100644
-index 00000000..45b9606b
+index 00000000..4d29fd00
 --- /dev/null
 +++ b/Source/WebCore/platform/graphics/reel/ReelOverlay.h
-@@ -0,0 +1,244 @@
+@@ -0,0 +1,248 @@
 +/*
 + * riscos: a playing video shown through a hardware overlay (the VideoOverlay
 + * module, as Reel does), not drawn into the page.
@@ -27031,7 +27213,7 @@ index 00000000..45b9606b
 +// number; null: it has gone. Until then there was one for the whole task, the
 +// newest tab's: a video in an older tab sent its pictures to the newest one,
 +// and its own place stayed black.
-+WEBCORE_EXPORT void reelSetOverlaySink(uint64_t surface, ReelOverlaySink*);
++WEBCORE_EXPORT void reelSetOverlaySink(uint64_t surface, std::unique_ptr<ReelOverlaySink>&&);
 +// (compositor thread) the frame composited next is this surface's
 +WEBCORE_EXPORT void reelOverlayCompositing(uint64_t surface);
 +// From the browser task: the overlay can (or can't now) be used
@@ -27073,6 +27255,10 @@ index 00000000..45b9606b
 +    bool takeNeedsRepaint() { return std::exchange(m_needsRepaint, false); }
 +
 +private:
++    // (0.0.0.428) showFrame is on the decoder's thread and stopIfNotDrawn on the
++    // main one, which hasn't the player's lock as the other callers have. Held
++    // by those two only (stop is called inside both).
++    Lock m_lock;
 +    bool usableNow(ReelOverlayState::Placement&);
 +    // 1 the frame went straight into the overlay, 0 skipped (no buffer
 +    // free yet), -1 not that way
@@ -35248,7 +35434,7 @@ index 518e5f01..f656e7c9 100644
  
 diff --git a/Source/WebKit/Shared/RISCOSWimp.h b/Source/WebKit/Shared/RISCOSWimp.h
 new file mode 100644
-index 00000000..414fb745
+index 00000000..5dc26906
 --- /dev/null
 +++ b/Source/WebKit/Shared/RISCOSWimp.h
 @@ -0,0 +1,369 @@
@@ -35532,7 +35718,7 @@ index 00000000..414fb745
 +{
 +    gint64 until = g_get_monotonic_time() + milliseconds * 1000;
 +    if (until > riscosActiveUntil())
-+        riscosActiveUntil() = until; // (a word: a thread reading it half-written can't happen)
++        riscosActiveUntil() = until; // (two words on 32-bit: read half-written, about once in 71 minutes it could be, one turn is mistimed)
 +}
 +
 +// A Wimp poll is two changes of task, and a big program pays for each: its
@@ -36918,7 +37104,7 @@ index c8efdc2c..ade1fd86 100644
  #else
      configuration->setProcessSwapsOnNavigation(true);
 diff --git a/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp b/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp
-index 19eeb59d..067b700c 100644
+index 19eeb59d..363254ee 100644
 --- a/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp
 +++ b/Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp
 @@ -88,6 +88,7 @@
@@ -36929,14 +37115,15 @@ index 19eeb59d..067b700c 100644
  #include <wtf/SetForScope.h>
  #include <wtf/StdLibExtras.h>
  #include <wtf/TZoneMallocInlines.h>
-@@ -876,6 +877,17 @@ static Ref<API::PageConfiguration> webkitWebViewCreatePageConfiguration(WebKitWe
+@@ -876,6 +877,18 @@ static Ref<API::PageConfiguration> webkitWebViewCreatePageConfiguration(WebKitWe
      pageConfiguration->preferences().setAllowTestOnlyIPC(pageConfiguration->allowTestOnlyIPC());
      pageConfiguration->preferences().setUsesSingleWebProcess(pageConfiguration->processPool().usesSingleWebProcess());
      pageConfiguration->setRelatedPage(priv->relatedView ? &webkitWebViewGetPage(priv->relatedView) : nullptr);
 +#if OS(RISCOS)
 +    // (0.0.0.400) *Set Strada$TabTasks on: a page task for each tab. Strada makes
 +    // a tab "related" to another so that they share one; only a page that another
-+    // page's script opened (it has an opener) must. Off by default.
++    // page's script opened (it has an opener) must. On by default on a Pi 4
++    // with MWC (0.0.0.429: BrowserChoices.c sets it), else off.
 +    static const bool tabTasks = [] {
 +        const char* value = strada_variable("TabTasks");
 +        return value && !strcmp(value, "on");
@@ -36947,7 +37134,7 @@ index 19eeb59d..067b700c 100644
      pageConfiguration->setUserContentController(priv->userContentManager ? webkitUserContentManagerGetUserContentControllerProxy(priv->userContentManager.get()) : nullptr);
      pageConfiguration->setControlledByAutomation(priv->isControlledByAutomation);
  
-@@ -5790,6 +5802,21 @@ void webkit_web_view_terminate_web_process(WebKitWebView* webView)
+@@ -5790,6 +5803,21 @@ void webkit_web_view_terminate_web_process(WebKitWebView* webView)
      }
  }
  
@@ -38905,10 +39092,10 @@ index 6b8c8aa2..d7451f01 100644
  } // namespace WebKit
 diff --git a/Source/WebKit/UIProcess/gtk/RISCOSCaptions.h b/Source/WebKit/UIProcess/gtk/RISCOSCaptions.h
 new file mode 100644
-index 00000000..56d9ca0f
+index 00000000..d1c373dd
 --- /dev/null
 +++ b/Source/WebKit/UIProcess/gtk/RISCOSCaptions.h
-@@ -0,0 +1,208 @@
+@@ -0,0 +1,221 @@
 +/*
 + * riscos (0.0.0.363): captions over a video that the GPU puts on the screen.
 + *
@@ -38922,6 +39109,9 @@ index 00000000..56d9ca0f
 +
 +#pragma once
 +
++#if defined(__ARM_NEON)
++#include <arm_neon.h>
++#endif
 +#include <algorithm>
 +#include <stddef.h>
 +#include <stdint.h>
@@ -39078,7 +39268,17 @@ index 00000000..56d9ca0f
 +{
 +    for (int y = 0; y < height; ++y, picture += pitch, add += width, kept += width) {
 +        uint8_t* __restrict row = picture;
-+        for (int x = 0; x < width; ++x) {
++        int x = 0;
++#if defined(__ARM_NEON)
++        // (0.0.0.428) the compiler's own NEON loop ran only where all three
++        // rows had the same alignment: about one row in four. Byte loads
++        // take any (the ARMX6 faults others); the rounding is the loop's below
++        for (; x + 8 <= width; x += 8) {
++            uint16x8_t t = vaddq_u16(vmull_u8(vld1_u8(row + x), vld1_u8(kept + x)), vdupq_n_u16(128));
++            vst1_u8(row + x, vqadd_u8(vshrn_n_u16(vaddq_u16(t, vshrq_n_u16(t, 8)), 8), vld1_u8(add + x)));
++        }
++#endif
++        for (; x < width; ++x) {
 +            unsigned t = row[x] * kept[x] + 128u;
 +            unsigned value = ((t + (t >> 8)) >> 8) + add[x];
 +            row[x] = value > 255 ? 255 : value;
@@ -41853,7 +42053,7 @@ index 221de221..6c5a9b48 100644
  
  class RemoteWorkerLibWebRTCProvider final : public RemoteWorkerLibWebRTCProviderBase {
 diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
-index 9220be1e..c7cd0349 100644
+index 9220be1e..be53282a 100644
 --- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
 +++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
 @@ -24,6 +24,7 @@
@@ -41918,13 +42118,12 @@ index 9220be1e..c7cd0349 100644
  namespace WebKit {
  using namespace WebCore;
  
-@@ -129,9 +170,18 @@ AcceleratedSurface::AcceleratedSurface(WebPage& webPage, Function<void()>&& fram
+@@ -129,9 +170,17 @@ AcceleratedSurface::AcceleratedSurface(WebPage& webPage, Function<void()>&& fram
      , m_damageTracker(m_swapChain, !usesGL())
  #endif
  {
 +#if OS(RISCOS) && USE(REEL)
-+    m_riscosOverlaySink = makeUnique<RiscosOverlaySink>(m_id);
-+    WebCore::reelSetOverlaySink(m_id, m_riscosOverlaySink.get());
++    WebCore::reelSetOverlaySink(m_id, makeUnique<RiscosOverlaySink>(m_id));
 +#endif
  }
  
@@ -41938,7 +42137,7 @@ index 9220be1e..c7cd0349 100644
  
  WTF_MAKE_TZONE_ALLOCATED_IMPL(AcceleratedSurface::RenderTarget);
  
-@@ -147,7 +197,11 @@ AcceleratedSurface::RenderTarget::~RenderTarget() = default;
+@@ -147,7 +196,11 @@ AcceleratedSurface::RenderTarget::~RenderTarget() = default;
  void AcceleratedSurface::RenderTarget::createSkiaSurfaceForFramebuffer(unsigned fbo)
  {
      if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
@@ -41950,7 +42149,7 @@ index 9220be1e..c7cd0349 100644
          return;
      }
  
-@@ -223,6 +277,10 @@ void AcceleratedSurface::RenderTargetShareableBuffer::initializeColorBuffer(EGLI
+@@ -223,6 +276,10 @@ void AcceleratedSurface::RenderTargetShareableBuffer::initializeColorBuffer(EGLI
  void AcceleratedSurface::RenderTargetShareableBuffer::sendFrame(Vector<WebCore::IntRect, 1>&& damageRects)
  {
      WebProcess::singleton().parentProcessConnection()->send(Messages::AcceleratedBackingStore::Frame(m_id, WTF::move(damageRects), WTF::move(m_renderingFenceFD)), m_surface->surfaceID());
@@ -41961,7 +42160,7 @@ index 9220be1e..c7cd0349 100644
  }
  
  void AcceleratedSurface::RenderTargetShareableBuffer::willRenderFrame()
-@@ -404,11 +462,107 @@ AcceleratedSurface::RenderTargetEGLImage::~RenderTargetEGLImage()
+@@ -404,11 +461,107 @@ AcceleratedSurface::RenderTargetEGLImage::~RenderTargetEGLImage()
  }
  #endif // USE(GBM) || OS(ANDROID)
  
@@ -42069,7 +42268,35 @@ index 9220be1e..c7cd0349 100644
          return nullptr;
      }
  
-@@ -425,18 +579,342 @@ AcceleratedSurface::RenderTargetSHMImage::RenderTargetSHMImage(AcceleratedSurfac
+@@ -418,25 +571,379 @@ std::unique_ptr<AcceleratedSurface::RenderTarget> AcceleratedSurface::RenderTarg
+         return nullptr;
+     }
+ 
++#if OS(RISCOS)
++    // riscos (0.0.0.424): the GPU couldn't be given this buffer though it had
++    // others: no addresses or memory left (four tabs on the Pi). Reading back
++    // instead gave black frames over a good page. It's as no buffer at all: the
++    // last frame stays, the hidden tabs give up theirs, and it's tried again
++    // (ThreadedCompositor::riscosMemoryWasShort). After 60 refusals in a row
++    // read back after all, as something may show.
++    static bool imageMade = false;
++    static unsigned imageRefusals = 0;
++    auto target = makeUnique<RenderTargetSHMImage>(surface, size, Ref { *buffer }, WTF::move(*bufferHandle));
++    if (target->m_riscosImage) {
++        imageMade = true;
++        imageRefusals = 0;
++    } else if (imageMade) {
++        if (++imageRefusals <= 60)
++            return nullptr;
++        target->riscosSpoiled = true; // (0.0.0.428) for one frame: the next asks for an image again
++    }
++    return target;
++#else
+     return makeUnique<RenderTargetSHMImage>(surface, size, Ref { *buffer }, WTF::move(*bufferHandle));
++#endif
+ }
+ 
+ AcceleratedSurface::RenderTargetSHMImage::RenderTargetSHMImage(AcceleratedSurface& surface, const IntSize& size, Ref<ShareableBitmap>&& bitmap, ShareableBitmap::Handle&& bitmapHandle)
      : RenderTargetShareableBuffer(surface, size)
      , m_bitmap(WTF::move(bitmap))
  {
@@ -42090,7 +42317,16 @@ index 9220be1e..c7cd0349 100644
 +            // as page 0 (MMU errors, render jobs hanging, tiles of noise).
 +            memsetSpan(m_bitmap->mutableSpan(), 0);
 +            const Vector<EGLAttrib> attributes { EGL_WIDTH, size.width(), EGL_HEIGHT, riscosImagePadRows() ? m_bitmap->size().height() : size.height(), riscosEGLRowBytes, static_cast<EGLAttrib>(m_bitmap->bytesPerRow()), EGL_LINUX_DRM_FOURCC_EXT, m_riscosRGBA ? riscosFourCCABGR8888 : riscosFourCCARGB8888, EGL_NONE };
-+            m_riscosImage = PlatformDisplay::sharedDisplay().createEGLImage(EGL_NO_CONTEXT, riscosEGLMemory, static_cast<EGLClientBuffer>(pixels), attributes);
++            // For tests (0.0.0.424): *Set Strada$TestNoImage <after> <count>
++            // refuses <count> images once <after> have been made
++            static int testAfter = 0, testCount = 0;
++            static std::once_flag testOnce;
++            std::call_once(testOnce, [] {
++                if (const char* value = strada_variable("TestNoImage"))
++                    sscanf(value, "%d %d", &testAfter, &testCount);
++            });
++            if (!(testCount > 0 && testAfter-- <= 0 && testCount-- > 0))
++                m_riscosImage = PlatformDisplay::sharedDisplay().createEGLImage(EGL_NO_CONTEXT, riscosEGLMemory, static_cast<EGLClientBuffer>(pixels), attributes);
 +            if (!m_riscosImage)
 +                WTFLogAlways("GPU: no image of the %dx%d buffer (EGL error &%x): read back instead", size.width(), size.height(), eglGetError());
 +        }
@@ -42412,7 +42648,7 @@ index 9220be1e..c7cd0349 100644
      if (m_surface->useSkia()) {
          if (!m_skiaSurface)
              return;
-@@ -832,6 +1310,12 @@ void AcceleratedSurface::SwapChain::releaseTarget(RendererBufferIdentifier targe
+@@ -832,6 +1339,12 @@ void AcceleratedSurface::SwapChain::releaseTarget(RendererBufferIdentifier targe
      });
      if (index != notFound) {
          m_lockedTargets[index]->setReleaseFenceFD(WTF::move(releaseFence));
@@ -42425,7 +42661,7 @@ index 9220be1e..c7cd0349 100644
          m_freeTargets.insert(0, WTF::move(m_lockedTargets[index]));
          m_lockedTargets.removeAt(index);
      }
-@@ -905,6 +1389,14 @@ Vector<IntRect, 1> AcceleratedSurface::SwapChainDamageTracker::takeFrameDamageRe
+@@ -905,6 +1418,14 @@ Vector<IntRect, 1> AcceleratedSurface::SwapChainDamageTracker::takeFrameDamageRe
  
  void AcceleratedSurface::SwapChainDamageTracker::didPresent(RenderTarget& target, TargetContents targetContents)
  {
@@ -42440,7 +42676,7 @@ index 9220be1e..c7cd0349 100644
      if (targetContents == TargetContents::Invalid) {
          // Nothing was drawn, so drop the record and let the target's next use repaint it fully.
          target.setDamage(std::nullopt);
-@@ -1079,6 +1571,9 @@ SkCanvas* AcceleratedSurface::canvas()
+@@ -1079,6 +1600,9 @@ SkCanvas* AcceleratedSurface::canvas()
  
  void AcceleratedSurface::willRenderFrame(const IntSize& size)
  {
@@ -42450,7 +42686,7 @@ index 9220be1e..c7cd0349 100644
      bool sizeDidChange = m_swapChain.resize(size);
      bool bufferFormatChanged = m_swapChain.handleBufferFormatChangeIfNeeded();
      if (sizeDidChange || bufferFormatChanged) {
-@@ -1141,6 +1636,18 @@ void AcceleratedSurface::clear(const OptionSet<WebCore::CompositionReason>& reas
+@@ -1141,6 +1665,18 @@ void AcceleratedSurface::clear(const OptionSet<WebCore::CompositionReason>& reas
      }
  }
  
@@ -42469,7 +42705,7 @@ index 9220be1e..c7cd0349 100644
  void AcceleratedSurface::didRenderFrame(TargetContents targetContents)
  {
  #if PLATFORM(GTK) || PLATFORM(WPE)
-@@ -1166,13 +1673,14 @@ void AcceleratedSurface::didRenderFrame(TargetContents targetContents)
+@@ -1166,13 +1702,14 @@ void AcceleratedSurface::didRenderFrame(TargetContents targetContents)
      m_target = nullptr;
  }
  
@@ -42486,7 +42722,7 @@ index 9220be1e..c7cd0349 100644
  }
  
  #if ENABLE(DAMAGE_TRACKING)
-@@ -1193,6 +1701,28 @@ void AcceleratedSurface::releaseBuffer(RendererBufferIdentifier targetID, UnixFi
+@@ -1193,6 +1730,28 @@ void AcceleratedSurface::releaseBuffer(RendererBufferIdentifier targetID, UnixFi
  }
  #endif
  
@@ -42516,7 +42752,7 @@ index 9220be1e..c7cd0349 100644
  {
      if (m_frameCompleteHandler)
 diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h
-index 9d81f6b2..ca16e3c6 100644
+index 9d81f6b2..62292090 100644
 --- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h
 +++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h
 @@ -27,6 +27,9 @@
@@ -42640,16 +42876,6 @@ index 9d81f6b2..ca16e3c6 100644
  
          enum class Type {
              Invalid,
-@@ -483,6 +542,9 @@ private:
-     Function<void()> m_frameCompleteHandler;
-     bool m_useSkia { false };
-     uint64_t m_id { 0 };
-+#if OS(RISCOS) && USE(REEL)
-+    std::unique_ptr<WebCore::ReelOverlaySink> m_riscosOverlaySink; // video frames to the browser task's overlay
-+#endif
-     RenderingPurpose m_renderingPurpose { RenderingPurpose::Composited };
- #if PLATFORM(GTK) || ENABLE(WPE_PLATFORM)
-     bool m_hardwareAccelerationEnabled { true };
 diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.messages.in b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.messages.in
 index 7b9a5355..058cfe82 100644
 --- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.messages.in
@@ -43914,22 +44140,23 @@ index 30c6b9ee..cf08c2de 100644
  
      struct {
 diff --git a/Source/WebKit/WebProcess/WebProcess.cpp b/Source/WebKit/WebProcess/WebProcess.cpp
-index a2e5585d..c8ceeead 100644
+index a2e5585d..ed54f186 100644
 --- a/Source/WebKit/WebProcess/WebProcess.cpp
 +++ b/Source/WebKit/WebProcess/WebProcess.cpp
-@@ -26,6 +26,11 @@
+@@ -26,6 +26,12 @@
  #include "config.h"
  #include "WebProcess.h"
  
 +#if OS(RISCOS)
 +#include <kernel.h>
++#include <malloc.h>
 +#include <wtf/StradaVariable.h>
 +#endif
 +
  #include "APIFrameHandle.h"
  #include "APIPageHandle.h"
  #include "AudioMediaStreamTrackRendererInternalUnitManager.h"
-@@ -480,6 +485,52 @@ static void scheduleLogMemoryStatistics(LogMemoryStatisticsReason reason)
+@@ -480,6 +486,129 @@ static void scheduleLogMemoryStatistics(LogMemoryStatisticsReason reason)
      });
  }
  
@@ -43977,22 +44204,100 @@ index a2e5585d..c8ceeead 100644
 +    });
 +    timer->startRepeating(5_s);
 +}
++
++// riscos (0.0.0.425): with a page task for each tab its memory is in its own
++// slot, which can fill (448 MB) with the addresses above far from short, and
++// then whatever asked next ended the task. So caches go before that: what can
++// be had again cheaply from 65% full, and all that can be done without from
++// 85% (JavaScript's compiled code too, so not often: at least 30 s apart, and
++// longer when it freed little). *Set Strada$SlotWatch off: never.
++// *Set Strada$MemoryLog on: every 10 s, a line in the task's log of what the
++// memory is used for.
++} // namespace WebKit
++namespace WebCore { size_t reelSampleBytes(); } // (MediaPlayerPrivateReelMSE.cpp)
++namespace WebKit {
++extern "C" int __ul_mmap_slot_info(unsigned*); // (UnixLib web86) pages: limit, mapped, with memory, longest free run
++extern "C" void strada_malloc_dump(int) __attribute__((weak)); // (only in a test build: 0 starts it, 1 writes)
++static void riscosWatchSlot()
++{
++    static const bool watch = [] {
++        // (0.0.0.429) only if asked for: both times a Pi 4 locked up on
++        // 27 Dec 2026 were with it on (not proved to be why), and four tabs
++        // lasted 9 and 16 minutes without it
++        const char* value = strada_variable("SlotWatch");
++        return value && !strcmp(value, "on");
++    }();
++    static const bool log = [] {
++        const char* value = strada_variable("MemoryLog");
++        return value && !strcmp(value, "on");
++    }();
++    unsigned pages[4];
++    bool inSlot = __ul_mmap_slot_info(pages);
++    if (!log && (!watch || !inSlot))
++        return;
++    if (log && strada_malloc_dump)
++        strada_malloc_dump(0);
++    static NeverDestroyed<RunLoop::Timer> timer(RunLoop::mainSingleton(), "WebProcess::riscosSlotTimer"_s, [] {
++        auto megabytes = [](size_t bytes) { return static_cast<unsigned>((bytes + MB / 2) / MB); };
++        unsigned pages[4] = { 0, 0, 0, 0 };
++        __ul_mmap_slot_info(pages);
++        static unsigned tick = 0;
++        if (log && strada_malloc_dump && (tick == 13 || tick == 90))
++            strada_malloc_dump(1);
++        if (log && !(tick++ % 5)) {
++            struct mallinfo heap = mallinfo();
++            auto& js = WebCore::commonVM().heap;
++            auto cache = WebCore::MemoryCache::singleton().getStatistics();
++            WTFLogAlways("Memory: slot %u of %u MB (%u with memory, longest free %u); malloc %u in use, %u free, %u mapped; JavaScript %u of %u, and %u of others'; video and sound %u; pictures %u, unpacked %u; scripts %u",
++                pages[1] / 256, pages[0] / 256, pages[2] / 256, pages[3] / 256,
++                megabytes(static_cast<unsigned>(heap.uordblks)), megabytes(static_cast<unsigned>(heap.fordblks)), megabytes(static_cast<unsigned>(heap.hblkhd)),
++                megabytes(js.size()), megabytes(js.capacity()), megabytes(js.extraMemorySize()),
++                megabytes(WebCore::reelSampleBytes()), megabytes(cache.images.size), megabytes(cache.images.decodedSize), megabytes(cache.scripts.size));
++        }
++        if (!watch || !pages[0])
++            return;
++        unsigned percent = pages[1] * 100 / pages[0];
++        static MonotonicTime last;
++        static bool lastCritical;
++        static unsigned lastUsed, lowest; // when they last went, and the least since
++        static Seconds wait = 30_s;
++        lowest = std::min(lowest, pages[1]);
++        if (percent < 65) { // (0.0.0.428) as new, for the next page that fills it
++            wait = 30_s;
++            lastCritical = false;
++            return;
++        }
++        bool critical = percent >= 85;
++        auto now = MonotonicTime::now();
++        if (last && now - last < (percent >= 95 ? std::min(wait, 30_s) : wait) && (lastCritical || !critical))
++            return;
++        if (last)
++            wait = lastUsed > lowest + 16 * 256 ? 30_s : std::min(wait * 2, 240_s);
++        last = now;
++        lastCritical = critical;
++        lastUsed = lowest = pages[1];
++        WTFLogAlways("Memory: %u of the tab's %u MB used: freeing %s", pages[1] / 256, pages[0] / 256, critical ? "all that can be done without" : "caches");
++        MemoryPressureHandler::singleton().releaseMemory(critical ? Critical::Yes : Critical::No, Synchronous::No);
++    });
++    timer->startRepeating(2_s);
++}
 +#endif
 +
  void WebProcess::initializeWebProcess(WebProcessCreationParameters&& parameters, CompletionHandler<void(ProcessIdentity)>&& completionHandler)
  {
      TraceScope traceScope(InitializeWebProcessStart, InitializeWebProcessEnd);
-@@ -569,6 +620,9 @@ void WebProcess::initializeWebProcess(WebProcessCreationParameters&& parameters,
+@@ -569,6 +698,10 @@ void WebProcess::initializeWebProcess(WebProcessCreationParameters&& parameters,
              }
          });
          memoryPressureHandler.install();
 +#if OS(RISCOS)
 +        riscosWatchAddressSpace();
++        riscosWatchSlot();
 +#endif
  
          PAL::registerNotifyCallback("com.apple.WebKit.logMemStats"_s, [] {
              WebCore::logMemoryStatistics(LogMemoryStatisticsReason::DebugNotification);
-@@ -1359,6 +1413,9 @@ void WebProcess::setInjectedBundleParameters(std::span<const uint8_t> value)
+@@ -1359,6 +1492,9 @@ void WebProcess::setInjectedBundleParameters(std::span<const uint8_t> value)
      // Web process is still initializing, so we always want to exit instead of crashing. This can
      // happen when the WebView is created and then destroyed quickly.
      // See https://bugs.webkit.org/show_bug.cgi?id=183348.
@@ -45605,10 +45910,10 @@ index 00000000..7ccf8939
 +G_END_DECLS
 diff --git a/Tools/MiniBrowser/gtk/BrowserChoices.c b/Tools/MiniBrowser/gtk/BrowserChoices.c
 new file mode 100644
-index 00000000..da925120
+index 00000000..b40da465
 --- /dev/null
 +++ b/Tools/MiniBrowser/gtk/BrowserChoices.c
-@@ -0,0 +1,1117 @@
+@@ -0,0 +1,1163 @@
 +/*
 + * riscos: Strada's Choices. The settings a person would change, in plain
 + * words, as RISC OS programs have them (the RISC OS Style Guide's Choices
@@ -45630,6 +45935,7 @@ index 00000000..da925120
 +#include "BrowserPasswords.h"
 +#include "BrowserTab.h"
 +#include "BrowserWindow.h"
++#include <stdint.h>
 +#include <stdlib.h>
 +#include <string.h>
 +#ifdef __riscos__
@@ -46302,12 +46608,57 @@ index 00000000..da925120
 +}
 +#endif
 +
++#ifdef __riscos__
++/* JSC::riscosCPUHasLPAE() and WTF::riscosMWCWorkers() (none: Strada$MWC off) */
++extern _Bool stradaCPUHasLPAE(void) __asm__("_ZN3JSC16riscosCPUHasLPAEEv");
++extern int stradaWorkers(void) __asm__("_ZN3WTF16riscosMWCWorkersEv");
++
++/* MWC's version times 100, from its help string ("MWC<tab>1.24 (...)"); 0: not loaded */
++static int mwcVersion(void)
++{
++    _kernel_swi_regs r;
++    memset(&r, 0, sizeof(r));
++    r.r[0] = 18; /* OS_Module 18: look up a module's name */
++    r.r[1] = (int) "MWC";
++    if (_kernel_swi(0x1E, &r, &r) || !r.r[3])
++        return 0;
++    const unsigned *module = (const unsigned *)(uintptr_t)(unsigned) r.r[3];
++    if (!module[5])
++        return 0;
++    const char *c = (const char *)module + module[5];
++    while (*c && !(*c >= '0' && *c <= '9'))
++        c++;
++    int version = 0;
++    while (*c >= '0' && *c <= '9')
++        version = version * 10 + *c++ - '0';
++    version *= 100;
++    if (*c == '.' && c[1] >= '0' && c[1] <= '9') {
++        version += (c[1] - '0') * 10;
++        if (c[2] >= '0' && c[2] <= '9')
++            version += c[2] - '0';
++    }
++    return version;
++}
++#endif
++
 +void browser_choices_startup_environment(void)
 +{
 +    load();
 +#ifdef __riscos__
 +    startupVariable("Strada$GPU", choices.gpu ? NULL : "off");
 +    startupVariable("Strada$JSWorkers", choices.jsWorkers ? NULL : "off");
++    /* (0.0.0.429) a page task for each tab, on a Pi 4 (LPAE) with MWC's
++       worker cores (1.24 or later: before it a wake-up meant for one task
++       could reach another at the same address): with one task for them
++       all, four tabs ran out of addresses there. Not on RISC OS on Linux (IXSupport; not tried), nor
++       the ARMX6. The person's own Strada$TabTasks (on, off) wins. */
++    {
++        _kernel_swi_regs r;
++        memset(&r, 0, sizeof(r));
++        r.r[1] = (int) "IXSupport_LinuxSyscall";
++        int linuxBelow = !_kernel_swi(0x39 /* OS_SWINumberFromString */, &r, &r);
++        startupVariable("Strada$TabTasks", !linuxBelow && mwcVersion() >= 124 && stradaCPUHasLPAE() && stradaWorkers() >= 2 ? "on" : NULL);
++    }
 +    /* !Run sets JSC_useJIT afresh at each start (false only for
 +       Strada$NoJIT or an old NativeSupport): the JIT choice can only
 +       turn it off */
@@ -46972,10 +47323,10 @@ index 91d83bee..92581c89 100644
  }
 diff --git a/Tools/MiniBrowser/gtk/BrowserPasswords.c b/Tools/MiniBrowser/gtk/BrowserPasswords.c
 new file mode 100644
-index 00000000..d3146084
+index 00000000..800bb497
 --- /dev/null
 +++ b/Tools/MiniBrowser/gtk/BrowserPasswords.c
-@@ -0,0 +1,1202 @@
+@@ -0,0 +1,1213 @@
 +/*
 + * riscos: Strada's saved passwords.
 + *
@@ -47866,6 +48217,17 @@ index 00000000..d3146084
 +
 +/* ---- Filling in on request (the page's menu) ---- */
 +
++/* TEXT for a JavaScript string in "", with UTF-8 left as it is (0.0.0.428:
++   g_strescape alone made each byte of an accented letter a character) */
++static char *scriptString(const char *text)
++{
++    char keep[129];
++    for (int i = 0; i < 128; i++)
++        keep[i] = (char)(128 + i);
++    keep[128] = '\0';
++    return g_strescape(text, keep);
++}
++
 +void browser_passwords_fill(WebKitWebView *view, const char *origin, const char *username)
 +{
 +    if (!ensureLoaded(TRUE))
@@ -47876,7 +48238,7 @@ index 00000000..d3146084
 +    if (login && !g_strcmp0(pageOrigin, origin)) {
 +        login->used = g_get_real_time() / G_USEC_PER_SEC;
 +        save();
-+        char *userArgument = g_strescape(login->username, NULL), *passwordArgument = g_strescape(login->password, NULL);
++        char *userArgument = scriptString(login->username), *passwordArgument = scriptString(login->password);
 +        char *code = g_strdup_printf("window.__stradaFill && window.__stradaFill(\"%s\", \"%s\")", userArgument, passwordArgument);
 +        webkit_web_view_evaluate_javascript(view, code, -1, WORLD, NULL, NULL, NULL, NULL);
 +        memset(code, 0, strlen(code));
@@ -52449,7 +52811,7 @@ index e7cc9235..e4d922e9 100644
 +    target_link_options(MiniBrowser PRIVATE "-Wl,--wrap=open" "-Wl,--wrap=open64" "-Wl,--wrap=unlink" "-Wl,--wrap=rename" "-Wl,--wrap=connect" "-Wl,--wrap=execve" "-Wl,--wrap=system")
 +endif ()
 diff --git a/Tools/MiniBrowser/gtk/main.c b/Tools/MiniBrowser/gtk/main.c
-index 8722194f..0cd246ec 100644
+index 8722194f..583589ec 100644
 --- a/Tools/MiniBrowser/gtk/main.c
 +++ b/Tools/MiniBrowser/gtk/main.c
 @@ -26,8 +26,19 @@
@@ -52580,7 +52942,7 @@ index 8722194f..0cd246ec 100644
 +/* riscos (0.0.0.292): the UnixLib Strada is linked with (Strada's own
 +   branch of riscos-unixlib; see its CHANGELOG). Set by hand; from 0.0.0.397
 +   build/link-split.sh stops if it isn't the library's own version. */
-+#define STRADA_UNIXLIB "5.0.3.19-web85"
++#define STRADA_UNIXLIB "5.0.3.19-web86"
 +
 +/* A module's help string ("Name  1.23 (21 Dec 2026)"), or NULL if it isn't
 +   loaded */
