@@ -8,6 +8,9 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 27 December 2026
 
+- **0.0.0.452** For testing: `*Set Strada$LogSafe on` puts each step with the video
+  hardware and the GPU on the disc before it's taken, to find what stopped the whole
+  ARMX6 on Sky News with 0.0.0.451. Slower; off unless set.
 - **0.0.0.451** A video opened by its own address (a link to an .mp4) showed as a tiny
   picture with no controls. `navigator.platform` was empty, which stopped WebKit's page
   for it part way; it now gives the system's name, as the user agent does.
