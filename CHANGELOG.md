@@ -8,6 +8,8 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 27 December 2026
 
+- **0.0.0.446** A new tab is white from the start: it was GTK's pale grey for the second
+  its task took to start. 0.0.0.445 was a test build.
 - **0.0.0.445** What was printed as a page's task started (a small text window came up
   with each new tab): its log is opened first now. From a peer review of 0.0.0.443 and
   444: coming back to a tab could show the other tab's page until something changed; a
