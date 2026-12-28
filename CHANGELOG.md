@@ -8,6 +8,14 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 27 December 2026
 
+- **0.0.0.440** UnixLib 5.0.3.20-rc1-web88: on RISC OS on Linux, core 0 could miss the
+  lock that keeps threads on other cores apart, on processors newer than the Pi 4's.
+  A page with more than 256 layers (YouTube's comments had 3,600 after eight minutes of
+  scrolling) gives one only to what needs it: less memory, and frames take less time
+  (`Strada$LayerLimit`, 0: no limit). Quitting while a page was busy could crash its
+  task, its error box stopping the desktop: a page task always ends from core 0 now.
+  `Strada$MemoryLog` says what JavaScript had after its last collections. 0.0.0.436 to
+  0.0.0.439 were test builds.
 - **0.0.0.435** Less memory for each tab again. Threads on the worker cores had 1 MB of
   stack each, all of it real memory, and a page's main thread 8 MB; YouTube used 126 KB
   of that and no more than 42 KB of any other. Skia's painting threads and the
