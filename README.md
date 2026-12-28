@@ -78,7 +78,7 @@ ARMX6 (i.MX6). It also runs on RISC OS on Linux, with less testing so far.
 
 | | |
 |---|---|
-| **Needed** | SharedUnixLibrary 1.16, ARMEABISupport 1.08, CryptRandom, and [riscos-mesa](https://github.com/adyoull/riscos-mesa)'s `!MesaLibs` 20.3.5-26 (20.3.5-29 on an ARMX6), or later |
+| **Needed** | SharedUnixLibrary 1.16, ARMEABISupport 1.08, CryptRandom, and [riscos-mesa](https://github.com/adyoull/riscos-mesa)'s `!MesaLibs` 20.3.5-26 (20.3.5-38 on an ARMX6: a GPU hang is fixed there), or later |
 | **For the GPU** | [RISC3D](https://github.com/adyoull/riscos-risc3d) with [V3DRender](https://github.com/adyoull/riscos-v3drender) (Pi 4) or [EtnaRender](https://github.com/adyoull/riscos-etnarender) (ARMX6). On RISC OS on Linux, RISC3D's own Linux3D |
 | **For the other cores** | [MWC](https://github.com/adyoull/riscos-mwc) |
 | **For sound** | SharedSound, StreamManager and SharedSoundBuffer |

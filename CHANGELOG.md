@@ -8,6 +8,9 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 27 December 2026
 
+- **0.0.0.448** The address field: after Return the page has the focus, and a click selects
+  the whole address, ready to be typed over. The next address used to be typed into the
+  middle of the last.
 - **0.0.0.447** A playing video in a hardware overlay (the Pi) came up over the page in
   front as its tab was chosen, before the tabs were seen to change: it waits for its
   page now. 0.0.0.446 was a test build.
