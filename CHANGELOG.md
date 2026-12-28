@@ -8,6 +8,9 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 27 December 2026
 
+- **0.0.0.449** A page with several plain videos (Amazon's has three) could leave its tab
+  stuck: they never opened, and no other page would load there. Opening them took all of
+  the page's time, so what they were waiting for was never handed over.
 - **0.0.0.448** The address field: after Return the page has the focus, and a click selects
   the whole address, ready to be typed over. The next address used to be typed into the
   middle of the last.
