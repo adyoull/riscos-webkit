@@ -20,9 +20,12 @@ typedef enum {
 
 #define TLS_MBED_MESSAGE_SIZE 320
 
+/* What is offered to the server to talk over the connection (ALPN) */
+typedef enum { TLS_MBED_OFFER_NOTHING, TLS_MBED_OFFER_HTTP1, TLS_MBED_OFFER_HTTP2, TLS_MBED_OFFERS } TlsMbedOffer;
+
 /* fd: a connected, non-blocking socket. hostname: sent as SNI, and the
    certificate must be for it. */
-TlsMbedStatus tls_mbed_open(int fd, const char* hostname, int* session, char* message);
+TlsMbedStatus tls_mbed_open(int fd, const char* hostname, TlsMbedOffer offer, int* session, char* message);
 TlsMbedStatus tls_mbed_receive(int session, void* buffer, size_t size, int peek, size_t* done, char* message);
 TlsMbedStatus tls_mbed_send(int session, const void* buffer, size_t size, size_t* done, char* message);
 void tls_mbed_close(int session);
@@ -40,6 +43,9 @@ int tls_mbed_results_waiting(void);
 int tls_mbed_pending(int session);
 /* The cipher suite's name once the handshake is over, or NULL */
 const char* tls_mbed_cipher(int session);
+/* What the server chose of what was offered ("h2", "http/1.1") once the
+   handshake is over; NULL if it didn't say */
+const char* tls_mbed_protocol(int session);
 /* Once the handshake is over: the certificates the server sent (its own
    first, then the ones that vouch for it), as DER, at most max of them;
    the number. The bytes are the session's: copy them before closing it. */

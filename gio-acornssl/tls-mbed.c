@@ -71,6 +71,7 @@ typedef struct Session {
     /* The handshake, which may be calculated on another thread (see "The
        handshake" below): what it reads and writes goes through these. */
     int buffered;     /* Mbed TLS reads `arrived` and writes `leaving`, not the socket */
+    TlsMbedOffer offer; /* (ALPN) */
     int setUp;        /* mbedtls_ssl_setup done */
     int started;
     int result;       /* mbedtls_ssl_handshake's last */
@@ -95,7 +96,7 @@ static Session *s_sessions[MAX_SESSIONS];
 static int s_logging; /* WEBKIT_POLL_STATS (read once: UnixLib's getenv is not for threads) */
 static int s_ready; /* 0 not tried, 1 ready, -1 failed (s_why) */
 static char s_why[160];
-static mbedtls_ssl_config s_config;
+static mbedtls_ssl_config s_configs[TLS_MBED_OFFERS]; /* the same but for ALPN */
 static mbedtls_x509_crt s_authorities;
 static mbedtls_entropy_context s_entropy;
 static mbedtls_ctr_drbg_context s_random;
@@ -297,17 +298,24 @@ static int make_ready(char *message)
     }
     if (s_logging)
         fprintf(stderr, "TLS: Mbed TLS %s inside the program, %d certificate authorities\n", MBEDTLS_VERSION_STRING, count(&s_authorities));
-    mbedtls_ssl_config_init(&s_config);
-    mbedtls_ssl_config_defaults(&s_config, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
-    mbedtls_ssl_conf_rng(&s_config, mbedtls_ctr_drbg_random, &s_random);
-    mbedtls_ssl_conf_ca_chain(&s_config, &s_authorities, NULL);
-    mbedtls_ssl_conf_authmode(&s_config, MBEDTLS_SSL_VERIFY_REQUIRED);
-    mbedtls_ssl_conf_min_tls_version(&s_config, MBEDTLS_SSL_VERSION_TLS1_2);
-    mbedtls_ssl_conf_ciphersuites(&s_config, s_suites);
+    static const char *http1[] = { "http/1.1", NULL };
+    static const char *http2[] = { "h2", "http/1.1", NULL };
+    for (int i = 0; i < TLS_MBED_OFFERS; i++) {
+        mbedtls_ssl_config *config = &s_configs[i];
+        mbedtls_ssl_config_init(config);
+        mbedtls_ssl_config_defaults(config, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
+        mbedtls_ssl_conf_rng(config, mbedtls_ctr_drbg_random, &s_random);
+        mbedtls_ssl_conf_ca_chain(config, &s_authorities, NULL);
+        mbedtls_ssl_conf_authmode(config, MBEDTLS_SSL_VERIFY_REQUIRED);
+        mbedtls_ssl_conf_min_tls_version(config, MBEDTLS_SSL_VERSION_TLS1_2);
+        mbedtls_ssl_conf_ciphersuites(config, s_suites);
 #if defined(MBEDTLS_SSL_SESSION_TICKETS) && defined(MBEDTLS_SSL_PROTO_TLS1_3)
-    /* TLS 1.3 tickets come after the handshake: be told, to keep them */
-    mbedtls_ssl_conf_tls13_enable_signal_new_session_tickets(&s_config, MBEDTLS_SSL_TLS1_3_SIGNAL_NEW_SESSION_TICKETS_ENABLED);
+        /* TLS 1.3 tickets come after the handshake: be told, to keep them */
+        mbedtls_ssl_conf_tls13_enable_signal_new_session_tickets(config, MBEDTLS_SSL_TLS1_3_SIGNAL_NEW_SESSION_TICKETS_ENABLED);
 #endif
+        if (i != TLS_MBED_OFFER_NOTHING)
+            mbedtls_ssl_conf_alpn_protocols(config, i == TLS_MBED_OFFER_HTTP2 ? http2 : http1);
+    }
     s_ready = 1;
     add_time(T_READY, now() - began, 0, 0, 0);
     return 1;
@@ -450,7 +458,7 @@ static void free_session(Session *s)
 
 static int set_up(Session *s)
 {
-    int r = mbedtls_ssl_setup(&s->ssl, &s_config);
+    int r = mbedtls_ssl_setup(&s->ssl, &s_configs[s->offer]);
     if (!r)
         r = mbedtls_ssl_set_hostname(&s->ssl, s->host[0] ? s->host : NULL); /* SNI, and the name the certificate must be for */
     if (r)
@@ -696,7 +704,7 @@ int tls_mbed_pending(int session)
     return s && s->shaken && (s->at < s->have || s->arrivedAt < s->arrivedHave || mbedtls_ssl_check_pending(&s->ssl));
 }
 
-TlsMbedStatus tls_mbed_open(int fd, const char *hostname, int *session, char *message)
+TlsMbedStatus tls_mbed_open(int fd, const char *hostname, TlsMbedOffer offer, int *session, char *message)
 {
     Session *s;
     int slot;
@@ -710,6 +718,7 @@ TlsMbedStatus tls_mbed_open(int fd, const char *hostname, int *session, char *me
         return TLS_MBED_FAILED;
     }
     s->fd = fd;
+    s->offer = offer;
     s->buffered = 1;
     if (hostname)
         snprintf(s->host, sizeof s->host, "%s", hostname);
@@ -936,6 +945,12 @@ const char *tls_mbed_cipher(int session)
 {
     Session *s = session_of(session);
     return s && s->shaken ? mbedtls_ssl_get_ciphersuite(&s->ssl) : NULL;
+}
+
+const char *tls_mbed_protocol(int session)
+{
+    Session *s = session_of(session);
+    return s && s->shaken ? mbedtls_ssl_get_alpn_protocol(&s->ssl) : NULL;
 }
 
 int tls_mbed_peer_chain(int session, const unsigned char **der, size_t *length, int max)

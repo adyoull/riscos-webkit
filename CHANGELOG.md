@@ -8,6 +8,9 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 27 December 2026
 
+- **0.0.0.456** HTTP/2: a site's files come over one connection, many at a time, where
+  the server takes it. The TLS part never offered it. WebSockets still use HTTP/1.1.
+  `*Set Strada$HTTP2 off` before starting: HTTP/1.1 only, as before.
 - **0.0.0.455**
   - Brotli: pages and scripts sent with Content-Encoding `br` are taken, over https, as
     other browsers do. They're smaller than with gzip. libsoup was built without it.

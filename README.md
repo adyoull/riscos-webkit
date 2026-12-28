@@ -36,14 +36,14 @@ port.
 - **The browser:** tabs, bookmarks, history, downloads through a Save box,
   Choices, saved passwords (encrypted), private windows, find, print, the web
   inspector, and an advert and tracker blocker.
-- **Safety:** certificates are checked (TLS 1.2 and 1.3, Mbed TLS). The padlock
+- **Safety:** certificates are checked (TLS 1.2 and 1.3, Mbed TLS), with HTTP/2 and Brotli. The padlock
   shows a site's certificate, cookies and permissions. Extra security turns the
   compilers off for a site. A guard keeps the page's task from your files,
   the network and starting programs. It's a help, not a sandbox: RISC OS has no
   walls between programs.
 
 **Not yet:** WebGL, copy-protected (DRM) video, VP9, AV1 and WebM from streaming
-sites, HTTP/2, PDF files in the browser, a microphone, location, spell checking,
+sites, HTTP/3, PDF files in the browser, a microphone, location, spell checking,
 extensions, and a front end that isn't GTK.
 
 ## The JITs: 64-bit code converted to 32-bit ARM

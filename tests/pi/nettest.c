@@ -219,7 +219,7 @@ __attribute__((noinline)) static void by_browser_tls(const char *host, const cha
     if (s < 0) return;
     fcntl(s, F_SETFL, fcntl(s, F_GETFL) | O_NONBLOCK);
     started = now_ms();
-    st = tls_mbed_open(s, name, &session, message);
+    st = tls_mbed_open(s, name, TLS_MBED_OFFER_NOTHING, &session, message);
     if (st != TLS_MBED_OK) { say("  open: %s\n", message); close(s); return; }
     length = request(text, sizeof text, host);
     while (sent < (size_t)length) {

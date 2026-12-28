@@ -24,7 +24,7 @@
  * peer-certificate is NULL; with Mbed TLS (tls-mbed.c, the default) it is
  * the server's chain (GioAcornsslCertificate). peer-certificate-errors is
  * 0 once the handshake succeeds (a bad certificate fails the handshake).
- * No ALPN (HTTP/1.1 only), no client certificates, no server side, no
+ * ALPN (HTTP/2) with Mbed TLS only, no client certificates, no server side, no
  * DTLS.
  *
  * Copyright (c) 2026 Andrew Youll. LGPL-2.1-or-later, as WebKitGTK.
@@ -340,11 +340,27 @@ static AcornsslStatus from_mbed(TlsMbedStatus status)
 #define use_mbed() FALSE
 #endif
 
-static AcornsslStatus tls_open(int fd, const char* hostname, int* session, char* message)
+#ifdef GIO_TLS_MBED
+/* (Strada 0.0.0.456) What libsoup advertises: HTTP/2 and 1.1, or 1.1 alone
+   (WebSockets). *Set Strada$HTTP2 off: 1.1 alone, always. */
+static TlsMbedOffer offer_of(char** protocols)
+{
+    static int http2 = -1;
+    if (!protocols || !protocols[0])
+        return TLS_MBED_OFFER_NOTHING;
+    if (http2 < 0) {
+        const char* which = getenv("Strada$HTTP2");
+        http2 = !(which && !g_ascii_strncasecmp(which, "off", 3));
+    }
+    return http2 && g_strv_contains((const char* const*)protocols, "h2") ? TLS_MBED_OFFER_HTTP2 : TLS_MBED_OFFER_HTTP1;
+}
+#endif
+
+static AcornsslStatus tls_open(int fd, const char* hostname, char** protocols, int* session, char* message)
 {
 #ifdef GIO_TLS_MBED
     if (use_mbed())
-        return from_mbed(tls_mbed_open(fd, hostname, session, message));
+        return from_mbed(tls_mbed_open(fd, hostname, offer_of(protocols), session, message));
 #endif
     return acornssl_open(acornssl_socket_handle(fd), hostname, session, message);
 }
@@ -437,7 +453,7 @@ static gboolean start_session(GioAcornsslConnection* self, GError** error)
         return FALSE;
     }
     char* hostname = server_name(self);
-    AcornsslStatus status = tls_open(g_socket_get_fd(socket), hostname, &self->session, self->message);
+    AcornsslStatus status = tls_open(g_socket_get_fd(socket), hostname, self->advertisedProtocols, &self->session, self->message);
     g_free(hostname);
     if (status != ACORNSSL_OK) {
         g_set_error_literal(error, G_TLS_ERROR, G_TLS_ERROR_UNAVAILABLE, self->message);
@@ -1092,6 +1108,17 @@ enum {
     PROP_ACCEPTED_CAS,
 };
 
+/* What the server chose of advertised-protocols (GLib asks here, not the property) */
+static const char* connection_negotiated_protocol(GTlsConnection* connection)
+{
+#ifdef GIO_TLS_MBED
+    GioAcornsslConnection* self = GIO_ACORNSSL_CONNECTION(connection);
+    if (self->handshakeDone && self->session && use_mbed())
+        return tls_mbed_protocol(self->session);
+#endif
+    return NULL; /* AcornSSL has no ALPN */
+}
+
 static void connection_get_property(GObject* object, guint id, GValue* value, GParamSpec* pspec)
 {
     GioAcornsslConnection* self = GIO_ACORNSSL_CONNECTION(object);
@@ -1106,7 +1133,7 @@ static void connection_get_property(GObject* object, guint id, GValue* value, GP
     case PROP_PEER_CERTIFICATE: g_value_set_object(value, self->peerCertificate); break; /* NULL with AcornSSL: it keeps it */
     case PROP_PEER_CERTIFICATE_ERRORS: g_value_set_flags(value, 0); break; /* AcornSSL checked it */
     case PROP_ADVERTISED_PROTOCOLS: g_value_set_boxed(value, self->advertisedProtocols); break;
-    case PROP_NEGOTIATED_PROTOCOL: g_value_set_string(value, NULL); break; /* no ALPN */
+    case PROP_NEGOTIATED_PROTOCOL: g_value_set_string(value, connection_negotiated_protocol(G_TLS_CONNECTION(object))); break;
     case PROP_PROTOCOL_VERSION: g_value_set_enum(value, G_TLS_PROTOCOL_VERSION_UNKNOWN); break;
     case PROP_CIPHERSUITE_NAME: g_value_set_string(value, NULL); break;
     case PROP_VALIDATION_FLAGS: g_value_set_flags(value, self->validationFlags); break;
@@ -1194,6 +1221,7 @@ static void gio_acornssl_connection_class_init(GioAcornsslConnectionClass* klass
 
     tlsClass->handshake = connection_handshake;
     tlsClass->handshake_async = connection_handshake_async;
+    tlsClass->get_negotiated_protocol = connection_negotiated_protocol;
     tlsClass->handshake_finish = connection_handshake_finish;
 
     g_object_class_override_property(objectClass, PROP_BASE_IO_STREAM, "base-io-stream");
