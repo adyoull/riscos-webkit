@@ -8,6 +8,7 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 27 December 2026
 
+- **0.0.0.453** `Strada$LogSafe` ended the page's task as it started.
 - **0.0.0.452** For testing: `*Set Strada$LogSafe on` puts each step with the video
   hardware and the GPU on the disc before it's taken, to find what stopped the whole
   ARMX6 on Sky News with 0.0.0.451. Slower; off unless set.
