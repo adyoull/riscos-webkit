@@ -79,6 +79,7 @@ typedef struct Session {
     int serverEnded;
     char why[TLS_MBED_MESSAGE_SIZE]; /* a failure before Mbed TLS had anything to say */
     /* under s_lock: */
+    long long queuedAt;
     int stage;        /* (read without it too: tls_mbed_stage) */
     int abandoned;    /* closed while RUNNING: the thread frees it */
     struct Session *next;
@@ -425,6 +426,18 @@ static Session *session_of(int session)
 static pthread_mutex_t s_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t s_queued = PTHREAD_COND_INITIALIZER;
 static Session *s_first, *s_last;
+/* (0.0.0.442) The threads took nothing for LEFT_TOO_LONG, so the caller took it
+   back: MWC's worker cores can stop taking work (a page move that never ended,
+   MWC 1.24, 28 Dec 2026), and every new connection then waited for good. The
+   caller calculates until a thread is seen again: each submit wakes one. */
+#define LEFT_TOO_LONG 2000000000LL
+static int s_asleep; /* with s_lock */
+static long long clock_now(void) /* (now() is 0 unless times are asked for) */
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000000000LL + t.tv_nsec;
+}
 static int s_calculating, s_calculated; /* sessions QUEUED or RUNNING, and DONE (atomic) */
 
 static void free_session(Session *s)
@@ -479,9 +492,14 @@ static void calculate(Session *s)
 static void *thread_main(void *unused)
 {
     (void)unused;
+#ifndef __riscos__
+    if (getenv("TLS_TEST_ASLEEP")) /* the host test: cores that stopped, and came back */
+        sleep(atoi(getenv("TLS_TEST_ASLEEP")));
+#endif
     pthread_mutex_lock(&s_lock);
     for (;;) {
         Session *s = s_first;
+        s_asleep = 0;
         if (!s) {
             pthread_cond_wait(&s_queued, &s_lock);
             continue;
@@ -516,6 +534,8 @@ static int worker_cores(void)
     if (!setting)
         setting = getenv("MiniBrowser$MWC");
     if (setting && !strncmp(setting, "off", 3))
+        return 0;
+    if (getenv("Strada$CoresStopped")) /* (0.0.0.442; NumberOfCores.cpp) */
         return 0;
     setting = getenv("Strada$TLSCore");
     if (setting && !strncmp(setting, "core0", 5))
@@ -582,9 +602,18 @@ static void submit(Session *s)
         return;
     }
     pthread_mutex_lock(&s_lock);
+    if (s_asleep) {
+        pthread_cond_signal(&s_queued); /* a thread that can run says so */
+        pthread_mutex_unlock(&s_lock);
+        calculate(s);
+        __atomic_store_n(&s->stage, DONE, __ATOMIC_RELEASE);
+        __atomic_add_fetch(&s_calculated, 1, __ATOMIC_RELEASE);
+        return;
+    }
     __atomic_store_n(&s->stage, QUEUED, __ATOMIC_RELAXED);
     __atomic_add_fetch(&s_calculating, 1, __ATOMIC_RELAXED);
     s->next = NULL;
+    s->queuedAt = clock_now();
     if (s_last)
         s_last->next = s;
     else
@@ -594,9 +623,41 @@ static void submit(Session *s)
     pthread_mutex_unlock(&s_lock);
 }
 
+/* Queued for LEFT_TOO_LONG: out of the queue, and calculated here */
+static void take_back(Session *s)
+{
+    Session **at, *before = NULL;
+
+    if (pthread_mutex_trylock(&s_lock))
+        return;
+    if (s->stage != QUEUED) { /* a thread has it after all */
+        pthread_mutex_unlock(&s_lock);
+        return;
+    }
+    for (at = &s_first; *at && *at != s; at = &(*at)->next)
+        before = *at;
+    if (*at == s) {
+        *at = s->next;
+        if (s_last == s)
+            s_last = before;
+        s->next = NULL;
+    }
+    if (!s_asleep)
+        fprintf(stderr, "TLS: no worker thread took a handshake for 2 s: calculated on core 0 until one does\n");
+    s_asleep = 1;
+    __atomic_store_n(&s->stage, RUNNING, __ATOMIC_RELAXED);
+    __atomic_sub_fetch(&s_calculating, 1, __ATOMIC_RELAXED);
+    pthread_mutex_unlock(&s_lock);
+    calculate(s);
+    __atomic_store_n(&s->stage, DONE, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&s_calculated, 1, __ATOMIC_RELEASE);
+}
+
 TlsMbedStage tls_mbed_stage(int session)
 {
     Session *s = session_of(session);
+    if (s && __atomic_load_n(&s->stage, __ATOMIC_ACQUIRE) == QUEUED && clock_now() - s->queuedAt > LEFT_TOO_LONG)
+        take_back(s);
     switch (s ? __atomic_load_n(&s->stage, __ATOMIC_ACQUIRE) : IDLE) {
     case QUEUED: case RUNNING: return TLS_MBED_CALCULATING;
     case DONE: return TLS_MBED_CALCULATED;

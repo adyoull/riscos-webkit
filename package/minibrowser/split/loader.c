@@ -233,6 +233,30 @@ strada_running_but (u32 self)
   return 0;
 }
 
+/* 2026 (0.0.0.442): Starter is there ("Strada links"): it waits for the last
+   of the program's tasks to go and then removes the shared areas.  */
+static int
+starter_running (void)
+{
+  u32 r[3], buf[64];
+
+  r[0] = 0;
+  do
+    {
+      u32 *p;
+
+      r[1] = (u32) buf;
+      r[2] = sizeof buf;
+      if (os_enumerate_tasks (r))
+	return 0;
+      for (p = buf; p + 4 <= (u32 *) r[1]; p += 4)
+	if (same ("Strada links", (const char *) p[1]))
+	  return 1;
+    }
+  while ((int) r[0] >= 0);
+  return 0;
+}
+
 static int
 strada_running (void)
 {
@@ -592,8 +616,17 @@ loader_exit (u32 sul_exit)
   ltrace ("loader: exit (area, users)", (u32) area, area ? area->users : 0);
   the_area = 0;
   if (area && area->magic == CODE_MAGIC && area->users && --area->users == 0
-      && !strada_running_but (os_task ()))
+      && !starter_running () && !strada_running_but (os_task ()))
     {
+      /* (0.0.0.442) only with no Starter to do it.  A task that is ending
+	 can be ending because it went wrong, and can be stopped again in the
+	 middle of this SWI: RISC OS (5.31) writes the area's new size first
+	 and moves the pages after, so the second removal then finds an area
+	 of no size and drops it with all its pages.  On the ARMX6 on 27 Dec
+	 a page task crashed as Strada was quit and 125 MB, this area's size,
+	 were lost, still listed where nothing was mapped; the next program
+	 to ask for one of those pages stopped the kernel in a page move, and
+	 MWC's workers with it (ReelHWAccel's finding, 28 Dec).  */
       ltrace ("loader: last task, removing the code area", area->number, 0);
       remove_area (area->number);
       ltrace ("loader: code area removed", 0, 0);

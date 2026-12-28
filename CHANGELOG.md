@@ -8,10 +8,17 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 27 December 2026
 
-- **0.0.0.441** If the processor's other cores have stopped taking work (MWC 1.24 and
-  earlier, after a crash inside RISC OS), pages stayed blank for ever and their tasks
-  were left behind after quitting. A page task now ends after 10 seconds of that, and
-  Strada says that the computer needs a restart.
+- **0.0.0.443** The memory Strada's tasks share (its code, 125 MB) is given back by the
+  loading program once the last task has gone, never by a task that is ending. One that
+  crashed on its way out (0.0.0.438, once) seems to have been stopped in the middle of
+  it: 125 MB were lost until a restart, and the next program to need that memory stopped
+  RISC OS part way through a page move. `<Wimp$ScrapDir>.StradaAreas` says what was
+  given back.
+  If the processor's other cores stop taking work (MWC 1.24 and earlier hold them for
+  good after such a page move), pages stayed blank for ever and their tasks were left
+  behind after quitting. The page is now loaded again on core 0 after 6 seconds, and
+  secure connections are worked out there too. Once MWC lets the cores go, new pages and
+  connections use them again. 0.0.0.441 and 0.0.0.442 were test builds.
 - **0.0.0.440** UnixLib 5.0.3.20-rc1-web88: on RISC OS on Linux, core 0 could miss the
   lock that keeps threads on other cores apart, on processors newer than the Pi 4's.
   A page with more than 256 layers (YouTube's comments had 3,600 after eight minutes of
