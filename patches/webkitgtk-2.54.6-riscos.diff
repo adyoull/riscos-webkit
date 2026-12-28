@@ -788,7 +788,7 @@ index d04dddf4..7f6b72ad 100644
  
  namespace JSC {
 diff --git a/Source/JavaScriptCore/bytecode/InlineCacheCompiler.cpp b/Source/JavaScriptCore/bytecode/InlineCacheCompiler.cpp
-index c6ad00c2..16c4dd90 100644
+index c6ad00c2..3baa338f 100644
 --- a/Source/JavaScriptCore/bytecode/InlineCacheCompiler.cpp
 +++ b/Source/JavaScriptCore/bytecode/InlineCacheCompiler.cpp
 @@ -529,7 +529,7 @@ static bool NODELETE forInBy(AccessCase::AccessType type)
@@ -800,7 +800,7 @@ index c6ad00c2..16c4dd90 100644
  static bool NODELETE isStateless(AccessCase::AccessType type)
  {
      switch (type) {
-@@ -1327,9 +1327,202 @@ void InlineCacheCompiler::emitExplicitExceptionHandler()
+@@ -1327,9 +1327,227 @@ void InlineCacheCompiler::emitExplicitExceptionHandler()
          m_jit->jumpThunk(CodeLocationLabel(m_vm.getCTIStub(CommonJITThunkID::HandleException).retaggedCode<NoPtrTag>()));
  }
  
@@ -858,6 +858,31 @@ index c6ad00c2..16c4dd90 100644
 +            ++available;
 +    }
 +    return available >= (nameInRegister ? 4u : 3u);
++}
++
++// (0.0.0.450) Whether emitDOMJITGetter can have the registers it asks for.
++// ARMv7 has 10; element[name] holds base, name and result pairs, the cache's,
++// the array profile's, a scratch and r9, and a getter that wants two or three
++// more found none: ScratchRegisterAllocator crashed and the page's task ended.
++// The getter is called in the ordinary way then.
++static bool riscosEnoughForDOMJIT(const PropertyInlineCache& cache, bool handlerLocked, GPRReg scratchGPR, GPRReg baseForGetGPR, const DOMJIT::GetterSetter* domJIT)
++{
++    RegisterSet taken = riscosTakenByAccess(cache, true);
++    taken.add(scratchGPR, IgnoreVectors);
++    if (handlerLocked)
++        taken.add(GPRInfo::handlerGPR, IgnoreVectors);
++    unsigned available = 0;
++    for (unsigned i = 0; i < GPRInfo::numberOfRegisters; ++i) {
++        if (!taken.contains(GPRInfo::toRegister(i), IgnoreVectors))
++            ++available;
++    }
++    Ref<DOMJIT::CallDOMGetterSnippet> snippet = domJIT->compiler()();
++    unsigned wanted = snippet->numGPScratchRegisters;
++    if (baseForGetGPR == cache.valueRegs().payloadGPR())
++        wanted += snippet->requireGlobalObject ? 1 : 0; // (the base has the scratch register)
++    else if (!snippet->requireGlobalObject && wanted)
++        --wanted; // (the scratch register is one of them)
++    return available >= wanted;
 +}
 +
 +// Leaves the entry in scratch3 and the structure in scratch1, or takes slowCases.
@@ -1004,7 +1029,7 @@ index c6ad00c2..16c4dd90 100644
      allocator.lock(m_propertyCache.baseRegs());
      allocator.lock(m_propertyCache.valueRegs());
      allocator.lock(m_propertyCache.m_extraGPR);
-@@ -1342,7 +1535,7 @@ ScratchRegisterAllocator InlineCacheCompiler::makeDefaultScratchAllocator(GPRReg
+@@ -1342,7 +1560,7 @@ ScratchRegisterAllocator InlineCacheCompiler::makeDefaultScratchAllocator(GPRReg
      allocator.lock(m_propertyCache.m_arrayProfileGPR);
      allocator.lock(extraToLock);
  
@@ -1013,7 +1038,7 @@ index c6ad00c2..16c4dd90 100644
          allocator.lock(GPRInfo::handlerGPR);
  
      return allocator;
-@@ -2036,6 +2229,12 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
+@@ -2036,6 +2254,12 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
  
      case AccessCase::ArrayLengthStore: {
          ASSERT(!accessCase.viaGlobalProxy());
@@ -1026,7 +1051,7 @@ index c6ad00c2..16c4dd90 100644
  
          jit.load8(CCallHelpers::Address(baseGPR, JSCell::indexingTypeAndMiscOffset()), scratchGPR);
          jit.and32(CCallHelpers::TrustedImm32(IndexingModeMask), scratchGPR);
-@@ -2081,6 +2280,7 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
+@@ -2081,6 +2305,7 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
          } else
              m_failAndIgnore.append(failAndIgnore);
          return;
@@ -1034,7 +1059,7 @@ index c6ad00c2..16c4dd90 100644
      }
  
      case AccessCase::RegExpLastIndexStore: {
-@@ -2468,7 +2668,7 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
+@@ -2468,7 +2693,7 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
          fallThrough.append(jit.branchIfNotTrue(m_propertyCache.propertyGPR()));
  #else
          fallThrough.append(jit.branch32(CCallHelpers::NotEqual, m_propertyCache.propertyTagGPR(), CCallHelpers::TrustedImm32(JSValue::BooleanTag)));
@@ -1043,7 +1068,7 @@ index c6ad00c2..16c4dd90 100644
  #endif
          emitDefaultGuard();
          break;
-@@ -2482,7 +2682,7 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
+@@ -2482,7 +2707,7 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
          fallThrough.append(jit.branchIfNotFalse(m_propertyCache.propertyGPR()));
  #else
          fallThrough.append(jit.branch32(CCallHelpers::NotEqual, m_propertyCache.propertyTagGPR(), CCallHelpers::TrustedImm32(JSValue::BooleanTag)));
@@ -1052,7 +1077,7 @@ index c6ad00c2..16c4dd90 100644
  #endif
          emitDefaultGuard();
          break;
-@@ -2982,6 +3182,92 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
+@@ -2982,6 +3207,92 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
          return;
      }
  
@@ -1145,7 +1170,7 @@ index c6ad00c2..16c4dd90 100644
      case AccessCase::IndexedMegamorphicLoad: {
  #if USE(JSVALUE64)
          ASSERT(!accessCase.viaGlobalProxy());
-@@ -3238,6 +3524,8 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
+@@ -3238,6 +3549,8 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
          return;
      }
  
@@ -1154,7 +1179,20 @@ index c6ad00c2..16c4dd90 100644
      case AccessCase::LoadMegamorphicGetter:
          // No structure guard; the getter cache lookup in generateAccessCase validates (structure, uid).
          break;
-@@ -3520,6 +3808,14 @@ void InlineCacheCompiler::generateAccessCase(unsigned index, AccessCase& accessC
+@@ -3420,7 +3733,11 @@ void InlineCacheCompiler::generateAccessCase(unsigned index, AccessCase& accessC
+                 return;
+             }
+ 
+-            if (Options::useDOMJIT() && access.domAttribute()->domJIT) {
++            if (Options::useDOMJIT() && access.domAttribute()->domJIT
++#if USE(JSVALUE32_64)
++                && riscosEnoughForDOMJIT(m_propertyCache, useHandlerIC(), scratchGPR, baseGPR, access.domAttribute()->domJIT)
++#endif
++                ) {
+                 if (auto* globalObject = accessCase.structure()->realm()) {
+                     emitDOMJITGetter(globalObject, access.domAttribute()->domJIT, baseGPR);
+                     return;
+@@ -3520,6 +3837,14 @@ void InlineCacheCompiler::generateAccessCase(unsigned index, AccessCase& accessC
      case AccessCase::Setter:
      case AccessCase::LoadMegamorphicGetter:
      case AccessCase::IntrinsicGetter: {
@@ -1169,7 +1207,7 @@ index c6ad00c2..16c4dd90 100644
          if (accessCase.m_type == AccessCase::LoadMegamorphicGetter) {
              // Resolve the GetterSetter cell from the getter cache into scratchGPR, then fall through
              // to the shared getter-call sequence. A cache miss repatches to the generic slow path.
-@@ -3547,7 +3843,9 @@ void InlineCacheCompiler::generateAccessCase(unsigned index, AccessCase& accessC
+@@ -3547,7 +3872,9 @@ void InlineCacheCompiler::generateAccessCase(unsigned index, AccessCase& accessC
                  ok.link(&jit);
              } else
                  m_failAndRepatch.append(slowCases);
@@ -1180,7 +1218,7 @@ index c6ad00c2..16c4dd90 100644
              Structure* currStructure = accessCase.structure();
              if (auto* object = accessCase.tryGetAlternateBase())
                  currStructure = object->structure();
-@@ -4861,10 +5159,13 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
+@@ -4861,10 +5188,13 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
          case AccessType::InstanceOf:
              return AccessCase::create(vm(), codeBlock, AccessCase::InstanceOfMegamorphic, nullptr);
  
@@ -1195,7 +1233,7 @@ index c6ad00c2..16c4dd90 100644
  
              // Currently, we do not apply megamorphic cache for "length" property since Array#length and String#length are too common.
              if (!canUseMegamorphicGetById(vm(), identifier.uid()))
-@@ -4878,6 +5179,10 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
+@@ -4878,6 +5208,10 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
                          break;
                      }
                  }
@@ -1206,7 +1244,7 @@ index c6ad00c2..16c4dd90 100644
                  if (allGetters)
                      return AccessCase::create(vm(), codeBlock, AccessCase::LoadMegamorphicGetter, identifier);
              }
-@@ -4903,6 +5208,10 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
+@@ -4903,6 +5237,10 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
          }
          case AccessType::GetByVal:
          case AccessType::GetByValWithThis: {
@@ -1217,7 +1255,7 @@ index c6ad00c2..16c4dd90 100644
              unsigned numberOfUndesiredMegamorphicAccessVariants = 0;
              for (auto& accessCase : cases) {
                  if (accessCase->type() != AccessCase::Load && accessCase->type() != AccessCase::Miss)
-@@ -4922,7 +5231,6 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
+@@ -4922,7 +5260,6 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
  
              return AccessCase::create(vm(), codeBlock, AccessCase::IndexedMegamorphicLoad, nullptr);
          }
@@ -1225,7 +1263,7 @@ index c6ad00c2..16c4dd90 100644
          case AccessType::PutByIdStrict:
          case AccessType::PutByIdSloppy: {
              auto identifier = m_propertyCache.m_identifier;
-@@ -4951,7 +5259,8 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
+@@ -4951,7 +5288,8 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
                  allAreSimpleReplaceOrTransition = false;
  
  #if USE(JSVALUE32_64)
@@ -1235,7 +1273,7 @@ index c6ad00c2..16c4dd90 100644
  #endif
  
              if (allAreSimpleReplaceOrTransition)
-@@ -4988,9 +5297,12 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
+@@ -4988,9 +5326,12 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
                  return AccessCase::create(vm(), codeBlock, AccessCase::IndexedMegamorphicStore, nullptr);
              return nullptr;
          }
@@ -1249,7 +1287,7 @@ index c6ad00c2..16c4dd90 100644
              unsigned numberOfUndesiredMegamorphicAccessVariants = 0;
              for (auto& accessCase : cases) {
                  if (accessCase->type() != AccessCase::InHit && accessCase->type() != AccessCase::InMiss)
-@@ -5015,6 +5327,10 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
+@@ -5015,6 +5356,10 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
              return AccessCase::create(vm(), codeBlock, AccessCase::InMegamorphic, useHandlerIC() ? nullptr : identifier);
          }
          case AccessType::InByVal: {
@@ -1260,7 +1298,7 @@ index c6ad00c2..16c4dd90 100644
              unsigned numberOfUndesiredMegamorphicAccessVariants = 0;
              for (auto& accessCase : cases) {
                  if (accessCase->type() != AccessCase::InHit && accessCase->type() != AccessCase::InMiss)
-@@ -5034,7 +5350,6 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
+@@ -5034,7 +5379,6 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
  
              return AccessCase::create(vm(), codeBlock, AccessCase::IndexedMegamorphicIn, nullptr);
          }
@@ -1268,7 +1306,7 @@ index c6ad00c2..16c4dd90 100644
          default:
              break;
          }
-@@ -5446,6 +5761,10 @@ AccessGenerationResult InlineCacheCompiler::compile(const GCSafeConcurrentJSLock
+@@ -5446,6 +5790,10 @@ AccessGenerationResult InlineCacheCompiler::compile(const GCSafeConcurrentJSLock
  
  #if CPU(ADDRESS64)
  
@@ -1279,7 +1317,7 @@ index c6ad00c2..16c4dd90 100644
  template<bool ownProperty>
  static void loadHandlerImpl(VM&, CCallHelpers& jit, JSValueRegs baseJSR, JSValueRegs resultJSR, GPRReg scratch1GPR, GPRReg scratch2GPR)
  {
-@@ -5527,6 +5846,8 @@ MacroAssemblerCodeRef<JITThunkPtrTag> getByIdMissHandler(VM&)
+@@ -5527,6 +5875,8 @@ MacroAssemblerCodeRef<JITThunkPtrTag> getByIdMissHandler(VM&)
      return FINALIZE_THUNK(patchBuffer, JITThunkPtrTag, "GetById Miss handler"_s, "GetById Miss handler");
  }
  
@@ -1288,7 +1326,7 @@ index c6ad00c2..16c4dd90 100644
  template<bool isAccessor>
  static void customGetterHandlerImpl(VM& vm, CCallHelpers& jit, JSValueRegs baseJSR, JSValueRegs resultJSR, GPRReg propertyCacheGPR, GPRReg scratch1GPR, GPRReg scratch2GPR, GPRReg scratch3GPR)
  {
-@@ -5833,6 +6154,11 @@ MacroAssemblerCodeRef<JITThunkPtrTag> getByIdModuleNamespaceLoadHandler(VM&)
+@@ -5833,6 +6183,11 @@ MacroAssemblerCodeRef<JITThunkPtrTag> getByIdModuleNamespaceLoadHandler(VM&)
  }
  
  // FIXME: We may need to implement it in offline asm eventually to share it with non JIT environment.
@@ -1300,7 +1338,7 @@ index c6ad00c2..16c4dd90 100644
  MacroAssemblerCodeRef<JITThunkPtrTag> putByIdReplaceHandler(VM&)
  {
      CCallHelpers jit;
-@@ -5841,7 +6167,11 @@ MacroAssemblerCodeRef<JITThunkPtrTag> putByIdReplaceHandler(VM&)
+@@ -5841,7 +6196,11 @@ MacroAssemblerCodeRef<JITThunkPtrTag> putByIdReplaceHandler(VM&)
      using BaselineJITRegisters::PutById::valueJSR;
      using BaselineJITRegisters::PutById::propertyCacheGPR;
      using BaselineJITRegisters::PutById::scratch1GPR;
@@ -1312,7 +1350,7 @@ index c6ad00c2..16c4dd90 100644
  
      InlineCacheCompiler::emitDataICPrologue(jit);
      traceHandler(jit, ICEvent::PutByIdReplaceHandler);
-@@ -5862,6 +6192,8 @@ MacroAssemblerCodeRef<JITThunkPtrTag> putByIdReplaceHandler(VM&)
+@@ -5862,6 +6221,8 @@ MacroAssemblerCodeRef<JITThunkPtrTag> putByIdReplaceHandler(VM&)
      return FINALIZE_THUNK(patchBuffer, JITThunkPtrTag, "PutById Replace handler"_s, "PutById Replace handler");
  }
  
@@ -1321,7 +1359,7 @@ index c6ad00c2..16c4dd90 100644
  // FIXME: We may need to implement it in offline asm eventually to share it with non JIT environment.
  template<bool allocating, bool reallocating>
  static void transitionHandlerImpl(VM& vm, CCallHelpers& jit, CCallHelpers::JumpList& allocationFailure, JSValueRegs baseJSR, JSValueRegs valueJSR, GPRReg scratch1GPR, GPRReg scratch2GPR, GPRReg scratch3GPR, GPRReg scratch4GPR)
-@@ -7346,6 +7678,14 @@ MacroAssemblerCodeRef<JITThunkPtrTag> setPrivateBrandHandler(VM&)
+@@ -7346,6 +7707,14 @@ MacroAssemblerCodeRef<JITThunkPtrTag> setPrivateBrandHandler(VM&)
      return FINALIZE_THUNK(patchBuffer, JITThunkPtrTag, "SetPrivateBrand handler"_s, "SetPrivateBrand handler");
  }
  
@@ -1336,7 +1374,7 @@ index c6ad00c2..16c4dd90 100644
  AccessGenerationResult InlineCacheCompiler::compileHandler(const GCSafeConcurrentJSLocker&, Vector<AccessCase*, 16>&& poly, CodeBlock* codeBlock, AccessCase& accessCase)
  {
      SuperSamplerScope superSamplerScope(false);
-@@ -7457,6 +7797,69 @@ AccessGenerationResult InlineCacheCompiler::compileOneAccessCaseHandler(const Ve
+@@ -7457,6 +7826,69 @@ AccessGenerationResult InlineCacheCompiler::compileOneAccessCaseHandler(const Ve
              return finishPreCompiledCodeGeneration(stub.releaseNonNull());
          }
      } else {
@@ -1406,7 +1444,7 @@ index c6ad00c2..16c4dd90 100644
          if (!accessCase.usesPolyProto()) {
              Vector<ObjectPropertyCondition, 64> watchedConditions;
              Vector<ObjectPropertyCondition, 64> checkingConditions;
-@@ -8182,6 +8585,7 @@ AccessGenerationResult InlineCacheCompiler::compileOneAccessCaseHandler(const Ve
+@@ -8182,6 +8614,7 @@ AccessGenerationResult InlineCacheCompiler::compileOneAccessCaseHandler(const Ve
                  break;
              }
          }
@@ -1414,7 +1452,7 @@ index c6ad00c2..16c4dd90 100644
  
          SharedJITStubSet::Searcher searcher {
              SharedJITStubSet::propertyCacheKey(m_propertyCache),
-@@ -8196,7 +8600,38 @@ AccessGenerationResult InlineCacheCompiler::compileOneAccessCaseHandler(const Ve
+@@ -8196,7 +8629,38 @@ AccessGenerationResult InlineCacheCompiler::compileOneAccessCaseHandler(const Ve
          }
      }
  
@@ -1453,7 +1491,7 @@ index c6ad00c2..16c4dd90 100644
      m_allocator = &allocator;
      m_scratchGPR = allocator.allocateScratchGPR();
      if (needsScratchFPR(accessCase.m_type))
-@@ -8375,16 +8810,14 @@ MacroAssemblerCodeRef<JITStubRoutinePtrTag> InlineCacheCompiler::compileGetByDOM
+@@ -8375,16 +8839,14 @@ MacroAssemblerCodeRef<JITStubRoutinePtrTag> InlineCacheCompiler::compileGetByDOM
      return code;
  }
  
@@ -1472,7 +1510,7 @@ index c6ad00c2..16c4dd90 100644
  MacroAssemblerCodeRef<JITThunkPtrTag> putByIdTransitionNonAllocatingHandler(VM&) { return { }; }
  MacroAssemblerCodeRef<JITThunkPtrTag> putByIdTransitionNewlyAllocatingHandler(VM&) { return { }; }
  MacroAssemblerCodeRef<JITThunkPtrTag> putByIdTransitionReallocatingHandler(VM&) { return { }; }
-@@ -8474,7 +8907,6 @@ MacroAssemblerCodeRef<JITThunkPtrTag> deleteByValWithSymbolDeleteNonConfigurable
+@@ -8474,7 +8936,6 @@ MacroAssemblerCodeRef<JITThunkPtrTag> deleteByValWithSymbolDeleteNonConfigurable
  MacroAssemblerCodeRef<JITThunkPtrTag> deleteByValWithSymbolDeleteMissHandler(VM&) { return { }; }
  MacroAssemblerCodeRef<JITThunkPtrTag> checkPrivateBrandHandler(VM&) { return { }; }
  MacroAssemblerCodeRef<JITThunkPtrTag> setPrivateBrandHandler(VM&) { return { }; }
@@ -16086,10 +16124,22 @@ index 7d01fe9c..f485a50e 100644
  #endif
  }
 diff --git a/Source/WTF/wtf/glib/RunLoopGLib.cpp b/Source/WTF/wtf/glib/RunLoopGLib.cpp
-index 8eaabedd..7de9b91f 100644
+index 8eaabedd..8ffdf85a 100644
 --- a/Source/WTF/wtf/glib/RunLoopGLib.cpp
 +++ b/Source/WTF/wtf/glib/RunLoopGLib.cpp
-@@ -32,6 +32,10 @@
+@@ -28,10 +28,22 @@
+ #include "config.h"
+ #include "Compiler.h"
+ #include <wtf/RunLoop.h>
++#include <wtf/Threading.h>
++#include <wtf/WallTime.h>
++#include <cmath>
++#include <mutex>
++#include <pthread.h>
++#include <stdarg.h>
++#include <strings.h>
++#include <unistd.h>
+ 
  #include <glib.h>
  #include <wtf/BubbleSort.h>
  #include <wtf/MainThread.h>
@@ -16100,7 +16150,7 @@ index 8eaabedd..7de9b91f 100644
  #include <wtf/SafeStrerror.h>
  #include <wtf/glib/ActivityObserver.h>
  #include <wtf/glib/RunLoopSourcePriority.h>
-@@ -45,6 +49,105 @@
+@@ -45,6 +57,105 @@
  
  namespace WTF {
  
@@ -16206,7 +16256,7 @@ index 8eaabedd..7de9b91f 100644
  typedef struct {
      GSource source;
      RunLoop* runLoop;
-@@ -113,7 +216,14 @@ GSourceFuncs RunLoop::s_runLoopSourceFunctions = {
+@@ -113,7 +224,14 @@ GSourceFuncs RunLoop::s_runLoopSourceFunctions = {
          const char* name = g_source_get_name(source);
          auto& runLoopSource = *reinterpret_cast<RunLoopSource*>(source);
          runLoopSource.runLoop->notifyEvent(RunLoop::Event::WillDispatch, name);
@@ -16221,7 +16271,7 @@ index 8eaabedd..7de9b91f 100644
          runLoopSource.runLoop->notifyEvent(RunLoop::Event::DidDispatch, name);
          return returnValue;
      },
-@@ -133,12 +243,59 @@ GSourceFuncs RunLoop::s_runLoopSourceFunctions = {
+@@ -133,12 +251,102 @@ GSourceFuncs RunLoop::s_runLoopSourceFunctions = {
      nullptr, // closure_marshall
  };
  
@@ -16242,6 +16292,49 @@ index 8eaabedd..7de9b91f 100644
 +// riscos, stage 2: serves the waiting threads at once (the pump's
 +// riscosServeWorkerPoll); called by a waker on core 0 (0.0.0.162).
 +bool (*riscosStage2ServeNow)();
++
++// riscos (0.0.0.452): *Set Strada$LogSafe on: a line in this task's log, on the
++// disc before the caller goes on, and all its other lines within 0.1 s. For a
++// fault that stops the whole computer: what was in memory is lost then.
++bool riscosLogSafeOn()
++{
++    static const bool on = [] {
++        const char* value = getenv("Strada$LogSafe");
++        return value && !strncasecmp(value, "on", 2);
++    }();
++    return on;
++}
++
++void riscosLogSafe(const char* format, ...)
++{
++    if (!riscosLogSafeOn())
++        return;
++    static std::once_flag once;
++    std::call_once(once, [] {
++        // (0.0.0.453: a plain thread. The log opens before WTF is ready for its own)
++        pthread_t thread;
++        if (!pthread_create(&thread, nullptr, [](void*) -> void* {
++            while (true) {
++                usleep(100000);
++                fflush(stderr);
++                fsync(fileno(stderr));
++            }
++            return nullptr;
++        }, nullptr))
++            pthread_detach(thread);
++    });
++    char text[256];
++    va_list list;
++    va_start(list, format);
++    vsnprintf(text, sizeof(text), format, list);
++    va_end(list);
++    struct timespec clock;
++    clock_gettime(CLOCK_REALTIME, &clock);
++    double now = clock.tv_sec + clock.tv_nsec / 1e9;
++    fprintf(stderr, "[%02d:%06.3f] %s\n", static_cast<int>(now / 60) % 60, fmod(now, 60), text);
++    fflush(stderr);
++    fsync(fileno(stderr));
++}
 +// riscos, stage 2 (0.0.0.175): tells the pump (waiting on a condition
 +// variable in its turn) that there's something for it; set by WebKit
 +void (*riscosStage2Kick)();
@@ -16281,7 +16374,7 @@ index 8eaabedd..7de9b91f 100644
  
      m_source = adoptGRef(g_source_new(&RunLoop::s_runLoopSourceFunctions, sizeof(RunLoopSource)));
      auto& runLoopSource = *reinterpret_cast<RunLoopSource*>(m_source.get());
-@@ -228,6 +385,19 @@ void RunLoop::stop()
+@@ -228,6 +436,19 @@ void RunLoop::stop()
  void RunLoop::wakeUp()
  {
      g_source_set_ready_time(m_source.get(), 0);
@@ -16301,7 +16394,7 @@ index 8eaabedd..7de9b91f 100644
  }
  
  RunLoop::CycleResult RunLoop::cycle(RunLoopMode)
-@@ -383,6 +553,13 @@ void RunLoop::TimerBase::start(Seconds interval, bool repeat)
+@@ -383,6 +604,13 @@ void RunLoop::TimerBase::start(Seconds interval, bool repeat)
      m_interval = interval;
      m_isRepeating = repeat;
      updateReadyTime();
@@ -20199,6 +20292,19 @@ index 00000000..75af3135
 +} // namespace WebCore
 +
 +#endif // ENABLE(WEB_RTC) && USE(LIBDATACHANNEL)
+diff --git a/Source/WebCore/Modules/modern-media-controls/media/media-document-controller.js b/Source/WebCore/Modules/modern-media-controls/media/media-document-controller.js
+index 1867ea0c..11d8d242 100644
+--- a/Source/WebCore/Modules/modern-media-controls/media/media-document-controller.js
++++ b/Source/WebCore/Modules/modern-media-controls/media/media-document-controller.js
+@@ -43,6 +43,8 @@ class MediaDocumentController
+             deviceType = mediaController.layoutTraits.supportsTouches() ? "ipad" : "mac";
+         else if (deviceType.startsWith('Linux'))
+             deviceType = "linux";
++        else if (!/^[^\s]+$/.test(deviceType)) // riscos: "RISC OS ..." and "" can't be class names, and add() throws
++            deviceType = "riscos";
+ 
+         media.classList.add(deviceType);
+     }
 diff --git a/Source/WebCore/PlatformGTK.cmake b/Source/WebCore/PlatformGTK.cmake
 index ac3075b6..2186854d 100644
 --- a/Source/WebCore/PlatformGTK.cmake
@@ -21094,6 +21200,29 @@ index 00b8770f..33baf040 100644
      Ref frame = this->frame();
      RELEASE_ASSERT_WITH_SECURITY_IMPLICATION(!document()->inRenderTreeUpdate());
      ASSERT(LayoutDisallowedScope::isLayoutAllowed());
+diff --git a/Source/WebCore/page/NavigatorBase.cpp b/Source/WebCore/page/NavigatorBase.cpp
+index 93a8e71c..67b881ed 100644
+--- a/Source/WebCore/page/NavigatorBase.cpp
++++ b/Source/WebCore/page/NavigatorBase.cpp
+@@ -46,7 +46,7 @@
+ #include <wtf/text/MakeString.h>
+ #include <wtf/text/WTFString.h>
+ 
+-#if OS(LINUX)
++#if OS(LINUX) || OS(RISCOS)
+ #include "sys/utsname.h"
+ #include <wtf/StdLibExtras.h>
+ #endif
+@@ -96,7 +96,8 @@ String NavigatorBase::appVersion() const
+ 
+ String NavigatorBase::platform() const
+ {
+-#if OS(LINUX)
++#if OS(LINUX) || OS(RISCOS)
++    // riscos (0.0.0.451): was empty; the user agent says the same system
+     static NeverDestroyed<String> platformName = [] {
+         struct utsname osname;
+         return uname(&osname) >= 0 ? makeString(unsafeSpan(osname.sysname), " "_s, unsafeSpan(osname.machine)) : emptyString();
 diff --git a/Source/WebCore/page/Page.cpp b/Source/WebCore/page/Page.cpp
 index 00eb128c..3834fde5 100644
 --- a/Source/WebCore/page/Page.cpp
@@ -22660,10 +22789,10 @@ index f7ad5f60..f525b0b5 100644
          WTFLogAlways("Could not create surfaceless EGL display: %s. Aborting...", GLContext::lastErrorString());
 diff --git a/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp b/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp
 new file mode 100644
-index 00000000..eca00129
+index 00000000..bf91a125
 --- /dev/null
 +++ b/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp
-@@ -0,0 +1,1399 @@
+@@ -0,0 +1,1440 @@
 +/*
 + * MediaPlayerPrivateReel: <video> and <audio> through reelcore (see the
 + * header). Copyright (c) 2026 Andrew Youll. BSD-2-Clause.
@@ -22720,6 +22849,11 @@ index 00000000..eca00129
 +WTF_EXPORT_PRIVATE int riscosMWCWorkers(); // NumberOfCores.cpp
 +}
 +
++namespace WTF {
++bool riscosLogSafeOn(); // (wtf/glib/RunLoopGLib.cpp)
++void riscosLogSafe(const char* format, ...) __attribute__((format(printf, 1, 2)));
++}
++
 +namespace WebCore {
 +
 +// riscos (0.0.0.372): with WebKit's main thread on a worker core (the ARMX6's
@@ -22733,14 +22867,19 @@ index 00000000..eca00129
 +
 +class ReelCallsOnCore0 {
 +public:
-+    static void run(const Function<void()>& call)
++    static void run(const Function<void()>& call, int line = __builtin_LINE())
 +    {
 +        if (!__ul_mwc_aux_self()) {
 +            call();
 +            return;
 +        }
 +        static NeverDestroyed<ReelCallsOnCore0> calls;
++        // (0.0.0.452) which call was under way, for Strada$LogSafe
++        if (WTF::riscosLogSafeOn())
++            WTF::riscosLogSafe("reel call at line %d", line);
 +        calls->give(call);
++        if (WTF::riscosLogSafeOn())
++            WTF::riscosLogSafe("reel call at line %d done", line);
 +    }
 +
 +private:
@@ -22865,6 +23004,7 @@ index 00000000..eca00129
 +static void hardwareLog(void*, const char* text)
 +{
 +    fprintf(stderr, "hwvideo: %s\n", text);
++    WTF::riscosLogSafe("(hwvideo)");
 +}
 +
 +static void makeHardwareReady()
@@ -22889,6 +23029,7 @@ index 00000000..eca00129
 +        if (hwvideo_probe(&config, &caps) != HWVIDEO_OK || caps.backend != HWVIDEO_BACKEND_CODA)
 +            return;
 +        hwvideo* decoder = nullptr;
++        WTF::riscosLogSafe("hardware decoder: making it ready");
 +        if (hwvideo_open(&decoder, &config) != HWVIDEO_OK) {
 +            if (log)
 +                fprintf(stderr, "Media: the hardware decoder can't be made ready: %s\n", hwvideo_open_error());
@@ -22910,7 +23051,9 @@ index 00000000..eca00129
 +        if (log)
 +            fprintf(stderr, "Media: the hardware decoder made ready for 1280x720 in %.2f s (%u picture%s)\n",
 +                (MonotonicTime::now() - started).seconds(), pictures, result < 0 ? hwvideo_error(decoder) : "");
++        WTF::riscosLogSafe("hardware decoder: closing it, ready");
 +        hwvideo_close(decoder);
++        WTF::riscosLogSafe("hardware decoder: closed");
 +        ready = true;
 +        readyAt = s_reelClosings;
 +    }
@@ -22920,6 +23063,7 @@ index 00000000..eca00129
 +static void reelcoreLog(int, const char* line)
 +{
 +    fprintf(stderr, "reelcore: %s\n", line);
++    WTF::riscosLogSafe("(reelcore)");
 +}
 +
 +// riscos (0.0.0.375): SharedSoundBuffer doesn't play a stream whose volume is
@@ -22976,6 +23120,14 @@ index 00000000..eca00129
 +static constexpr Seconds minimumTick = 5_ms;
 +static constexpr Seconds playingTick = 40_ms;
 +static constexpr Seconds idleTick = 100_ms;
++
++// (0.0.0.449) reelcore_update() stays up to 10 ms to give its reading thread
++// time while a video opens. With the page's main thread on a worker (stage 2)
++// that thread has its time anyway, on core 0, so it's told not to.
++static int reelOwnThreadFlag()
++{
++    return __ul_mwc_aux_self() ? REELCORE_OWN_THREAD : 0;
++}
 +
 +static HashSet<String>& mimeTypeCache()
 +{
@@ -23223,13 +23375,17 @@ index 00000000..eca00129
 +        m_feed = ReelResourceFeed::create(player->mediaResourceLoader(), url);
 +        ReelCoreIO io { m_feed.get(), ReelResourceFeed::read, ReelResourceFeed::seek, nullptr, "the page's video" };
 +        m_feed->start();
-+        ReelCallsOnCore0::run([&] { m_core = reelcore_open_io(&io, nullptr, REELCORE_ASYNC | REELCORE_PAUSED | riscosReelDecoderFlags()); });
++        ReelCallsOnCore0::run([&] { m_core = reelcore_open_io(&io, nullptr, REELCORE_ASYNC | REELCORE_PAUSED | reelOwnThreadFlag() | riscosReelDecoderFlags()); });
 +    } else {
 +        if (url.protocolIsFile())
 +            WTF::stradaGuardAllowReading(location.data());
-+        else
++        else {
 +            WTF::stradaGuardAllowNetwork(playlist ? "a video playlist (HLS)" : "a video (Strada$MediaLoader off)");
-+        ReelCallsOnCore0::run([&] { m_core = reelcore_open_source(&source, REELCORE_ASYNC | REELCORE_PAUSED | riscosReelDecoderFlags()); });
++            // (0.0.0.454) FFmpeg's https checks certificates itself (librotls)
++            WTF::stradaGuardAllowReading("InetDBase:CertData");
++            WTF::stradaGuardAllowReading("/<CaCertificates$Dir>/ca-certificates.crt");
++        }
++        ReelCallsOnCore0::run([&] { m_core = reelcore_open_source(&source, REELCORE_ASYNC | REELCORE_PAUSED | reelOwnThreadFlag() | riscosReelDecoderFlags()); });
 +    }
 +    if (!m_core) {
 +        riscosReelClosed();
@@ -23284,6 +23440,18 @@ index 00000000..eca00129
 +        double idle = reelcore_idle_time(m_core);
 +        wait = std::clamp(Seconds(idle), minimumTick, m_paused ? idleTick : playingTick);
 +    }
++    // (0.0.0.449) Videos that aren't playing take half the main thread's time at
++    // most, all together. Amazon's page opens three: each was asked every 20 ms
++    // and took 10, so the thread did nothing else. The bytes they waited for
++    // come through it, so they never opened, and no other page could load.
++    if (m_paused || !reelcore_ready(m_core)) {
++        unsigned open;
++        {
++            Locker locker { s_reelOpenLock };
++            open = std::max(1u, s_reelOpen);
++        }
++        wait = std::max(wait, m_updateTook * 2 * open);
++    }
 +    m_timer.startOneShot(wait);
 +}
 +
@@ -23293,7 +23461,9 @@ index 00000000..eca00129
 +        return;
 +    Ref protectedThis { *this };
 +    int result = REELCORE_SAME_FRAME;
++    auto updateStart = MonotonicTime::now();
 +    ReelCallsOnCore0::run([&] { result = reelcore_update(m_core); });
++    m_updateTook = MonotonicTime::now() - updateStart;
 +    auto player = m_player.get();
 +    switch (result) {
 +    case REELCORE_FAILED:
@@ -24065,10 +24235,10 @@ index 00000000..eca00129
 +#endif // ENABLE(VIDEO) && USE(REEL)
 diff --git a/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h b/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h
 new file mode 100644
-index 00000000..ba6583e2
+index 00000000..c011ba59
 --- /dev/null
 +++ b/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.h
-@@ -0,0 +1,190 @@
+@@ -0,0 +1,191 @@
 +/*
 + * MediaPlayerPrivateReel: <video> and <audio> on RISC OS, played by
 + * reelcore (riscos-ffmpeg's player core: FFmpeg, the Pi's VideoCore for
@@ -24199,6 +24369,7 @@ index 00000000..ba6583e2
 +
 +    ThreadSafeWeakPtr<MediaPlayer> m_player;
 +    ReelCore* m_core { nullptr };
++    Seconds m_updateTook; // (0.0.0.449) the last reelcore_update()
 +    RefPtr<ReelResourceFeed> m_feed; // (0.0.0.366) what m_core reads, if WebKit fetches it
 +    void stopFeed();
 +    RunLoop::Timer m_timer;
@@ -36044,7 +36215,7 @@ index 49d634dd..e48d7b67 100644
      , m_gActionTarget(target)
  {
 diff --git a/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp b/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
-index 7d054a56..46fb96ef 100644
+index 7d054a56..43cd2a5d 100644
 --- a/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
 +++ b/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
 @@ -24,6 +24,7 @@
@@ -36066,7 +36237,7 @@ index 7d054a56..46fb96ef 100644
  #include <wtf/StdLibExtras.h>
  #include <wtf/text/CStringView.h>
  #include <wtf/text/StringToIntegerConversion.h>
-@@ -49,10 +54,203 @@
+@@ -49,10 +54,208 @@
  __attribute__((weak)) extern "C" int __llvm_profile_dump(void);
  #endif
  
@@ -36260,6 +36431,11 @@ index 7d054a56..46fb96ef 100644
 +}
 +#endif
 +
++namespace WTF {
++bool riscosLogSafeOn(); // (wtf/glib/RunLoopGLib.cpp)
++void riscosLogSafe(const char* format, ...) __attribute__((format(printf, 1, 2)));
++}
++
  namespace WebKit {
  
  AuxiliaryProcessMainCommon::AuxiliaryProcessMainCommon()
@@ -36270,7 +36446,7 @@ index 7d054a56..46fb96ef 100644
  #if ENABLE(BREAKPAD)
      installBreakpadExceptionHandler();
  #endif
-@@ -75,9 +273,17 @@ bool AuxiliaryProcessMainCommon::parseCommandLine(int argc, char** argv)
+@@ -75,9 +278,17 @@ bool AuxiliaryProcessMainCommon::parseCommandLine(int argc, char** argv)
      } else
          return false;
  
@@ -36290,7 +36466,7 @@ index 7d054a56..46fb96ef 100644
          return false;
  
      if (!m_parameters.processIdentifier->toRawValue() || m_parameters.connectionIdentifier.handle.value() <= 0)
-@@ -94,6 +300,966 @@ bool AuxiliaryProcessMainCommon::parseCommandLine(int argc, char** argv)
+@@ -94,6 +305,967 @@ bool AuxiliaryProcessMainCommon::parseCommandLine(int argc, char** argv)
      return true;
  }
  
@@ -36488,6 +36664,7 @@ index 7d054a56..46fb96ef 100644
 +    else
 +        freopen("/null:", "w", stdout);
 +    setvbuf(stderr, nullptr, _IOLBF, 0);
++    WTF::riscosLogSafe("log opened");
 +}
 +
 +void riscosStartTask(const char* kind, const char* taskName, int argc, char** argv)
@@ -39785,10 +39962,10 @@ index 00000000..d1c373dd
 +} // namespace WebKit
 diff --git a/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.cpp b/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.cpp
 new file mode 100644
-index 00000000..96a83391
+index 00000000..d8673bda
 --- /dev/null
 +++ b/Source/WebKit/UIProcess/gtk/RISCOSGPUPresent.cpp
-@@ -0,0 +1,1018 @@
+@@ -0,0 +1,1028 @@
 +/*
 + * riscos: the page's frames copied into the window by the GPU
 + * (RISCOSGPUPresent.h).
@@ -39815,6 +39992,11 @@ index 00000000..96a83391
 +#include <span>
 +#include <wtf/HashMap.h>
 +#include <wtf/Vector.h>
++
++namespace WTF {
++bool riscosLogSafeOn(); // (wtf/glib/RunLoopGLib.cpp)
++void riscosLogSafe(const char* format, ...) __attribute__((format(printf, 1, 2)));
++}
 +
 +namespace WebKit {
 +namespace RISCOSGPUPresent {
@@ -40012,7 +40194,12 @@ index 00000000..96a83391
 +    r.r[1] = r1;
 +    r.r[2] = r2;
 +    r.r[3] = r3;
-+    if (_kernel_oserror* e = _kernel_swi(swi, &r, &r))
++    if (WTF::riscosLogSafeOn())
++        WTF::riscosLogSafe("RISC3D call &%x (&%x, &%x, &%x)", swi, r1, r2, r3);
++    _kernel_oserror* e = _kernel_swi(swi, &r, &r);
++    if (WTF::riscosLogSafeOn())
++        WTF::riscosLogSafe("RISC3D call done: %d", e ? -1 : r.r[0]);
++    if (e)
 +        return e->errnum == 0x823D02 ? -R3D_EBADF : -R3D_ENOTTY;
 +    if (out1)
 +        *out1 = r.r[1];
@@ -51477,7 +51664,7 @@ index 491cd8e3..a3686ed0 100644
  G_END_DECLS
  
 diff --git a/Tools/MiniBrowser/gtk/BrowserWindow.c b/Tools/MiniBrowser/gtk/BrowserWindow.c
-index e5c3084c..4f58c4ac 100644
+index e5c3084c..ec64b033 100644
 --- a/Tools/MiniBrowser/gtk/BrowserWindow.c
 +++ b/Tools/MiniBrowser/gtk/BrowserWindow.c
 @@ -33,6 +33,16 @@
@@ -51532,7 +51719,20 @@ index e5c3084c..4f58c4ac 100644
  static char *getExternalURI(const char *uri)
  {
      /* From the user point of view we support about: prefix. */
-@@ -143,6 +163,99 @@ static void settingsCallback(GSimpleAction *action, GVariant *parameter, gpointe
+@@ -104,6 +124,12 @@ static void activateUriEntryCallback(BrowserWindow *window)
+         gtk_entry_get_text(GTK_ENTRY(window->uriEntry))
+ #endif
+     );
++#ifdef __riscos__
++    /* (0.0.0.448) keys go to the page now, as in other browsers. The focus
++       stayed here, so the next click only moved the caret, and the next
++       address was typed into the middle of the last */
++    gtk_widget_grab_focus(GTK_WIDGET(browser_tab_get_web_view(window->activeTab)));
++#endif
+ }
+ 
+ static void reloadOrStopCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
+@@ -143,6 +169,118 @@ static void settingsCallback(GSimpleAction *action, GVariant *parameter, gpointe
      gtk_widget_show(window->settingsDialog);
  }
  
@@ -51586,6 +51786,25 @@ index e5c3084c..4f58c4ac 100644
 +    uriEntryStyleText(window, gtk_widget_has_focus(window->uriEntry));
 +}
 +
++/* (0.0.0.448) A click that gives the address field the focus selects all of it,
++   ready to be typed over; the next one places the caret. Dragging over part of
++   it still selects that part. */
++static gboolean uriEntryClicked;
++
++static gboolean uriEntryPressed(GtkWidget *widget, GdkEventButton *event, BrowserWindow *window)
++{
++    uriEntryClicked = event->type == GDK_BUTTON_PRESS && event->button == GDK_BUTTON_PRIMARY && !gtk_widget_has_focus(widget);
++    return GDK_EVENT_PROPAGATE;
++}
++
++static gboolean uriEntryReleased(GtkWidget *widget, GdkEventButton *event, BrowserWindow *window)
++{
++    if (uriEntryClicked && gtk_widget_has_focus(widget) && !gtk_editable_get_selection_bounds(GTK_EDITABLE(widget), NULL, NULL))
++        gtk_editable_select_region(GTK_EDITABLE(widget), 0, -1);
++    uriEntryClicked = FALSE;
++    return GDK_EVENT_PROPAGATE;
++}
++
 +static gboolean uriEntryFocusIn(GtkWidget *widget, GdkEvent *event, BrowserWindow *window)
 +{
 +    uriEntryStyleText(window, TRUE);
@@ -51632,7 +51851,7 @@ index e5c3084c..4f58c4ac 100644
  static void webViewURIChanged(WebKitWebView *webView, GParamSpec *pspec, BrowserWindow *window)
  {
      char *externalURI = getExternalURI(webkit_web_view_get_uri(webView));
-@@ -152,12 +265,22 @@ static void webViewURIChanged(WebKitWebView *webView, GParamSpec *pspec, Browser
+@@ -152,12 +290,22 @@ static void webViewURIChanged(WebKitWebView *webView, GParamSpec *pspec, Browser
      gtk_entry_set_text(GTK_ENTRY(window->uriEntry), externalURI ? externalURI : "");
  #endif
      g_free(externalURI);
@@ -51656,7 +51875,7 @@ index e5c3084c..4f58c4ac 100644
          title = defaultWindowTitle;
      char *privateTitle = NULL;
      if (webkit_web_view_is_controlled_by_automation(webView))
-@@ -384,6 +507,9 @@ static void browserWindowTryClose(GSimpleAction *action, GVariant *parameter, gp
+@@ -384,6 +532,9 @@ static void browserWindowTryClose(GSimpleAction *action, GVariant *parameter, gp
  {
      BrowserWindow *window = BROWSER_WINDOW(userData);
      browserWindowSaveSession(window);
@@ -51666,7 +51885,7 @@ index e5c3084c..4f58c4ac 100644
  
      GSList *webViews = NULL;
      int n = gtk_notebook_get_n_pages(GTK_NOTEBOOK(window->notebook));
-@@ -409,6 +535,15 @@ static void backForwardlistChanged(WebKitBackForwardList *backForwardlist, WebKi
+@@ -409,6 +560,15 @@ static void backForwardlistChanged(WebKitBackForwardList *backForwardlist, WebKi
  static void webViewClose(WebKitWebView *webView, BrowserWindow *window)
  {
      int tabsCount = gtk_notebook_get_n_pages(GTK_NOTEBOOK(window->notebook));
@@ -51682,7 +51901,7 @@ index e5c3084c..4f58c4ac 100644
      if (tabsCount == 1) {
  #if GTK_CHECK_VERSION(3, 98, 4)
          gtk_window_destroy(GTK_WINDOW(window));
-@@ -465,13 +600,24 @@ static void webViewReadyToShow(WebKitWebView *webView, BrowserWindow *window)
+@@ -465,13 +625,24 @@ static void webViewReadyToShow(WebKitWebView *webView, BrowserWindow *window)
      gtk_widget_show(GTK_WIDGET(window));
  }
  
@@ -51708,7 +51927,7 @@ index e5c3084c..4f58c4ac 100644
          NULL));
  
  #if GTK_CHECK_VERSION(3, 98, 0)
-@@ -515,10 +661,90 @@ static gboolean webViewLeaveFullScreen(WebKitWebView *webView, BrowserWindow *wi
+@@ -515,10 +686,90 @@ static gboolean webViewLeaveFullScreen(WebKitWebView *webView, BrowserWindow *wi
      return FALSE;
  }
  
@@ -51799,7 +52018,7 @@ index e5c3084c..4f58c4ac 100644
  }
  
  static gboolean webViewDecidePolicy(WebKitWebView *webView, WebKitPolicyDecision *decision, WebKitPolicyDecisionType decisionType, BrowserWindow *window)
-@@ -527,9 +753,30 @@ static gboolean webViewDecidePolicy(WebKitWebView *webView, WebKitPolicyDecision
+@@ -527,9 +778,30 @@ static gboolean webViewDecidePolicy(WebKitWebView *webView, WebKitPolicyDecision
          return FALSE;
  
      WebKitNavigationAction *navigationAction = webkit_navigation_policy_decision_get_navigation_action(WEBKIT_NAVIGATION_POLICY_DECISION(decision));
@@ -51831,7 +52050,7 @@ index e5c3084c..4f58c4ac 100644
  
      /* Multiple tabs are not allowed in editor mode. */
      if (webkit_web_view_is_editable(webView))
-@@ -544,7 +791,7 @@ static gboolean webViewDecidePolicy(WebKitWebView *webView, WebKitPolicyDecision
+@@ -544,7 +816,7 @@ static gboolean webViewDecidePolicy(WebKitWebView *webView, WebKitPolicyDecision
          "settings", webkit_web_view_get_settings(webView),
          "user-content-manager", webkit_web_view_get_user_content_manager(webView),
          "is-controlled-by-automation", webkit_web_view_is_controlled_by_automation(webView),
@@ -51840,7 +52059,7 @@ index e5c3084c..4f58c4ac 100644
          NULL));
      browser_window_append_view(window, newWebView);
      webkit_web_view_load_request(newWebView, webkit_navigation_action_get_request(navigationAction));
-@@ -555,6 +802,13 @@ static gboolean webViewDecidePolicy(WebKitWebView *webView, WebKitPolicyDecision
+@@ -555,6 +827,13 @@ static gboolean webViewDecidePolicy(WebKitWebView *webView, WebKitPolicyDecision
  
  static void webViewMouseTargetChanged(WebKitWebView *webView, WebKitHitTestResult *hitTestResult, guint mouseModifiers, BrowserWindow *window)
  {
@@ -51854,7 +52073,7 @@ index e5c3084c..4f58c4ac 100644
      if (!webkit_hit_test_result_context_is_link(hitTestResult)) {
          browserWindowSetStatusText(window, NULL);
          return;
-@@ -562,46 +816,66 @@ static void webViewMouseTargetChanged(WebKitWebView *webView, WebKitHitTestResul
+@@ -562,46 +841,66 @@ static void webViewMouseTargetChanged(WebKitWebView *webView, WebKitHitTestResul
      browserWindowSetStatusText(window, webkit_hit_test_result_get_link_uri(hitTestResult));
  }
  
@@ -51943,7 +52162,7 @@ index e5c3084c..4f58c4ac 100644
  }
  
  #if GTK_CHECK_VERSION(3, 98, 5)
-@@ -637,6 +911,15 @@ static void browserWindowUpdateZoomActions(BrowserWindow *window)
+@@ -637,6 +936,15 @@ static void browserWindowUpdateZoomActions(BrowserWindow *window)
      g_simple_action_set_enabled(G_SIMPLE_ACTION(action), browserWindowCanZoomOut(window));
      action = g_action_map_lookup_action(G_ACTION_MAP(window), "zoom-default");
      g_simple_action_set_enabled(G_SIMPLE_ACTION(action), browserWindowCanZoomDefault(window));
@@ -51959,7 +52178,7 @@ index e5c3084c..4f58c4ac 100644
  }
  
  static void webViewZoomLevelChanged(GObject *object, GParamSpec *paramSpec, BrowserWindow *window)
-@@ -644,6 +927,44 @@ static void webViewZoomLevelChanged(GObject *object, GParamSpec *paramSpec, Brow
+@@ -644,6 +952,44 @@ static void webViewZoomLevelChanged(GObject *object, GParamSpec *paramSpec, Brow
      browserWindowUpdateZoomActions(window);
  }
  
@@ -52004,7 +52223,7 @@ index e5c3084c..4f58c4ac 100644
  static void updateUriEntryIcon(BrowserWindow *window)
  {
      GtkEntry *entry = GTK_ENTRY(window->uriEntry);
-@@ -656,6 +977,7 @@ static void updateUriEntryIcon(BrowserWindow *window)
+@@ -656,6 +1002,7 @@ static void updateUriEntryIcon(BrowserWindow *window)
      else
          gtk_entry_set_icon_from_icon_name(entry, GTK_ENTRY_ICON_PRIMARY, "document-new");
  }
@@ -52012,7 +52231,7 @@ index e5c3084c..4f58c4ac 100644
  
  static void faviconChanged(WebKitWebView *webView, GParamSpec *paramSpec, BrowserWindow *window)
  {
-@@ -729,8 +1051,31 @@ static void webViewMediaCaptureStateChanged(WebKitWebView* webView, GParamSpec*
+@@ -729,8 +1076,31 @@ static void webViewMediaCaptureStateChanged(WebKitWebView* webView, GParamSpec*
      }
  }
  
@@ -52044,7 +52263,7 @@ index e5c3084c..4f58c4ac 100644
      if (position != GTK_ENTRY_ICON_SECONDARY)
          return;
  
-@@ -751,7 +1096,11 @@ static void webViewUriEntryIconPressed(GtkEntry* entry, GtkEntryIconPosition pos
+@@ -751,7 +1121,11 @@ static void webViewUriEntryIconPressed(GtkEntry* entry, GtkEntryIconPosition pos
  static void webViewIsLoadingChanged(WebKitWebView *webView, GParamSpec *paramSpec, BrowserWindow *window)
  {
      gboolean isLoading = webkit_web_view_is_loading(webView);
@@ -52057,7 +52276,7 @@ index e5c3084c..4f58c4ac 100644
      gtk_button_set_icon_name(GTK_BUTTON(window->reloadOrStopButton), isLoading ? "process-stop-symbolic" : "view-refresh-symbolic");
  #else
      GtkWidget *image = gtk_button_get_image(GTK_BUTTON(window->reloadOrStopButton));
-@@ -759,6 +1108,9 @@ static void webViewIsLoadingChanged(WebKitWebView *webView, GParamSpec *paramSpe
+@@ -759,6 +1133,9 @@ static void webViewIsLoadingChanged(WebKitWebView *webView, GParamSpec *paramSpe
  #endif
      GAction *action = g_action_map_lookup_action(G_ACTION_MAP(window), "stop-load");
      g_simple_action_set_enabled(G_SIMPLE_ACTION(action), isLoading);
@@ -52067,15 +52286,15 @@ index e5c3084c..4f58c4ac 100644
  }
  
  static void zoomInCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
-@@ -773,34 +1125,109 @@ static void zoomOutCallback(GSimpleAction *action, GVariant *parameter, gpointer
+@@ -773,34 +1150,109 @@ static void zoomOutCallback(GSimpleAction *action, GVariant *parameter, gpointer
  
  static void defaultZoomCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
  {
 -    WebKitWebView *webView = browser_tab_get_web_view(BROWSER_WINDOW(userData)->activeTab);
 -    webkit_web_view_set_zoom_level(webView, defaultZoomLevel);
 +    browserWindowSetZoom(BROWSER_WINDOW(userData), 100);
-+}
-+
+ }
+ 
 +/* A level from the Zoom menu */
 +static void zoomToCallback(GSimpleAction *action, GVariant *state, gpointer userData)
 +{
@@ -52114,9 +52333,9 @@ index e5c3084c..4f58c4ac 100644
 +    int count = gtk_notebook_get_n_pages(notebook);
 +    if (count > 1)
 +        gtk_notebook_set_current_page(notebook, (gtk_notebook_get_current_page(notebook) + count - 1) % count);
- }
++}
 +#endif
- 
++
  static void searchCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
  {
      browser_tab_start_search(BROWSER_WINDOW(userData)->activeTab);
@@ -52180,7 +52399,7 @@ index e5c3084c..4f58c4ac 100644
  }
  
  static void toggleWebInspector(GSimpleAction *action, GVariant *parameter, gpointer userData)
-@@ -837,7 +1264,7 @@ static void openPrivateWindow(GSimpleAction *action, GVariant *parameter, gpoint
+@@ -837,7 +1289,7 @@ static void openPrivateWindow(GSimpleAction *action, GVariant *parameter, gpoint
          "is-ephemeral", TRUE,
  #endif
          "is-controlled-by-automation", webkit_web_view_is_controlled_by_automation(webView),
@@ -52189,7 +52408,7 @@ index e5c3084c..4f58c4ac 100644
          NULL));
  #if GTK_CHECK_VERSION(3, 98, 0)
      GtkWidget *newWindow = browser_window_new(GTK_WINDOW(window), window->webContext, networkSession);
-@@ -854,8 +1281,129 @@ static void openPrivateWindow(GSimpleAction *action, GVariant *parameter, gpoint
+@@ -854,8 +1306,129 @@ static void openPrivateWindow(GSimpleAction *action, GVariant *parameter, gpoint
  static void focusLocationBar(GSimpleAction *action, GVariant *parameter, gpointer userData)
  {
      gtk_widget_grab_focus(BROWSER_WINDOW(userData)->uriEntry);
@@ -52198,8 +52417,8 @@ index e5c3084c..4f58c4ac 100644
 +       all selected, ready to be typed over */
 +    gtk_editable_select_region(GTK_EDITABLE(BROWSER_WINDOW(userData)->uriEntry), 0, -1);
 +#endif
- }
- 
++}
++
 +#ifdef __riscos__
 +/* riscos: the RISC OS ways in (BrowserRISCOS.c) */
 +/* A Save box chosen from a Wimp menu opens once the menu has gone (a
@@ -52217,8 +52436,8 @@ index e5c3084c..4f58c4ac 100644
 +{
 +    g_object_set_data(G_OBJECT(userData), "strada-save-as-text", GINT_TO_POINTER(FALSE));
 +    g_timeout_add(150, savePageLater, g_object_ref(userData));
-+}
-+
+ }
+ 
 +static void saveTextCallback(GSimpleAction *action, GVariant *parameter, gpointer userData)
 +{
 +    g_object_set_data(G_OBJECT(userData), "strada-save-as-text", GINT_TO_POINTER(TRUE));
@@ -52319,7 +52538,7 @@ index e5c3084c..4f58c4ac 100644
  static void reloadPage(GSimpleAction *action, GVariant *parameter, gpointer userData)
  {
      WebKitWebView *webView = browser_tab_get_web_view(BROWSER_WINDOW(userData)->activeTab);
-@@ -880,7 +1428,13 @@ static void loadHomePage(GSimpleAction *action, GVariant *parameter, gpointer us
+@@ -880,7 +1453,13 @@ static void loadHomePage(GSimpleAction *action, GVariant *parameter, gpointer us
  {
      BrowserWindow *window = BROWSER_WINDOW(userData);
      WebKitWebView *webView = browser_tab_get_web_view(window->activeTab);
@@ -52333,7 +52552,7 @@ index e5c3084c..4f58c4ac 100644
  }
  
  static void toggleFullScreen(GSimpleAction *action, GVariant *parameter, gpointer userData)
-@@ -1032,6 +1586,9 @@ static void browserWindowFinalize(GObject *gObject)
+@@ -1032,6 +1611,9 @@ static void browserWindowFinalize(GObject *gObject)
  
      g_clear_object(&window->editActionGroup);
      g_clear_pointer(&window->sessionFile, g_free);
@@ -52343,7 +52562,7 @@ index e5c3084c..4f58c4ac 100644
  
      G_OBJECT_CLASS(browser_window_parent_class)->finalize(gObject);
  }
-@@ -1059,6 +1616,13 @@ typedef enum {
+@@ -1059,6 +1641,13 @@ typedef enum {
      TOOLBAR_BUTTON_MENU
  } ToolbarButtonType;
  
@@ -52357,7 +52576,7 @@ index e5c3084c..4f58c4ac 100644
  static GtkWidget *addToolbarButton(GtkWidget *box, ToolbarButtonType type, const char *iconName, const char *actionName)
  {
      GtkWidget *button;
-@@ -1067,7 +1631,7 @@ static GtkWidget *addToolbarButton(GtkWidget *box, ToolbarButtonType type, const
+@@ -1067,7 +1656,7 @@ static GtkWidget *addToolbarButton(GtkWidget *box, ToolbarButtonType type, const
  #if GTK_CHECK_VERSION(3, 98, 5)
          button = gtk_button_new_from_icon_name(iconName);
  #else
@@ -52366,7 +52585,7 @@ index e5c3084c..4f58c4ac 100644
  #endif
          break;
      case TOOLBAR_BUTTON_TOGGLE:
-@@ -1075,7 +1639,7 @@ static GtkWidget *addToolbarButton(GtkWidget *box, ToolbarButtonType type, const
+@@ -1075,7 +1664,7 @@ static GtkWidget *addToolbarButton(GtkWidget *box, ToolbarButtonType type, const
  #if GTK_CHECK_VERSION(3, 98, 5)
          gtk_button_set_icon_name(GTK_BUTTON(button), iconName);
  #else
@@ -52375,7 +52594,7 @@ index e5c3084c..4f58c4ac 100644
  #endif
          break;
      case TOOLBAR_BUTTON_MENU:
-@@ -1083,7 +1647,7 @@ static GtkWidget *addToolbarButton(GtkWidget *box, ToolbarButtonType type, const
+@@ -1083,7 +1672,7 @@ static GtkWidget *addToolbarButton(GtkWidget *box, ToolbarButtonType type, const
  #if GTK_CHECK_VERSION(3, 98, 5)
          gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(button), iconName);
  #else
@@ -52384,7 +52603,7 @@ index e5c3084c..4f58c4ac 100644
  #endif
  
          break;
-@@ -1257,11 +1821,471 @@ static void browserWindowSetupEditorToolbar(BrowserWindow *window)
+@@ -1257,11 +1846,471 @@ static void browserWindowSetupEditorToolbar(BrowserWindow *window)
  #endif
  }
  
@@ -52856,7 +53075,7 @@ index e5c3084c..4f58c4ac 100644
      if (window->activeTab) {
          browser_tab_set_status_text(window->activeTab, NULL);
          g_clear_object(&window->favicon);
-@@ -1277,6 +2301,10 @@ static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint
+@@ -1277,6 +2326,10 @@ static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint
      }
  
      window->activeTab = tab;
@@ -52867,7 +53086,7 @@ index e5c3084c..4f58c4ac 100644
  
      WebKitWebView *webView = browser_tab_get_web_view(window->activeTab);
      if (webkit_web_view_is_editable(webView)) {
-@@ -1299,6 +2327,11 @@ static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint
+@@ -1299,6 +2352,11 @@ static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint
      g_signal_connect(webView, "load-failed", G_CALLBACK(webViewLoadFailed), window);
      g_signal_connect(webView, "decide-policy", G_CALLBACK(webViewDecidePolicy), window);
      g_signal_connect(webView, "mouse-target-changed", G_CALLBACK(webViewMouseTargetChanged), window);
@@ -52879,7 +53098,7 @@ index e5c3084c..4f58c4ac 100644
      g_signal_connect(webView, "notify::zoom-level", G_CALLBACK(webViewZoomLevelChanged), window);
      g_signal_connect(webView, "notify::favicon", G_CALLBACK(faviconChanged), window);
      g_signal_connect(webView, "enter-fullscreen", G_CALLBACK(webViewEnterFullScreen), window);
-@@ -1311,6 +2344,8 @@ static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint
+@@ -1311,6 +2369,8 @@ static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint
      g_signal_connect_object(webView, "notify::display-capture-state", G_CALLBACK(webViewMediaCaptureStateChanged), window, 0);
  
      g_object_set(window->uriEntry, "secondary-icon-activatable", TRUE, NULL);
@@ -52888,7 +53107,7 @@ index e5c3084c..4f58c4ac 100644
      g_signal_connect(window->uriEntry, "icon-press", G_CALLBACK(webViewUriEntryIconPressed), window);
  
      WebKitBackForwardList *backForwardlist = webkit_web_view_get_back_forward_list(webView);
-@@ -1320,19 +2355,63 @@ static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint
+@@ -1320,19 +2380,63 @@ static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint
  
  static void browserWindowTabAddedOrRemoved(GtkNotebook *notebook, BrowserTab *tab, guint tabIndex, BrowserWindow *window)
  {
@@ -52953,7 +53172,7 @@ index e5c3084c..4f58c4ac 100644
      g_menu_item_set_attribute(item, "verb-icon", "s", "zoom-original-symbolic");
      g_menu_append_item(section, item);
      g_object_unref(item);
-@@ -1347,12 +2426,73 @@ static void browserWindowBuildPopoverMenu(BrowserWindow *window, GtkWidget *pare
+@@ -1347,12 +2451,73 @@ static void browserWindowBuildPopoverMenu(BrowserWindow *window, GtkWidget *pare
      g_menu_append_item(menu, sectionItem);
      g_object_unref(sectionItem);
      g_object_unref(section);
@@ -53027,7 +53246,7 @@ index e5c3084c..4f58c4ac 100644
      g_menu_append_section(menu, NULL, G_MENU_MODEL(section));
      g_object_unref(section);
  
-@@ -1365,8 +2505,15 @@ static void browserWindowBuildPopoverMenu(BrowserWindow *window, GtkWidget *pare
+@@ -1365,8 +2530,15 @@ static void browserWindowBuildPopoverMenu(BrowserWindow *window, GtkWidget *pare
      g_object_unref(menu);
  
      gtk_menu_button_set_popover(GTK_MENU_BUTTON(parent), popover);
@@ -53043,7 +53262,7 @@ index e5c3084c..4f58c4ac 100644
  static const GActionEntry actions[] = {
      { "reload", reloadPage, NULL, NULL, NULL, { 0 } },
      { "reload-no-cache", reloadPageIgnoringCache, NULL, NULL, NULL, { 0 } },
-@@ -1381,35 +2528,183 @@ static const GActionEntry actions[] = {
+@@ -1381,35 +2553,183 @@ static const GActionEntry actions[] = {
      { "zoom-in", zoomInCallback, NULL, NULL, NULL, { 0 } },
      { "zoom-out", zoomOutCallback, NULL, NULL, NULL, { 0 } },
      { "zoom-default", defaultZoomCallback, NULL, NULL, NULL, { 0 } },
@@ -53228,7 +53447,7 @@ index e5c3084c..4f58c4ac 100644
  #else
      gtk_style_context_add_class(gtk_widget_get_style_context(navigationBox), GTK_STYLE_CLASS_LINKED);
  #endif
-@@ -1437,15 +2732,35 @@ static void browser_window_init(BrowserWindow *window)
+@@ -1437,15 +2757,37 @@ static void browser_window_init(BrowserWindow *window)
      gtk_widget_show(navigationBox);
  #endif
  
@@ -53258,13 +53477,15 @@ index e5c3084c..4f58c4ac 100644
      updateUriEntryIcon(window);
 +#ifdef __riscos__
 +    browserWindowSetupUriCompletion(window);
++    g_signal_connect(window->uriEntry, "button-press-event", G_CALLBACK(uriEntryPressed), window);
++    g_signal_connect_after(window->uriEntry, "button-release-event", G_CALLBACK(uriEntryReleased), window);
 +    g_signal_connect(window->uriEntry, "focus-in-event", G_CALLBACK(uriEntryFocusIn), window);
 +    g_signal_connect(window->uriEntry, "focus-out-event", G_CALLBACK(uriEntryFocusOut), window);
 +#endif
  #if GTK_CHECK_VERSION(3, 98, 5)
      gtk_box_append(GTK_BOX(toolbar), window->uriEntry);
  #else
-@@ -1453,9 +2768,22 @@ static void browser_window_init(BrowserWindow *window)
+@@ -1453,9 +2795,22 @@ static void browser_window_init(BrowserWindow *window)
      gtk_widget_show(window->uriEntry);
  #endif
  
@@ -53287,7 +53508,7 @@ index e5c3084c..4f58c4ac 100644
      browserWindowBuildPopoverMenu(window, button);
  
      GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-@@ -1473,6 +2801,25 @@ static void browser_window_init(BrowserWindow *window)
+@@ -1473,6 +2828,25 @@ static void browser_window_init(BrowserWindow *window)
      g_signal_connect(window->notebook, "page-removed", G_CALLBACK(browserWindowTabAddedOrRemoved), window);
      gtk_notebook_set_show_tabs(GTK_NOTEBOOK(window->notebook), FALSE);
      gtk_notebook_set_show_border(GTK_NOTEBOOK(window->notebook), FALSE);
@@ -53313,7 +53534,7 @@ index e5c3084c..4f58c4ac 100644
  #if GTK_CHECK_VERSION(3, 98, 5)
      gtk_box_append(GTK_BOX(window->mainBox), window->notebook);
      gtk_window_set_child(GTK_WINDOW(window), vbox);
-@@ -1587,6 +2934,10 @@ void browser_window_append_view(BrowserWindow *window, WebKitWebView *webView)
+@@ -1587,6 +2961,10 @@ void browser_window_append_view(BrowserWindow *window, WebKitWebView *webView)
      gtk_notebook_append_page(GTK_NOTEBOOK(window->notebook), tab, browser_tab_get_title_widget(BROWSER_TAB(tab)));
  #if GTK_CHECK_VERSION(3, 98, 5)
      g_object_set(gtk_notebook_get_page(GTK_NOTEBOOK(window->notebook), tab), "tab-expand", TRUE, NULL);
@@ -53324,7 +53545,7 @@ index e5c3084c..4f58c4ac 100644
  #else
      gtk_container_child_set(GTK_CONTAINER(window->notebook), tab, "tab-expand", TRUE, NULL);
  #endif
-@@ -1601,6 +2952,17 @@ void browser_window_load_uri(BrowserWindow *window, const char *uri)
+@@ -1601,6 +2979,17 @@ void browser_window_load_uri(BrowserWindow *window, const char *uri)
      browser_tab_load_uri(window->activeTab, uri);
  }
  
@@ -53342,7 +53563,7 @@ index e5c3084c..4f58c4ac 100644
  void browser_window_load_session(BrowserWindow *window, const char *sessionFile)
  {
      g_return_if_fail(BROWSER_IS_WINDOW(window));
-@@ -1651,7 +3013,7 @@ void browser_window_load_session(BrowserWindow *window, const char *sessionFile)
+@@ -1651,7 +3040,7 @@ void browser_window_load_session(BrowserWindow *window, const char *sessionFile)
  #endif
                  "settings", webkit_web_view_get_settings(previousWebView),
                  "user-content-manager", webkit_web_view_get_user_content_manager(previousWebView),
@@ -53351,7 +53572,7 @@ index e5c3084c..4f58c4ac 100644
                  NULL));
              browser_window_append_view(window, webView);
          }
-@@ -1716,7 +3078,7 @@ WebKitWebView *browser_window_get_or_create_web_view_for_automation(BrowserWindo
+@@ -1716,7 +3105,7 @@ WebKitWebView *browser_window_get_or_create_web_view_for_automation(BrowserWindo
          "settings", webkit_web_view_get_settings(webView),
          "user-content-manager", webkit_web_view_get_user_content_manager(webView),
          "is-controlled-by-automation", TRUE,
@@ -53360,7 +53581,7 @@ index e5c3084c..4f58c4ac 100644
          NULL));
  #if GTK_CHECK_VERSION(3, 98, 0)
      GtkWidget *newWindow = browser_window_new(GTK_WINDOW(window), window->webContext, window->networkSession);
-@@ -1742,7 +3104,7 @@ WebKitWebView *browser_window_create_web_view_in_new_tab_for_automation(BrowserW
+@@ -1742,7 +3131,7 @@ WebKitWebView *browser_window_create_web_view_in_new_tab_for_automation(BrowserW
          "user-content-manager", webkit_web_view_get_user_content_manager(webView),
          "is-controlled-by-automation", TRUE,
          "automation-presentation-type", WEBKIT_AUTOMATION_BROWSING_CONTEXT_PRESENTATION_TAB,
