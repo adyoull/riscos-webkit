@@ -8,6 +8,9 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 27 December 2026
 
+- **0.0.0.447** A playing video in a hardware overlay (the Pi) came up over the page in
+  front as its tab was chosen, before the tabs were seen to change: it waits for its
+  page now. 0.0.0.446 was a test build.
 - **0.0.0.446** A new tab is white from the start: it was GTK's pale grey for the second
   its task took to start. 0.0.0.445 was a test build.
 - **0.0.0.445** What was printed as a page's task started (a small text window came up
