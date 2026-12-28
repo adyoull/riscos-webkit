@@ -16038,6 +16038,47 @@ index 1ca37097..4bbdfad9 100644
 +WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 +
  } // namespace WTF
+diff --git a/Source/WTF/wtf/WTFProcess.cpp b/Source/WTF/wtf/WTFProcess.cpp
+index 7d01fe9c..f485a50e 100644
+--- a/Source/WTF/wtf/WTFProcess.cpp
++++ b/Source/WTF/wtf/WTFProcess.cpp
+@@ -38,6 +38,14 @@
+ 
+ namespace WTF {
+ 
++#if OS(RISCOS)
++// (0.0.0.440) A page task whose main thread is on a worker core (stage 2) ends
++// from its first thread, on core 0. exit() called on the worker crashed as
++// Strada was quit (27 Dec 2026), its error box stopping the desktop. This
++// hands the task's end over, if there's a thread to take it, and doesn't return.
++WTF_EXPORT_PRIVATE void (*riscosHandOverExit)(int) = nullptr;
++#endif
++
+ void exitProcess(int status)
+ {
+ #if OS(WINDOWS)
+@@ -58,6 +66,10 @@ void exitProcess(int status)
+     // let the process crash explicitly.
+     CRASH();
+ #else
++#if OS(RISCOS)
++    if (riscosHandOverExit)
++        riscosHandOverExit(status);
++#endif
+     exit(status);
+ #endif
+ }
+@@ -69,6 +81,10 @@ void terminateProcess(int status)
+     // See comment in exitProcess.
+     exitProcess(status);
+ #else
++#if OS(RISCOS)
++    if (riscosHandOverExit)
++        riscosHandOverExit(status);
++#endif
+     _exit(status);
+ #endif
+ }
 diff --git a/Source/WTF/wtf/glib/RunLoopGLib.cpp b/Source/WTF/wtf/glib/RunLoopGLib.cpp
 index 8eaabedd..7de9b91f 100644
 --- a/Source/WTF/wtf/glib/RunLoopGLib.cpp
@@ -33690,6 +33731,39 @@ index bb22cda3..eb0e2b3f 100644
      };
      using AlignmentContextMap = HashMap<unsigned, AlignmentContext, DefaultHash<unsigned>, WTF::UnsignedWithZeroKeyHashTraits<unsigned>>;
  
+diff --git a/Source/WebCore/rendering/RenderLayerCompositor.cpp b/Source/WebCore/rendering/RenderLayerCompositor.cpp
+index 55bea0d0..5ea2ad7f 100644
+--- a/Source/WebCore/rendering/RenderLayerCompositor.cpp
++++ b/Source/WebCore/rendering/RenderLayerCompositor.cpp
+@@ -701,6 +701,28 @@ bool RenderLayerCompositor::updateCompositingPolicy()
+         return m_compositingPolicy != currentPolicy;
+     }
+ 
++#if OS(RISCOS)
++    // (0.0.0.440) A page with very many layers: will-change and 3D transforms
++    // that are really 2D no longer make any, until it is left. YouTube's
++    // comments had 300 layers as the page opened and 3600 after eight minutes
++    // of scrolling (27 Dec 2026), about 9 KB each and all gone through for
++    // every frame. WebKit's own rule waits for a memory warning, which never
++    // comes here. *Set Strada$LayerLimit <number>, 0: no limit.
++    static const unsigned layerLimit = [] {
++        const char* value = getenv("Strada$LayerLimit");
++        return value ? static_cast<unsigned>(atoi(value)) : 256u;
++    }();
++    if (layerLimit) {
++        if (m_compositingPolicy == CompositingPolicy::Conservative)
++            return false;
++        if (m_contentLayersCount > layerLimit) {
++            WTFLogAlways("Compositor: %u layers on this page: from now on only what needs one has one (Strada$LayerLimit)", m_contentLayersCount);
++            m_compositingPolicy = CompositingPolicy::Conservative;
++            return true;
++        }
++    }
++#endif
++
+     if (!canUpdateCompositingPolicy())
+         return false;
+ 
 diff --git a/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp b/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp
 index 4ce5076c..523cb74e 100644
 --- a/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp
@@ -44247,7 +44321,7 @@ index 30c6b9ee..cf08c2de 100644
  
      struct {
 diff --git a/Source/WebKit/WebProcess/WebProcess.cpp b/Source/WebKit/WebProcess/WebProcess.cpp
-index a2e5585d..ed54f186 100644
+index a2e5585d..c1c347a9 100644
 --- a/Source/WebKit/WebProcess/WebProcess.cpp
 +++ b/Source/WebKit/WebProcess/WebProcess.cpp
 @@ -26,6 +26,12 @@
@@ -44263,7 +44337,7 @@ index a2e5585d..ed54f186 100644
  #include "APIFrameHandle.h"
  #include "APIPageHandle.h"
  #include "AudioMediaStreamTrackRendererInternalUnitManager.h"
-@@ -480,6 +486,129 @@ static void scheduleLogMemoryStatistics(LogMemoryStatisticsReason reason)
+@@ -480,6 +486,138 @@ static void scheduleLogMemoryStatistics(LogMemoryStatisticsReason reason)
      });
  }
  
@@ -44349,16 +44423,25 @@ index a2e5585d..ed54f186 100644
 +        unsigned pages[4] = { 0, 0, 0, 0 };
 +        __ul_mmap_slot_info(pages);
 +        static unsigned tick = 0;
-+        if (log && strada_malloc_dump && (tick == 13 || tick == 90))
++        if (log && strada_malloc_dump && (tick == 13 || tick == 90 || tick == 240)) {
 +            strada_malloc_dump(1);
++            JSC::JSLockHolder locker(WebCore::commonVM());
++            Vector<std::pair<unsigned, ASCIILiteral>> kinds;
++            for (auto& kind : WebCore::commonVM().heap.objectTypeCounts())
++                kinds.append({ kind.value, kind.key });
++            std::ranges::sort(kinds, [](auto& a, auto& b) { return a.first > b.first; });
++            for (unsigned i = 0; i < 30 && i < kinds.size(); ++i)
++                WTFLogAlways("Cells: %u %s", kinds[i].first, kinds[i].second.characters());
++        }
 +        if (log && !(tick++ % 5)) {
 +            struct mallinfo heap = mallinfo();
 +            auto& js = WebCore::commonVM().heap;
 +            auto cache = WebCore::MemoryCache::singleton().getStatistics();
-+            WTFLogAlways("Memory: slot %u of %u MB (%u with memory, longest free %u); malloc %u in use, %u free, %u mapped; JavaScript %u of %u, and %u of others'; video and sound %u; pictures %u, unpacked %u; scripts %u",
++            WTFLogAlways("Memory: slot %u of %u MB (%u with memory, longest free %u); malloc %u in use, %u free, %u mapped; JavaScript %u of %u, and %u of others' (after the last collection %u, last full one %u); video and sound %u; pictures %u, unpacked %u; scripts %u",
 +                pages[1] / 256, pages[0] / 256, pages[2] / 256, pages[3] / 256,
 +                megabytes(static_cast<unsigned>(heap.uordblks)), megabytes(static_cast<unsigned>(heap.fordblks)), megabytes(static_cast<unsigned>(heap.hblkhd)),
 +                megabytes(js.size()), megabytes(js.capacity()), megabytes(js.extraMemorySize()),
++                megabytes(js.sizeAfterLastEdenCollection()), megabytes(js.sizeAfterLastFullCollection()),
 +                megabytes(WebCore::reelSampleBytes()), megabytes(cache.images.size), megabytes(cache.images.decodedSize), megabytes(cache.scripts.size));
 +        }
 +        if (!watch || !pages[0])
@@ -44393,7 +44476,7 @@ index a2e5585d..ed54f186 100644
  void WebProcess::initializeWebProcess(WebProcessCreationParameters&& parameters, CompletionHandler<void(ProcessIdentity)>&& completionHandler)
  {
      TraceScope traceScope(InitializeWebProcessStart, InitializeWebProcessEnd);
-@@ -569,6 +698,10 @@ void WebProcess::initializeWebProcess(WebProcessCreationParameters&& parameters,
+@@ -569,6 +707,10 @@ void WebProcess::initializeWebProcess(WebProcessCreationParameters&& parameters,
              }
          });
          memoryPressureHandler.install();
@@ -44404,7 +44487,7 @@ index a2e5585d..ed54f186 100644
  
          PAL::registerNotifyCallback("com.apple.WebKit.logMemStats"_s, [] {
              WebCore::logMemoryStatistics(LogMemoryStatisticsReason::DebugNotification);
-@@ -1359,6 +1492,9 @@ void WebProcess::setInjectedBundleParameters(std::span<const uint8_t> value)
+@@ -1359,6 +1501,9 @@ void WebProcess::setInjectedBundleParameters(std::span<const uint8_t> value)
      // Web process is still initializing, so we always want to exit instead of crashing. This can
      // happen when the WebView is created and then destroyed quickly.
      // See https://bugs.webkit.org/show_bug.cgi?id=183348.
@@ -44477,10 +44560,10 @@ index 85bc7f23..9adbed70 100644
  
  void WebProcess::platformSetWebsiteDataStoreParameters(WebProcessDataStoreParameters&&)
 diff --git a/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp b/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
-index abac72c8..a0ef18ea 100644
+index abac72c8..32516500 100644
 --- a/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
 +++ b/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
-@@ -25,9 +25,19 @@
+@@ -25,9 +25,20 @@
   */
  
  #include "config.h"
@@ -44491,6 +44574,7 @@ index abac72c8..a0ef18ea 100644
 +#if OS(RISCOS)
 +#include <WebCore/StradaIPC.h>
 +namespace WTF {
++extern void (*riscosHandOverExit)(int); // (WTFProcess.cpp)
 +extern volatile int* volatile riscosStage2WakeWord; // (RunLoopGLib.cpp)
 +extern volatile unsigned riscosStage2Nudges; // (RunLoopGLib.cpp)
 +WTF_EXPORT_PRIVATE int riscosMWCWorkers(); // (NumberOfCores.cpp)
@@ -44500,7 +44584,7 @@ index abac72c8..a0ef18ea 100644
  #include "WebProcess.h"
  #include <libintl.h>
  #include <locale.h>
-@@ -51,9 +61,664 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
+@@ -51,9 +62,664 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
  #include <wtf/SystemTracing.h>
  #endif
  
@@ -45165,7 +45249,7 @@ index abac72c8..a0ef18ea 100644
  class WebProcessMainGtk final: public AuxiliaryProcessMainBase<WebProcess> {
  public:
      bool platformInitialize() override
-@@ -62,10 +727,16 @@ public:
+@@ -62,10 +728,16 @@ public:
          SysprofAnnotator::createIfNeeded("WebKit (Web)"_s);
  #endif
  
@@ -45182,7 +45266,7 @@ index abac72c8..a0ef18ea 100644
          SkGraphics::Init();
  #if USE(SKIA_OPENTYPE_SVG)
          SkGraphics::SetOpenTypeSVGDecoderFactory(SkSVGOpenTypeSVGDecoder::Make);
-@@ -76,9 +747,15 @@ public:
+@@ -76,9 +748,15 @@ public:
              g_usleep(30 * G_USEC_PER_SEC);
  #endif
  
@@ -45198,7 +45282,7 @@ index abac72c8..a0ef18ea 100644
          bindtextdomain(GETTEXT_PACKAGE, LOCALEDIR);
          bind_textdomain_codeset(GETTEXT_PACKAGE, "UTF-8");
  
-@@ -93,8 +770,174 @@ public:
+@@ -93,8 +771,194 @@ public:
      }
  };
  
@@ -45242,6 +45326,24 @@ index abac72c8..a0ef18ea 100644
 +    return nullptr;
 +}
 +
++// (0.0.0.440) exitProcess() or terminateProcess() on any thread but the pump's:
++// the pump ends the task, as when the main thread returns
++static pthread_t s_riscosPumpThread;
++static void riscosHandOverExitToPump(int status)
++{
++    if (pthread_equal(pthread_self(), s_riscosPumpThread) || s_riscosExiting)
++        return;
++    riscosStage2Note("a thread wants to end the task (%d): the pump does it", status);
++    if (!s_riscosMainReturned) {
++        s_riscosMainResult = status;
++        s_riscosMainReturned = true;
++    }
++    if (s_riscosForwardWord)
++        *s_riscosForwardWord = 1;
++    while (true)
++        sleep(60); // (stopped by the exit)
++}
++
 +static bool riscosStartMainOnWorker(int argc, char** argv)
 +{
 +    static RISCOSMainArguments arguments;
@@ -45259,6 +45361,8 @@ index abac72c8..a0ef18ea 100644
 +    if (error)
 +        return false;
 +    pthread_detach(thread);
++    s_riscosPumpThread = pthread_self();
++    WTF::riscosHandOverExit = riscosHandOverExitToPump;
 +    fprintf(stderr, "stage 2: WebKit's main thread runs on a worker core; this one is the Wimp pump\n");
 +    return true;
 +}
@@ -52923,7 +53027,7 @@ index e7cc9235..e4d922e9 100644
 +    target_link_options(MiniBrowser PRIVATE "-Wl,--wrap=open" "-Wl,--wrap=open64" "-Wl,--wrap=unlink" "-Wl,--wrap=rename" "-Wl,--wrap=connect" "-Wl,--wrap=execve" "-Wl,--wrap=system")
 +endif ()
 diff --git a/Tools/MiniBrowser/gtk/main.c b/Tools/MiniBrowser/gtk/main.c
-index 8722194f..665df3fd 100644
+index 8722194f..6d248f96 100644
 --- a/Tools/MiniBrowser/gtk/main.c
 +++ b/Tools/MiniBrowser/gtk/main.c
 @@ -26,8 +26,19 @@
@@ -53054,7 +53158,7 @@ index 8722194f..665df3fd 100644
 +/* riscos (0.0.0.292): the UnixLib Strada is linked with (Strada's own
 +   branch of riscos-unixlib; see its CHANGELOG). Set by hand; from 0.0.0.397
 +   build/link-split.sh stops if it isn't the library's own version. */
-+#define STRADA_UNIXLIB "5.0.3.19-web87"
++#define STRADA_UNIXLIB "5.0.3.20-rc1-web88"
 +
 +/* A module's help string ("Name  1.23 (21 Dec 2026)"), or NULL if it isn't
 +   loaded */
