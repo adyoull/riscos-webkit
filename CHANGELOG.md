@@ -8,6 +8,13 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 27 December 2026
 
+- **0.0.0.445** What was printed as a page's task started (a small text window came up
+  with each new tab): its log is opened first now. From a peer review of 0.0.0.443 and
+  444: coming back to a tab could show the other tab's page until something changed; a
+  paused video wasn't put back when its tab returned; the processor's other cores could
+  stay unused after stopping twice; quitting with a full disc could start Strada again;
+  the loading programs of two Stradas could wait for each other for 10 minutes. 0.0.0.444
+  was a test build.
 - **0.0.0.444** Videos and sound no longer start by themselves: press play. Choices,
   "Autoplay video and sound", has Allow for the old way (a saved Allow is asked for
   again: it was written whether chosen or not).

@@ -4,7 +4,7 @@
 40 REM Copyright (c) 2026 Andrew Youll. BSD-2-Clause.
 50 ON ERROR PROCfail
 60 DIM b% 1024, c% 2048, t% 256, w% 512, rm%(15), ch% 40, pn% 32
-70 task%=0:child%=0:win%=0:li%=4:icon%=-1:pl%=0:ph%=0:ld%=0
+70 task%=0:child%=0:st%=0:win%=0:li%=4:icon%=-1:pl%=0:ph%=0:ld%=0
 80 SYS "OS_GetEnv" TO env%
 90 PROCcommand(env%)
 100 IF FNrunning THEN SYS "OS_CLI",c%:END
@@ -18,6 +18,7 @@
 180 UNTIL n%>=3
 190 SYS "Hourglass_On"
 200 SYS "Wimp_StartTask",c% TO child%
+205 st%=1
 210 SYS "Hourglass_Off"
 220 IF icon%>=0 THEN b%!0=-2:b%!4=icon%:SYS "Wimp_DeleteIcon",,b%:icon%=-1
 230 IF child%=0 THEN PROCend
@@ -217,8 +218,9 @@
 2080 DEF PROCfail
 2090 SYS "XHourglass_Off"
 2100 IF task%<>0 THEN SYS "XWimp_CloseDown",task%,&4B534154:task%=0
-2110 REM Without the loading window the browser still starts
-2120 IF child%=0 THEN SYS "XOS_CLI",c%
+2110 REM Without the loading window the browser still starts (once: an error
+2115 REM while tidying up after it had started it again)
+2120 IF st%=0 THEN SYS "XOS_CLI",c%
 2130 END
 2140 ENDPROC
 2150 :
@@ -236,7 +238,8 @@
 2260 SYS "OS_ReadMonotonicTime" TO now%
 2270 SYS "Wimp_PollIdle",0,b%,now%+25 TO r%
 2280 IF r%<>0 THEN PROCevent(r%)
-2290 UNTIL NOT FNany OR now%-t0%>60000
+2285 REM (a newer Strada's Starter: it will do this; two waited for each other)
+2290 UNTIL NOT FNany OR FNlinks OR now%-t0%>60000
 2300 IF NOT FNany THEN PROCremove
 2310 ENDPROC
 2320 :
@@ -250,42 +253,64 @@
 2400 UNTIL n%<0 OR f%
 2410 =f%
 2420 :
+2422 DEF FNlinks
+2423 REM Is another Starter ("Strada links") there?
+2424 LOCAL n%,e%,f%,v%
+2425 REPEAT:SYS "XTaskManager_EnumerateTasks",n%,t%,16 TO n%,e%;v%
+2426 IF v% AND 1 THEN n%=-1 ELSE IF e%>t% AND t%!0<>task% THEN f%=(FNstr(t%!4)="Strada links")
+2427 UNTIL n%<0 OR f%
+2428 =f%
+2429 :
 2430 DEF PROCremove
 2440 REM OS_DynamicArea 3 lists the areas, 2 gives a name (r8), 1 removes one
 2445 REM (0.0.0.442: not one of no size: its removal was cut short, and doing
 2446 REM it again drops the area with its pages still in it, lost till a restart)
 2447 REM What was removed goes into <Wimp$ScrapDir>.StradaAreas (0.0.0.443)
 2450 LOCAL n%,nm%,k%,i%,a$,sz%,e%,v%,l%
-2455 l%=OPENOUT("<Wimp$ScrapDir>.StradaAreas")
+2455 l%=FNopennote
 2460 n%=-1:k%=0
 2470 REPEAT
 2480 SYS "OS_DynamicArea",3,n% TO ,n%
 2490 IF n%<>-1 THEN PROCarea(n%)
 2500 UNTIL n%=-1
+2505 IF k%=0 THEN PROCclosenote(l%):ENDPROC
 2510 FOR i%=0 TO k%-1
-2515 SYS "OS_DynamicArea",2,rm%(i%) TO ,,sz%,,,,,,nm%:a$=FNstr(nm%)
+2515 SYS "XOS_DynamicArea",2,rm%(i%) TO ,,sz%,,,,,,nm%:a$=FNstr(nm%)
 2520 SYS "XOS_DynamicArea",1,rm%(i%) TO e%;v%
 2525 IF v% AND 1 THEN PROCnote(l%,a$,sz%,"NOT removed: "+FNstr(e%+4)) ELSE PROCnote(l%,a$,sz%,"removed")
 2530 NEXT
-2535 IF l%<>0 THEN CLOSE#l%
+2535 PROCclosenote(l%)
 2540 ENDPROC
 2541 :
 2542 DEF PROCnote(l%,a$,z%,m$)
-2544 IF l%=0 THEN ENDPROC
+2543 LOCAL ERROR
+2544 ON ERROR LOCAL ENDPROC
+2545 IF l%=0 THEN ENDPROC
 2546 BPUT#l%,TIME$+"  "+a$+", "+STR$(z% DIV 1024)+"K: "+m$
 2547 ENDPROC
 2548 :
 2549 DEF PROCarea(n%)
 2550 REM One of Strada's: kept in PROCremove's rm%(), k% (its locals, as l%)
-2551 LOCAL nm%,sz%,a$
-2552 SYS "OS_DynamicArea",2,n% TO ,,sz%,,,,,,nm%:a$=FNstr(nm%)
+2551 LOCAL nm%,sz%,a$,v%
+2552 SYS "XOS_DynamicArea",2,n% TO ,,sz%,,,,,,nm%;v%:IF v% AND 1 THEN ENDPROC ELSE a$=FNstr(nm%)
 2553 IF LEFT$(a$,12)<>"Strada code " AND a$<>"Strada acks" AND a$<>"WebKit ICU data" THEN ENDPROC
 2554 IF sz%=0 THEN PROCnote(l%,a$,sz%,"left alone: no size, its removal was cut short"):ENDPROC
 2555 IF k%<=15 THEN rm%(k%)=n%:k%+=1
 2556 ENDPROC
 2558 :
-2560 DEF PROCpreload
-2570 REM 0.0.0.188: the browser's code (the Code file, 140 MB) is read into its
+2559 REM The note is only a note: no error in it may stop the removal
+2560 DEF FNopennote
+2561 LOCAL ERROR
+2562 ON ERROR LOCAL =0
+2563 =OPENOUT("<Wimp$ScrapDir>.StradaAreas")
+2564 :
+2565 DEF PROCclosenote(l%)
+2566 LOCAL ERROR
+2567 ON ERROR LOCAL ENDPROC
+2568 IF l%<>0 THEN CLOSE#l%
+2569 ENDPROC
+2570 DEF PROCpreload
+2571 REM 0.0.0.188: the browser's code (the Code file, 140 MB) is read into its
 2580 REM shared area here, 2 MB at each null event, so the desktop keeps working
 2590 REM while the loading window shows. Until then the loader read it in one go
 2600 REM before the browser's first Wimp_Poll, and Wimp_StartTask returns only
