@@ -246,7 +246,7 @@ b_libepoxy () {
 b_libsoup () {
   d=$(unpack libsoup3)
   meson_build "$d" -Dtests=false -Ddocs=disabled -Dintrospection=disabled \
-    -Dvapi=disabled -Dgssapi=disabled -Dntlm=disabled -Dbrotli=disabled \
+    -Dvapi=disabled -Dgssapi=disabled -Dntlm=disabled -Dbrotli=enabled \
     -Dtls_check=false -Dsysprof=disabled -Dautobahn=disabled \
     -Dpkcs11_tests=disabled
 }
@@ -356,7 +356,7 @@ b_woff2 () {
   [ -f "$P/lib/libwoff2dec.a" ] || { echo "woff2: no libwoff2dec.a" >&2; exit 1; }
 }
 
-ALL="libxml2 sqlite3 libwebp libgpg_error libgcrypt libtasn1 harfbuzz nghttp2 libpsl libsoup mesa libepoxy pixman libjpeg_turbo libpng zlib_ng brotli woff2"
+ALL="libxml2 sqlite3 libwebp libgpg_error libgcrypt libtasn1 harfbuzz nghttp2 libpsl brotli libsoup mesa libepoxy pixman libjpeg_turbo libpng zlib_ng woff2"
 for n in ${*:-$ALL}; do
   echo "== $n"
   "b_$n"

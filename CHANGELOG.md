@@ -8,6 +8,12 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 27 December 2026
 
+- **0.0.0.455**
+  - Brotli: pages and scripts sent with Content-Encoding `br` are taken, over https, as
+    other browsers do. They're smaller than with gzip. libsoup was built without it.
+  - UnixLib 5.0.3.21-rc1-web89: threads on other cores start much faster.
+  - FFmpeg devkit 5.1.11-riscos28-test13 (ReelHWAccel 0.2.62): memory nobody is using is
+    looked for before any is claimed; seeking in HLS made of MP4 fragments.
 - **0.0.0.454** Sky News stopped the ARMX6's network until it was restarted. Its live
   video (HLS) was opened in all eight qualities at once, and the data waiting in those
   connections used up the network buffers of ROOL's TCP/IP stack (Internet 5.67).
