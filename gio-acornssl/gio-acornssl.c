@@ -900,21 +900,71 @@ static gboolean input_stream_is_readable(GPollableInputStream* stream)
     return readable;
 }
 
-/* Data AcornSSL has already taken from the socket would never wake a
-   socket source; but AcornSSL only returns "would block" when it has no
-   complete TLS record, so the rest of one is still to come on the socket. */
+/* "There may be something to read", for as long as the source lives:
+   libsoup makes one per HTTP/2 connection, straight after the handshake,
+   and keeps it. So it asks each time round: ready when bytes are held here
+   already (Mbed TLS may have taken them from the socket with something
+   else, the end of the handshake for one), and else when the socket is (its
+   child source). AcornSSL holds no bytes it could give: it only says "would
+   block" when it has no complete TLS record. */
+typedef struct {
+    GSource source;
+    GWeakRef connection;
+} ReadableSource;
+
+static gboolean readable_source_held(GSource* source)
+{
+#ifdef GIO_TLS_MBED
+    GioAcornsslConnection* connection = g_weak_ref_get(&((ReadableSource*)source)->connection);
+    gboolean held = !connection || (use_mbed() && tls_mbed_pending(connection->session));
+    g_clear_object(&connection);
+    return held;
+#else
+    return FALSE;
+#endif
+}
+
+static gboolean readable_source_prepare(GSource* source, gint* timeout)
+{
+    *timeout = -1;
+    return readable_source_held(source);
+}
+
+static gboolean readable_source_dispatch(GSource* source, GSourceFunc callback, gpointer data)
+{
+    return G_SOURCE_CONTINUE; /* its parent, the stream's source, does the calling */
+}
+
+/* (GIO gives every child source a do-nothing closure, which needs this) */
+static gboolean readable_source_closure(gpointer data)
+{
+    return G_SOURCE_CONTINUE;
+}
+
+static void readable_source_finalize(GSource* source)
+{
+    g_weak_ref_clear(&((ReadableSource*)source)->connection);
+}
+
+static GSource* readable_source_new(GioAcornsslConnection* connection)
+{
+    static GSourceFuncs functions = { readable_source_prepare, readable_source_held, readable_source_dispatch, readable_source_finalize, readable_source_closure, NULL };
+    GSource* source = g_source_new(&functions, sizeof(ReadableSource));
+    GSource* child = g_socket_create_source(connection_socket(connection), G_IO_IN, NULL);
+    g_weak_ref_init(&((ReadableSource*)source)->connection, connection);
+    g_source_set_dummy_callback(child);
+    g_source_add_child_source(source, child);
+    g_source_unref(child);
+    return source;
+}
+
 static GSource* input_stream_create_source(GPollableInputStream* stream, GCancellable* cancellable)
 {
     GioAcornsslInputStream* self = GIO_ACORNSSL_INPUT_STREAM(stream);
     GioAcornsslConnection* connection = g_weak_ref_get(&self->connection);
     GSource* child;
-#ifdef GIO_TLS_MBED
-    if (connection && connection->handshakeDone && use_mbed() && tls_mbed_pending(connection->session))
-        child = g_timeout_source_new(0); /* bytes already taken from the socket */
-    else
-#endif
     if (connection && connection->handshakeDone && connection_socket(connection))
-        child = g_socket_create_source(connection_socket(connection), G_IO_IN, NULL);
+        child = readable_source_new(connection);
     else
         child = g_timeout_source_new(HANDSHAKE_STEP_MS); /* handshaking, or closed: try again soon */
     g_clear_object(&connection);

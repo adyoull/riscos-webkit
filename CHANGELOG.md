@@ -6,8 +6,11 @@ gives no number, the change is under its date. [docs/HISTORY.md](docs/HISTORY.md
 has the same work by subject, in more detail. UnixLib's own changes ("web85" and
 so on) are in riscos-unixlib-web's changelog.
 
-## 27 December 2026
+## 28 December 2026
 
+- **0.0.0.457** HTTP/2 (0.0.0.456, not given out) could stop a site part way: BBC News
+  with no pictures, then nothing more. After a TLS 1.3 session ticket the connection
+  always looked as if it had data to read, so work of a lower priority never had a turn.
 - **0.0.0.456** HTTP/2: a site's files come over one connection, many at a time, where
   the server takes it. The TLS part never offered it. WebSockets still use HTTP/1.1.
   `*Set Strada$HTTP2 off` before starting: HTTP/1.1 only, as before.
@@ -80,6 +83,9 @@ so on) are in riscos-unixlib-web's changelog.
   task, its error box stopping the desktop: a page task always ends from core 0 now.
   `Strada$MemoryLog` says what JavaScript had after its last collections. 0.0.0.436 to
   0.0.0.439 were test builds.
+
+## 27 December 2026
+
 - **0.0.0.435** Less memory for each tab again. Threads on the worker cores had 1 MB of
   stack each, all of it real memory, and a page's main thread 8 MB; YouTube used 126 KB
   of that and no more than 42 KB of any other. Skia's painting threads and the
