@@ -56,9 +56,9 @@ In this build:
    screen"). Strada asks first each time.
  - YouTube opens as its full (desktop) site. *Set Strada$YouTube
    mobile before starting uses YouTube's lighter mobile site instead.
- - Videos that start by themselves: Choices, "Autoplay video and sound",
-   Never makes them wait until you press play (or start Strada with
-   --autoplay-policy=deny).
+ - Videos and sound wait until you press play. To let them start by
+   themselves: Choices, "Autoplay video and sound", Allow (or start Strada
+   with --autoplay-policy=allow).
  - Adverts and trackers are blocked. To turn that off, untick "Block
    adverts and trackers" in Choices (pages loaded after that aren't
    blocked), or start Strada with the --no-blocker flag, or *Set

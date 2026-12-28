@@ -8,6 +8,17 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 27 December 2026
 
+- **0.0.0.444** Videos and sound no longer start by themselves: press play. Choices,
+  "Autoplay video and sound", has Allow for the old way (a saved Allow is asked for
+  again: it was written whether chosen or not).
+  Changing tabs: the page's last picture shows at once, after the tabs themselves have
+  changed; a playing video stops showing as soon as its tab goes behind, and a tab that
+  is behind can't put its picture over the one in front; a page with no picture yet is
+  white, or its own colour, not grey.
+  The whole desktop could go grey and be drawn again as a page's task started (a new
+  tab, or one loaded again after its memory was given back): the Wimp clears the screen
+  if anything was printed as a task starts. Looked for, put right, and noted in the
+  page's log ("Screen:").
 - **0.0.0.443** The memory Strada's tasks share (its code, 125 MB) is given back by the
   loading program once the last task has gone, never by a task that is ending. One that
   crashed on its way out (0.0.0.438, once) seems to have been stopped in the middle of
