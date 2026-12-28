@@ -8,6 +8,11 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 27 December 2026
 
+- **0.0.0.454** Sky News stopped the ARMX6's network until it was restarted. Its live
+  video (HLS) was opened in all eight qualities at once, and the data waiting in those
+  connections used up the network buffers of ROOL's TCP/IP stack (Internet 5.67).
+  FFmpeg 5.1.11-riscos28-test11 asks for each in small pieces until one is chosen. Its
+  https is Mbed TLS inside Strada (librotls), no longer the AcornSSL module.
 - **0.0.0.453** `Strada$LogSafe` ended the page's task as it started.
 - **0.0.0.452** For testing: `*Set Strada$LogSafe on` puts each step with the video
   hardware and the GPU on the disc before it's taken, to find what stopped the whole
