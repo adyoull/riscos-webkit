@@ -8,6 +8,10 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 27 December 2026
 
+- **0.0.0.441** If the processor's other cores have stopped taking work (MWC 1.24 and
+  earlier, after a crash inside RISC OS), pages stayed blank for ever and their tasks
+  were left behind after quitting. A page task now ends after 10 seconds of that, and
+  Strada says that the computer needs a restart.
 - **0.0.0.440** UnixLib 5.0.3.20-rc1-web88: on RISC OS on Linux, core 0 could miss the
   lock that keeps threads on other cores apart, on processors newer than the Pi 4's.
   A page with more than 256 layers (YouTube's comments had 3,600 after eight minutes of
