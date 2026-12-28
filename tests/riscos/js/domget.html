@@ -1,0 +1,30 @@
+<!doctype html><title>domget: running</title>
+<body><div id=a><p>one</p><p>two</p></div><pre id=out></pre>
+<script>
+// element[name] where name is one of the getters with fast code (DOMJIT), in
+// every tier: 0.0.0.449 and before ran out of registers on 32-bit ARM.
+var names = ['firstChild', 'lastChild', 'nextSibling', 'previousSibling', 'parentNode', 'nodeType', 'ownerDocument'];
+var docs = ['documentElement', 'body'];
+function get1(o, n) { return o[n]; }
+function get2(o, n) { var r = o[n]; return r === null ? 0 : r; }
+function use(o, n, x, y, z) { var a = x * 2 + y, b = y * 3 + z; var r = o[n]; return a + b + (r === null ? 0 : 1); }
+var a = document.getElementById('a'), p = a.firstChild, bad = 0, done = 0;
+var want = {};
+for (var n of names) want[n] = Reflect.get(p, n);
+var wantd = { documentElement: document.querySelector('html'), body: document.querySelector('body') };
+// one function for each name, so that each has a cache of its own that meets one shape
+var makers = names.map(n => [n, new Function('o', 'n', 'return o[n]'), new Function('o', 'n', 'var q = o[n]; return [q, n].length && q')]);
+for (var k = 0; k < 200000; k++) {
+    var m = makers[k % makers.length];
+    if (m[1](p, m[0]) !== want[m[0]]) bad++;
+    if (m[2](p, m[0]) !== want[m[0]]) bad++;
+    var n = names[k % names.length];
+    if (get1(p, n) !== want[n]) bad++;
+    use(p, n, k, k + 1, k + 2);
+    var d = docs[k & 1];
+    if (get2(document, d) !== wantd[d]) bad++;
+    done++;
+}
+document.title = 'domget: ' + (bad ? 'FAILED ' + bad : 'passed') + ' ' + done;
+document.getElementById('out').textContent = document.title;
+</script>

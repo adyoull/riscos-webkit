@@ -8,6 +8,12 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 27 December 2026
 
+- **0.0.0.451** A video opened by its own address (a link to an .mp4) showed as a tiny
+  picture with no controls. `navigator.platform` was empty, which stopped WebKit's page
+  for it part way; it now gives the system's name, as the user agent does.
+- **0.0.0.450** A script reading a page element's property by a computed name
+  (`element[name]`) could end the page: the fast code for it wanted more registers than
+  32-bit ARM has left there. Seen once on the Pi during a run of 14 sites.
 - **0.0.0.449** A page with several plain videos (Amazon's has three) could leave its tab
   stuck: they never opened, and no other page would load there. Opening them took all of
   the page's time, so what they were waiting for was never handed over.
