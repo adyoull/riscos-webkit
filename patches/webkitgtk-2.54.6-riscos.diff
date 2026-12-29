@@ -36215,7 +36215,7 @@ index 49d634dd..e48d7b67 100644
      , m_gActionTarget(target)
  {
 diff --git a/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp b/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
-index 7d054a56..43cd2a5d 100644
+index 7d054a56..c55f99bf 100644
 --- a/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
 +++ b/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
 @@ -24,6 +24,7 @@
@@ -36237,7 +36237,7 @@ index 7d054a56..43cd2a5d 100644
  #include <wtf/StdLibExtras.h>
  #include <wtf/text/CStringView.h>
  #include <wtf/text/StringToIntegerConversion.h>
-@@ -49,10 +54,208 @@
+@@ -49,10 +54,209 @@
  __attribute__((weak)) extern "C" int __llvm_profile_dump(void);
  #endif
  
@@ -36247,6 +36247,7 @@ index 7d054a56..43cd2a5d 100644
 +#include <gtk/gtk.h>
 +#include "RISCOSWimp.h"
 +#include <poll.h>
++#include <sys/ioctl.h>
 +#include <sched.h>
 +#include <stdio.h>
 +#include <unixlib/local.h>
@@ -36446,7 +36447,7 @@ index 7d054a56..43cd2a5d 100644
  #if ENABLE(BREAKPAD)
      installBreakpadExceptionHandler();
  #endif
-@@ -75,9 +278,17 @@ bool AuxiliaryProcessMainCommon::parseCommandLine(int argc, char** argv)
+@@ -75,9 +279,17 @@ bool AuxiliaryProcessMainCommon::parseCommandLine(int argc, char** argv)
      } else
          return false;
  
@@ -36466,7 +36467,7 @@ index 7d054a56..43cd2a5d 100644
          return false;
  
      if (!m_parameters.processIdentifier->toRawValue() || m_parameters.connectionIdentifier.handle.value() <= 0)
-@@ -94,6 +305,967 @@ bool AuxiliaryProcessMainCommon::parseCommandLine(int argc, char** argv)
+@@ -94,6 +306,1016 @@ bool AuxiliaryProcessMainCommon::parseCommandLine(int argc, char** argv)
      return true;
  }
  
@@ -36756,6 +36757,49 @@ index 7d054a56..43cd2a5d 100644
 +// further (its answer sent to the server, or the page's request).
 +extern "C" int tls_mbed_results_waiting(void) __attribute__((weak));
 +
++// riscos, 0.0.0.458 (WEBKIT_POLL_STATS): the main loop never waits: which of
++// its sources are ready, and which descriptors. An always-ready source stops
++// everything of a lower priority (HTTP/2, 28 Dec: pages stopped part way).
++static void riscosSayWhatIsReady(GPollFD* fds, guint numberOfFds)
++{
++    static unsigned said;
++    if (said++ > 20)
++        return;
++    constexpr unsigned ready = 1 << G_HOOK_FLAG_USER_SHIFT; // (GLib's G_SOURCE_READY)
++    GSource* mark = g_idle_source_new();
++    guint last = g_source_attach(mark, nullptr);
++    g_source_destroy(mark);
++    g_source_unref(mark);
++    fprintf(stderr, "The main loop never waits. Ready:\n");
++    for (guint id = last > 200000 ? last - 200000 : 1; id < last; id++) {
++        GSource* source = g_main_context_find_source_by_id(nullptr, id);
++        if (source && ((source->flags & ready) || !g_source_get_ready_time(source)))
++            fprintf(stderr, "  source %u \"%s\", priority %d, flags &%x, ready time %lld\n", id, g_source_get_name(source) ? g_source_get_name(source) : "(no name)", g_source_get_priority(source), source->flags, static_cast<long long>(g_source_get_ready_time(source)));
++    }
++    if (!numberOfFds || poll(reinterpret_cast<struct pollfd*>(fds), numberOfFds, 0) <= 0)
++        return;
++    // (which source each ready descriptor belongs to)
++    for (guint id = last > 200000 ? last - 200000 : 1; id < last; id++) {
++        GSource* source = g_main_context_find_source_by_id(nullptr, id);
++        if (!source)
++            continue;
++        for (GSList* item = source->poll_fds; item; item = item->next) {
++            auto* fd = static_cast<GPollFD*>(item->data);
++            for (guint i = 0; i < numberOfFds; i++) {
++                if (fds[i].fd == fd->fd && fds[i].revents)
++                    fprintf(stderr, "  descriptor %d is source %u's, \"%s\", priority %d\n", fd->fd, id, g_source_get_name(source) ? g_source_get_name(source) : "(no name)", g_source_get_priority(source));
++            }
++        }
++    }
++    for (guint i = 0; i < numberOfFds; i++) {
++        if (fds[i].revents) {
++            int waiting = -1;
++            ioctl(fds[i].fd, FIONREAD, &waiting);
++            fprintf(stderr, "  descriptor %d: asked for &%x, has &%x, %d bytes to read\n", fds[i].fd, fds[i].events, fds[i].revents, waiting);
++        }
++    }
++}
++
 +static gint riscosPollLettingThreadsRun(GPollFD* fds, guint numberOfFds, gint timeout)
 +{
 +    // ms: riscos-gtk's own interval for checking descriptors; none while
@@ -36770,6 +36814,12 @@ index 7d054a56..43cd2a5d 100644
 +    static const bool stats = getenv("WEBKIT_POLL_STATS");
 +    static gint64 lastReturn, sumWork, sumYield, sumPoll, sumTimeout;
 +    static unsigned polls, sleeps, kept;
++    if (stats) {
++        static unsigned inARow;
++        inARow = timeout ? 0 : inARow + 1;
++        if (inARow && !(inARow % 1000))
++            riscosSayWhatIsReady(fds, numberOfFds);
++    }
 +    // While this task is busy (GLib comes here on every pass of the main
 +    // loop, with no wait when it already has work) it doesn't poll the
 +    // Wimp each time (riscosWimpPollDue, RISCOSWimp.h: 1 to 5 cs between
@@ -53674,7 +53724,7 @@ index e7cc9235..e4d922e9 100644
 +    target_link_options(MiniBrowser PRIVATE "-Wl,--wrap=open" "-Wl,--wrap=open64" "-Wl,--wrap=unlink" "-Wl,--wrap=rename" "-Wl,--wrap=connect" "-Wl,--wrap=execve" "-Wl,--wrap=system")
 +endif ()
 diff --git a/Tools/MiniBrowser/gtk/main.c b/Tools/MiniBrowser/gtk/main.c
-index 8722194f..8512da96 100644
+index 8722194f..09c4575a 100644
 --- a/Tools/MiniBrowser/gtk/main.c
 +++ b/Tools/MiniBrowser/gtk/main.c
 @@ -26,8 +26,19 @@
@@ -53805,7 +53855,7 @@ index 8722194f..8512da96 100644
 +/* riscos (0.0.0.292): the UnixLib Strada is linked with (Strada's own
 +   branch of riscos-unixlib; see its CHANGELOG). Set by hand; from 0.0.0.397
 +   build/link-split.sh stops if it isn't the library's own version. */
-+#define STRADA_UNIXLIB "5.0.3.21-rc1-web89"
++#define STRADA_UNIXLIB "5.0.3.21-rc1-web90"
 +
 +/* A module's help string ("Name  1.23 (21 Dec 2026)"), or NULL if it isn't
 +   loaded */
