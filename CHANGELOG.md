@@ -8,6 +8,16 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 29 December 2026
 
+- **0.0.0.469**
+  - **WebGL 1:** a page that asks for `preserveDrawingBuffer` could keep showing an old
+    picture on a GPU without OpenGL ES 3 (the i.MX6): WebKit copied the picture with a
+    call the GPU's driver doesn't have. It is copied another way there.
+  - A `file:` address given on the command line keeps what follows `#` or `?`.
+  - New test pages: `Test.gltex` (textures of every kind, read back), `Test.glmem`
+    (`#gen`, `#own`: the memory textures take) and `Test.gltear` (whole frames only). `Test.glkept` (a kept picture) is in the
+    package from the next build.
+- **0.0.0.468** UnixLib 5.0.3.22-rc2-web92: a program can end, or start another in its
+  place, while its threads are busy on other cores.
 - **0.0.0.467** WebAssembly could divide wrongly: a 64-bit division or remainder with a
   constant gave a wrong answer when the other number's two registers happened to overlap
   the ones it was to be passed in. Found by a page of threejs.org whose 3D model never
@@ -21,8 +31,9 @@ so on) are in riscos-unixlib-web's changelog.
 - **0.0.0.464 WebGL:** 3D in pages, drawn by the GPU. WebKit's ANGLE is built for RISC OS
   and uses riscos-mesa's OpenGL ES. WebGL 1 and 2 on the Pi 4; WebGL 1 on the i.MX6,
   whose GPU has no more. Only with a GPU driver; `*Set Strada$WebGL off` before starting
-  turns it off. The code is 4 MB bigger. Known fault: on the i.MX6 some textures are
-  missing in some frames of the WebGL Aquarium.
+  turns it off. The code is 4 MB bigger. Known fault: on the i.MX6 the
+  WebGL Aquarium is drawn without its textures: they don't fit in the 256 MB EtnaRender
+  sets aside, as Mesa's driver stores a texture with mipmaps about 3½ times.
 - **0.0.0.463** UnixLib 5.0.3.22-rc1-web91: riscos-unixlib's own fix for `select` (0.0.0.462)
   in place of ours, and sockets that were duplicated, or whose copy another program
   started by Strada closed, are waited for properly.

@@ -1,0 +1,7 @@
+<!DOCTYPE html><meta charset="utf-8"><title>WebGL kept picture</title><body style="background:#ccd;font:30px sans-serif"><canvas id="c" width="600" height="300"></canvas><div id="f">-</div>
+<script>
+// A bar is added every half second and never cleared: the bars shown must match the count.
+var gl=document.getElementById('c').getContext('webgl',{preserveDrawingBuffer:true,antialias:false}),n=0;
+gl.clearColor(0,0,.4,1);gl.clear(gl.COLOR_BUFFER_BIT);gl.enable(gl.SCISSOR_TEST);
+setInterval(function(){if(n==20)return;gl.scissor(n*30,0,24,300);gl.clearColor(1,n%2,0,1);gl.clear(gl.COLOR_BUFFER_BIT);n++;document.getElementById('f').textContent=n+' bars, error '+gl.getError();},500);
+</script>
