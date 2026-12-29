@@ -1,0 +1,10 @@
+const fs=require('fs'),vm=require('vm');globalThis.require=require;globalThis.__dirname=__dirname;
+const D='node_modules/three/examples/jsm/libs/draco/gltf/';vm.runInThisContext(fs.readFileSync(D+'draco_wasm_wrapper.js','utf8'));vm.runInThisContext(fs.readFileSync('core.js','utf8'));
+const ms=JSON.parse(fs.readFileSync('meshes.json'));let M,calls=[];
+const hook={pre:(...a)=>{if(M)calls.push({a,mem:Buffer.from(new Uint8Array(M.HEAPF32.buffer).slice(0,8388608))});},post:r=>{if(calls.length)calls[calls.length-1].r=r;}};
+(async()=>{M=await newDecoder(fs.readFileSync('hook.wasm'),hook);const mem=()=>new Uint8Array(M.HEAPF32.buffer);
+const pre0=hook.pre;let n=0;calls=[];hook.pre=0;
+globalThis.X=1;const r=decode(M,b64(ms.eb0));console.log(r,calls.length);
+calls.forEach((c,i)=>{if(i<6)console.log(i,c.a.join(' '),'->',c.r);});
+fs.writeFileSync('calls.json',JSON.stringify(calls.slice(0,8).map(c=>({a:c.a,r:c.r}))));
+calls.slice(0,8).forEach((c,i)=>fs.writeFileSync('mem'+i+'.bin',c.mem));})();

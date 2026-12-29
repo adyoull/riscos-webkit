@@ -1,0 +1,49 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>WebGL test</title>
+<style>body{margin:12px;font:16px sans-serif;background:#fff;color:#111}canvas{border:1px solid #888;background:#fafafa}#o{white-space:pre;font:14px monospace}</style></head>
+<body><h2>WebGL test</h2><canvas id="c1" width="480" height="360"></canvas> <canvas id="c2" width="480" height="360"></canvas>
+<div id="fps">starting</div><div id="o"></div>
+<script>
+var out=document.getElementById('o');function say(t){out.textContent+=t+'\n';}
+function setup(id,kind){
+  var c=document.getElementById(id),gl=null,why='';
+  c.addEventListener('webglcontextcreationerror',function(e){why=e.statusMessage;});
+  gl=c.getContext(kind);
+  if(!gl){say(kind+': no context. '+why);return null;}
+  var d=gl.getExtension('WEBGL_debug_renderer_info');
+  say(kind+': '+gl.getParameter(gl.VERSION)+' | '+(d?gl.getParameter(d.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER)));
+  say('  texture '+gl.getParameter(gl.MAX_TEXTURE_SIZE)+', attribs '+gl.getParameter(gl.MAX_VERTEX_ATTRIBS)+', fragment uniforms '+gl.getParameter(gl.MAX_FRAGMENT_UNIFORM_VECTORS)+', extensions '+gl.getSupportedExtensions().length);
+  var two=kind=='webgl2';
+  var vs=two?'#version 300 es\nin vec3 p;in vec3 c;uniform mat4 m;out vec3 v;void main(){v=c;gl_Position=m*vec4(p,1.);}':'attribute vec3 p;attribute vec3 c;uniform mat4 m;varying vec3 v;void main(){v=c;gl_Position=m*vec4(p,1.);}';
+  var fs=two?'#version 300 es\nprecision mediump float;in vec3 v;uniform sampler2D t;out vec4 o;void main(){o=vec4(v*texture(t,v.xy*2.).rgb,1.);}':'precision mediump float;varying vec3 v;uniform sampler2D t;void main(){gl_FragColor=vec4(v*texture2D(t,v.xy*2.).rgb,1.);}';
+  function sh(k,s){var x=gl.createShader(k);gl.shaderSource(x,s);gl.compileShader(x);if(!gl.getShaderParameter(x,gl.COMPILE_STATUS))say('  shader: '+gl.getShaderInfoLog(x));return x;}
+  var p=gl.createProgram();gl.attachShader(p,sh(gl.VERTEX_SHADER,vs));gl.attachShader(p,sh(gl.FRAGMENT_SHADER,fs));gl.linkProgram(p);
+  if(!gl.getProgramParameter(p,gl.LINK_STATUS)){say('  link: '+gl.getProgramInfoLog(p));return null;}
+  gl.useProgram(p);
+  var v=[],i=[],n=0,f=[[0,1,2,1],[0,1,2,-1],[1,2,0,1],[1,2,0,-1],[2,0,1,1],[2,0,1,-1]];
+  f.forEach(function(q){[[-1,-1],[1,-1],[1,1],[-1,1]].forEach(function(e){var a=[0,0,0];a[q[0]]=e[0];a[q[1]]=e[1];a[q[2]]=q[3];v.push(a[0],a[1],a[2],a[0]*.5+.5,a[1]*.5+.5,a[2]*.5+.5);});i.push(n,n+1,n+2,n,n+2,n+3);n+=4;});
+  gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(v),gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(i),gl.STATIC_DRAW);
+  var ap=gl.getAttribLocation(p,'p'),ac=gl.getAttribLocation(p,'c');gl.enableVertexAttribArray(ap);gl.enableVertexAttribArray(ac);
+  gl.vertexAttribPointer(ap,3,gl.FLOAT,false,24,0);gl.vertexAttribPointer(ac,3,gl.FLOAT,false,24,12);
+  gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,2,2,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([255,255,255,255,150,150,150,255,150,150,150,255,255,255,255,255]));
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+  gl.enable(gl.DEPTH_TEST);gl.clearColor(.1,.2,.4,1);
+  var u=gl.getUniformLocation(p,'m');
+  function draw(t){
+    gl.viewport(0,0,c.width,c.height);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    var a=t/1500,b=t/2300,ca=Math.cos(a),sa=Math.sin(a),cb=Math.cos(b),sb=Math.sin(b),z=6,k=2,as=c.height/c.width,n=1,fr=20,A=(fr+n)/(n-fr),B=2*fr*n/(n-fr);
+    var r=[ca,sa*sb,-sa*cb,0,cb,sb,sa,-ca*sb,ca*cb],m=new Float32Array(16);
+    for(var q=0;q<3;q++){m[q*4]=r[q*3]*k*as;m[q*4+1]=r[q*3+1]*k;m[q*4+2]=r[q*3+2]*A;m[q*4+3]=-r[q*3+2];}
+    m[14]=-z*A+B;m[15]=z;
+    gl.uniformMatrix4fv(u,false,m);gl.drawElements(gl.TRIANGLES,36,gl.UNSIGNED_SHORT,0);
+  }
+  draw(700);
+  var px=new Uint8Array(4);gl.readPixels(2,2,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);
+  say('  corner pixel '+[].join.call(px,',')+' (26,51,102,255 wanted), error '+gl.getError());
+  return draw;
+}
+var d=[setup('c1','webgl'),setup('c2','webgl2')].filter(Boolean),n=0,last=performance.now();
+function frame(t){d.forEach(function(f){f(t);});n++;if(t-last>2000){document.getElementById('fps').textContent=(n*1000/(t-last)).toFixed(1)+' frames a second';n=0;last=t;}requestAnimationFrame(frame);}
+if(location.hash=='#still')document.getElementById('fps').textContent='A still picture';else if(d.length)requestAnimationFrame(frame);else document.getElementById('fps').textContent='No WebGL';
+</script></body></html>

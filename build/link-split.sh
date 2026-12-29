@@ -122,7 +122,8 @@ if [ "$SOMLINK" = 1 ]; then
   python3 - "$O/MiniBrowser.rsp" <<'PY2'
 import sys, re
 f = sys.argv[1]
-mesa = re.compile(r'(^|/)lib(EGL|OSMesa|MesaGPU|GLESv2|GLESv1_CM|GLU)\.a$|^-l(EGL|OSMesa|MesaGPU|GLESv2|GLESv1_CM|GLU)$')
+# (WebKit's own lib/libGLESv2.a is ANGLE's, for WebGL: it stays)
+mesa = re.compile(r'^(?!lib/libGLESv2\.a$)(?:.*/)?lib(EGL|OSMesa|MesaGPU|GLESv2|GLESv1_CM|GLU)\.a$|^-l(EGL|OSMesa|MesaGPU|GLESv2|GLESv1_CM|GLU)$')
 a = open(f).read().split()
 open(f, 'w').write(' '.join(x for x in a if not mesa.search(x)) + '\n')
 PY2

@@ -23,6 +23,9 @@ In this build:
    *Set Strada$GPU off before starting turns the GPU off (the old
    default); *Set Strada$GPU always puts every page through it. The
    Log's "GPU:" line says which. Test.gpu, from the test page, times it.
+ - WebGL (3D in pages), drawn by the GPU: WebGL 1 and 2 on a Pi 4, WebGL
+   1 on an i.MX6. It needs a GPU driver. *Set Strada$WebGL off before
+   starting turns it off. Test.webgl, from the test page, tries it.
  - Tiles are painted by the processor. *Set Strada$GPUPaint on before
    starting has the GPU paint them too (slower on a Pi 4 for now).
  - Multicore: with MWC loaded, the JavaScript compiler's and garbage

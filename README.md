@@ -36,13 +36,15 @@ port.
 - **The browser:** tabs, bookmarks, history, downloads through a Save box,
   Choices, saved passwords (encrypted), private windows, find, print, the web
   inspector, and an advert and tracker blocker.
+- **WebGL (0.0.0.464):** 3D in pages, drawn by the GPU: WebGL 1 and 2 on a Pi 4,
+  WebGL 1 on an i.MX6. It needs a GPU driver. `*Set Strada$WebGL off` turns it off.
 - **Safety:** certificates are checked (TLS 1.2 and 1.3, Mbed TLS), with HTTP/2 and Brotli. The padlock
   shows a site's certificate, cookies and permissions. Extra security turns the
   compilers off for a site. A guard keeps the page's task from your files,
   the network and starting programs. It's a help, not a sandbox: RISC OS has no
   walls between programs.
 
-**Not yet:** WebGL, copy-protected (DRM) video, VP9, AV1 and WebM from streaming
+**Not yet:** copy-protected (DRM) video, VP9, AV1 and WebM from streaming
 sites, HTTP/3, PDF files in the browser, a microphone, location, spell checking,
 extensions, and a front end that isn't GTK.
 

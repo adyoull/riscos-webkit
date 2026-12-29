@@ -8,6 +8,21 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 29 December 2026
 
+- **0.0.0.467** WebAssembly could divide wrongly: a 64-bit division or remainder with a
+  constant gave a wrong answer when the other number's two registers happened to overlap
+  the ones it was to be passed in. Found by a page of threejs.org whose 3D model never
+  appeared. The new test (`tests/wasm-draco/i64ops.html`, 2,160 functions) had 128 wrong
+  before and none now, on the Pi 4 and the i.MX6.
+- **0.0.0.466** WebAssembly: 64-bit multiplying, shifting, and AND, OR and XOR with a
+  constant are right whatever registers they're given. A precaution: no page was seen to
+  go wrong by it. The multiplying is WebKit's own fault on 32-bit ARM.
+- **0.0.0.465** A page's task that ends by itself says in its log who asked for it (with
+  `WEBKIT_POLL_STATS`).
+- **0.0.0.464 WebGL:** 3D in pages, drawn by the GPU. WebKit's ANGLE is built for RISC OS
+  and uses riscos-mesa's OpenGL ES. WebGL 1 and 2 on the Pi 4; WebGL 1 on the i.MX6,
+  whose GPU has no more. Only with a GPU driver; `*Set Strada$WebGL off` before starting
+  turns it off. The code is 4 MB bigger. Known fault: on the i.MX6 some textures are
+  missing in some frames of the WebGL Aquarium.
 - **0.0.0.463** UnixLib 5.0.3.22-rc1-web91: riscos-unixlib's own fix for `select` (0.0.0.462)
   in place of ours, and sockets that were duplicated, or whose copy another program
   started by Strada closed, are waited for properly.
