@@ -8,6 +8,16 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 28 December 2026
 
+- **0.0.0.459** HTTP/2: pages could still stop part way.
+  - A connection the server had closed abruptly was taken for one with nothing to read
+    yet ("not connected" is RISC OS's answer there), and the network task looked at it
+    without end. It's the end of the connection now, for HTTP/1.1 too.
+  - A TLS 1.3 session ticket that arrived while something sent was waiting for room could
+    keep the task busy, or send the same bytes twice.
+  - A file the server gave up on part way, or whose connection was lost, was waited for
+    without end (libsoup): the page is told.
+  - `WEBKIT_POLL_STATS`: when the network or page task's main loop never waits, its log
+    says which sources and sockets are ready (0.0.0.458, a test build).
 - **0.0.0.457** HTTP/2 (0.0.0.456, not given out) could stop a site part way: BBC News
   with no pictures, then nothing more. After a TLS 1.3 session ticket the connection
   always looked as if it had data to read, so work of a lower priority never had a turn.

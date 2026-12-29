@@ -1,0 +1,130 @@
+diff -ru a/libsoup/http2/soup-body-input-stream-http2.c b/libsoup/http2/soup-body-input-stream-http2.c
+--- a/libsoup/http2/soup-body-input-stream-http2.c	2026-12-28 23:59:49.144939262 +0000
++++ b/libsoup/http2/soup-body-input-stream-http2.c	2026-12-28 23:59:49.152317106 +0000
+@@ -47,6 +47,7 @@
+         gsize len;
+         gsize pos;
+         gboolean completed;
++        GError *error;
+         GCancellable *need_more_data_cancellable;
+ } SoupBodyInputStreamHttp2Private;
+ 
+@@ -97,6 +98,27 @@
+         }
+ }
+ 
++/* The rest will never come (the stream was reset, or the connection lost):
++ * whoever is reading gets what has arrived, then the error. */
++void
++soup_body_input_stream_http2_fail (SoupBodyInputStreamHttp2 *stream,
++                                   const GError             *error)
++{
++        SoupBodyInputStreamHttp2Private *priv;
++
++        g_return_if_fail (SOUP_IS_BODY_INPUT_STREAM_HTTP2 (stream));
++
++        priv = soup_body_input_stream_http2_get_instance_private (stream);
++        if (priv->completed || priv->error)
++                return;
++
++        priv->error = g_error_copy (error);
++        if (priv->need_more_data_cancellable) {
++                g_cancellable_cancel (priv->need_more_data_cancellable);
++                g_clear_object (&priv->need_more_data_cancellable);
++        }
++}
++
+ gboolean
+ soup_body_input_stream_http2_is_blocked (SoupBodyInputStreamHttp2 *stream)
+ {
+@@ -175,6 +197,11 @@
+ 
+         priv->pos += count;
+ 
++        if (count == 0 && read_count > 0 && !priv->completed && priv->error) {
++                g_propagate_error (error, g_error_copy (priv->error));
++                return -1;
++        }
++
+         /* We need to block until the read is completed.
+          * So emit a signal saying we need more data. */
+         if (count == 0 && blocking && !priv->completed) {
+@@ -215,7 +242,7 @@
+         SoupBodyInputStreamHttp2Private *priv = soup_body_input_stream_http2_get_instance_private (memory_stream);
+         GError *inner_error = NULL;
+ 
+-        gsize read = soup_body_input_stream_http2_read_real (G_INPUT_STREAM (stream), FALSE, buffer, count, NULL, &inner_error);
++        gssize read = soup_body_input_stream_http2_read_real (G_INPUT_STREAM (stream), FALSE, buffer, count, NULL, &inner_error);
+ 
+         if (read == 0 && !priv->completed && !inner_error) {
+                 g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_WOULD_BLOCK, _("Operation would block"));
+@@ -341,7 +368,7 @@
+ {
+         SoupBodyInputStreamHttp2Private *priv = soup_body_input_stream_http2_get_instance_private (SOUP_BODY_INPUT_STREAM_HTTP2 (stream));
+ 
+-        return priv->pos < priv->len || priv->completed;
++        return priv->pos < priv->len || priv->completed || priv->error;
+ }
+ 
+ static GSource *
+@@ -384,6 +411,7 @@
+         SoupBodyInputStreamHttp2Private *priv = soup_body_input_stream_http2_get_instance_private (stream);
+ 
+         g_queue_free_full (priv->chunks, (GDestroyNotify)g_bytes_unref);
++        g_clear_error (&priv->error);
+ 
+         G_OBJECT_CLASS (soup_body_input_stream_http2_parent_class)->finalize (object);
+ }
+diff -ru a/libsoup/http2/soup-body-input-stream-http2.h b/libsoup/http2/soup-body-input-stream-http2.h
+--- a/libsoup/http2/soup-body-input-stream-http2.h	2026-12-28 23:59:49.145001851 +0000
++++ b/libsoup/http2/soup-body-input-stream-http2.h	2026-12-28 23:59:49.152372747 +0000
+@@ -14,6 +14,9 @@
+ 
+ void           soup_body_input_stream_http2_complete   (SoupBodyInputStreamHttp2 *stream);
+ 
++void           soup_body_input_stream_http2_fail       (SoupBodyInputStreamHttp2 *stream,
++                                                        const GError             *error);
++
+ /* This is only used for tests */
+ gboolean       soup_body_input_stream_http2_is_blocked (SoupBodyInputStreamHttp2 *stream);
+ 
+diff -ru a/libsoup/http2/soup-client-message-io-http2.c b/libsoup/http2/soup-client-message-io-http2.c
+--- a/libsoup/http2/soup-client-message-io-http2.c	2026-12-28 23:59:49.145011844 +0000
++++ b/libsoup/http2/soup-client-message-io-http2.c	2026-12-28 23:59:49.152384784 +0000
+@@ -172,6 +172,8 @@
+                 data->error = error;
+         else
+                 g_error_free (error);
++        if (data->body_istream)
++                soup_body_input_stream_http2_fail (SOUP_BODY_INPUT_STREAM_HTTP2 (data->body_istream), data->error);
+ }
+ 
+ static void
+@@ -186,6 +188,17 @@
+         data->http2_error = error_code;
+         data->error = g_error_new (G_IO_ERROR, G_IO_ERROR_FAILED,
+                                    "HTTP/2 Error: %s", nghttp2_http2_strerror (error_code));
++        if (data->body_istream)
++                soup_body_input_stream_http2_fail (SOUP_BODY_INPUT_STREAM_HTTP2 (data->body_istream), data->error);
++}
++
++static void
++fail_body_stream (gpointer                  key,
++                  SoupHTTP2MessageData     *data,
++                  SoupClientMessageIOHTTP2 *io)
++{
++        if (data->body_istream)
++                soup_body_input_stream_http2_fail (SOUP_BODY_INPUT_STREAM_HTTP2 (data->body_istream), io->error);
+ }
+ 
+ static void
+@@ -199,6 +212,9 @@
+         else
+                 g_error_free (error);
+ 
++        /* (Messages past their headers aren't in pending_io_messages) */
++        g_hash_table_foreach (io->messages, (GHFunc)fail_body_stream, io);
++
+         if (io->close_task && !io->goaway_sent) {
+                 g_task_return_boolean (io->close_task, TRUE);
+                 g_clear_object (&io->close_task);

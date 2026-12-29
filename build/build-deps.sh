@@ -245,6 +245,8 @@ b_libepoxy () {
 
 b_libsoup () {
   d=$(unpack libsoup3)
+  # patches/libsoup3-riscos.diff: a stream reset, or a connection lost, while
+  # a body is being read over HTTP/2: the reader is told (it waited for ever).
   meson_build "$d" -Dtests=false -Ddocs=disabled -Dintrospection=disabled \
     -Dvapi=disabled -Dgssapi=disabled -Dntlm=disabled -Dbrotli=enabled \
     -Dtls_check=false -Dsysprof=disabled -Dautobahn=disabled \

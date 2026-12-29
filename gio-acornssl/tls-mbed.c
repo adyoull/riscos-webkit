@@ -70,6 +70,7 @@ typedef struct Session {
 
     /* The handshake, which may be calculated on another thread (see "The
        handshake" below): what it reads and writes goes through these. */
+    int heard;        /* something has come over the socket */
     int buffered;     /* Mbed TLS reads `arrived` and writes `leaving`, not the socket */
     TlsMbedOffer offer; /* (ALPN) */
     int setUp;        /* mbedtls_ssl_setup done */
@@ -330,7 +331,20 @@ static int ready(char *message)
     return r;
 }
 
-/* The socket, which is non-blocking (GIO's). */
+/* The socket, which is non-blocking (GIO's). Once anything has come over it,
+   "not connected" (RISC OS's answer for a connection the server has closed
+   abruptly) is the end, not "nothing yet": the socket stays readable, so a
+   source waiting for it never let the main loop rest (28 Dec, HTTP/2: Sky
+   News and BBC News stopped part way). */
+static int gone(Session *s, int error)
+{
+    if (error != ENOTCONN || !s->heard)
+        return 0;
+    if (s_logging)
+        fprintf(stderr, "TLS: %s: not connected any more\n", s->host);
+    return 1;
+}
+
 static int socket_send(Session *s, const unsigned char *data, size_t size)
 {
     long long began = now();
@@ -338,6 +352,8 @@ static int socket_send(Session *s, const unsigned char *data, size_t size)
     s->io += now() - began;
     if (r >= 0)
         return r;
+    if (gone(s, errno))
+        return MBEDTLS_ERR_NET_CONN_RESET_;
     if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR || errno == ENOTCONN || errno == EINPROGRESS)
         return MBEDTLS_ERR_SSL_WANT_WRITE;
     return errno == EPIPE || errno == ECONNRESET ? MBEDTLS_ERR_NET_CONN_RESET_ : MBEDTLS_ERR_SSL_INTERNAL_ERROR;
@@ -348,8 +364,12 @@ static int socket_receive(Session *s, unsigned char *data, size_t size)
     long long began = now();
     int r = read(s->fd, data, size);
     s->io += now() - began;
+    if (r > 0)
+        s->heard = 1;
     if (r >= 0)
         return r;
+    if (gone(s, errno))
+        return MBEDTLS_ERR_NET_CONN_RESET_;
     if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR || errno == ENOTCONN || errno == EINPROGRESS)
         return MBEDTLS_ERR_SSL_WANT_READ;
     return errno == EPIPE || errno == ECONNRESET ? MBEDTLS_ERR_NET_CONN_RESET_ : MBEDTLS_ERR_SSL_INTERNAL_ERROR;
@@ -825,6 +845,29 @@ static TlsMbedStatus shake(Session *s, char *message)
     return TLS_MBED_OK;
 }
 
+/* A TLS 1.3 ticket that has arrived is taken by a handshake step, which first
+   sends whatever Mbed TLS has still to send. With a record of ours waiting for
+   room in the socket that step can't go on (and the connection's source, which
+   sees something held, stays ready), or it sends the record, and
+   mbedtls_ssl_write, called again, encrypts the same bytes a second time. Taking
+   a ticket sends nothing, so the waiting record is put aside for it. (The
+   message is whole by then: the step has nothing to wait for.) */
+static int take_ticket(Session *s)
+{
+    while (s->ssl.MBEDTLS_PRIVATE(state) == MBEDTLS_SSL_TLS1_3_NEW_SESSION_TICKET) {
+        size_t waiting = s->ssl.MBEDTLS_PRIVATE(out_left);
+        int r;
+        s->ssl.MBEDTLS_PRIVATE(out_left) = 0;
+        r = mbedtls_ssl_handshake_step(&s->ssl);
+        s->ssl.MBEDTLS_PRIVATE(out_left) = waiting;
+        if (r == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET)
+            keep_session(s);
+        else if (r)
+            return r;
+    }
+    return 0;
+}
+
 TlsMbedStatus tls_mbed_receive(int session, void *buffer, size_t size, int peek, size_t *done, char *message)
 {
     Session *s = session_of(session);
@@ -840,7 +883,12 @@ TlsMbedStatus tls_mbed_receive(int session, void *buffer, size_t size, int peek,
         return status;
     while (s->at == s->have && !s->ended) {
         long long began = now(), io = s->io;
-        int r = mbedtls_ssl_read(&s->ssl, s->plain, sizeof s->plain);
+        int r = take_ticket(s);
+        if (!r) {
+            r = mbedtls_ssl_read(&s->ssl, s->plain, sizeof s->plain);
+            if (r == MBEDTLS_ERR_SSL_WANT_READ && s->ssl.MBEDTLS_PRIVATE(state) == MBEDTLS_SSL_TLS1_3_NEW_SESSION_TICKET)
+                continue; /* a ticket came: take it, then look again */
+        }
         if (s_timing > 0) {
             const char *suite = mbedtls_ssl_get_ciphersuite(&s->ssl);
             io = s->io - io;
@@ -894,7 +942,9 @@ TlsMbedStatus tls_mbed_send(int session, const void *buffer, size_t size, size_t
        straight after the handshake): keep it and write again. */
     long long began = now(), io = s->io;
     do {
-        r = mbedtls_ssl_write(&s->ssl, buffer, size);
+        r = take_ticket(s);
+        if (!r)
+            r = mbedtls_ssl_write(&s->ssl, buffer, size);
         if (r == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET)
             keep_session(s);
     } while (r == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET);
