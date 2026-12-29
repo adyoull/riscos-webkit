@@ -461,7 +461,7 @@ index 63fdfb78..858bc302 100644
          threadSpecific->takeBufferIfLarger(*this);
  
 diff --git a/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h b/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h
-index d764ed66..954f3a0f 100644
+index d764ed66..23ce78e2 100644
 --- a/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h
 +++ b/Source/JavaScriptCore/assembler/MacroAssemblerARMv7.h
 @@ -38,6 +38,12 @@
@@ -477,7 +477,23 @@ index d764ed66..954f3a0f 100644
  using Assembler = TARGET_ASSEMBLER;
  
  class MacroAssemblerARMv7 : public AbstractMacroAssembler<Assembler> {
-@@ -645,7 +651,7 @@ public:
+@@ -390,8 +396,13 @@ public:
+ 
+     void mul64(RegisterID op1Hi, RegisterID op1Lo, RegisterID op2Hi, RegisterID op2Lo, RegisterID destHi, RegisterID destLo)
+     {
+-        // Check if dest registers will clobber the high parts we need later
+-        if (destLo != op1Hi && destLo != op2Hi && destHi != op1Hi && destHi != op2Hi) {
++        // Check if dest registers will clobber the parts we need later. riscos
++        // (0.0.0.466): the low parts too. Upstream checks only the high ones,
++        // but both are read again after umull has written dest: with the
++        // result's low half in an operand's low register (or the high half
++        // there), the high half came out wrong (threejs.org's Draco decoder).
++        if (destLo != op1Hi && destLo != op2Hi && destHi != op1Hi && destHi != op2Hi
++            && destLo != op1Lo && destLo != op2Lo && destHi != op1Lo && destHi != op2Lo) {
+             // No overlap - direct computation
+             m_assembler.umull(destLo, destHi, op1Lo, op2Lo);
+             m_assembler.mla(destHi, op1Hi, op2Lo, destHi);
+@@ -645,7 +656,7 @@ public:
          m_assembler.umull(destLo, destHi, left, right);
      }
  
@@ -486,7 +502,7 @@ index d764ed66..954f3a0f 100644
      // FIXME: Add more of div flavors.
      void div32(RegisterID left, RegisterID right, RegisterID dest)
      {
-@@ -914,6 +920,15 @@ public:
+@@ -914,6 +925,15 @@ public:
  
      void sub32(RegisterID left, TrustedImm32 right, RegisterID dest)
      {
@@ -502,7 +518,7 @@ index d764ed66..954f3a0f 100644
          ARMThumbImmediate armImm = ARMThumbImmediate::makeUInt12OrEncodedImm(right.m_value);
          if (armImm.isValid())
              m_assembler.sub(dest, left, armImm);
-@@ -1307,6 +1322,16 @@ public:
+@@ -1307,6 +1327,16 @@ public:
          load16(setupArmAddress(AbsoluteAddress(address), dest), dest);
      }
  
@@ -519,7 +535,7 @@ index d764ed66..954f3a0f 100644
      void load16(BaseIndex address, RegisterID dest)
      {
          m_assembler.ldrh(dest, makeBaseIndexBase(address), address.index, address.scale);
-@@ -1880,7 +1905,13 @@ public:
+@@ -1880,7 +1910,13 @@ public:
  
      // Floating-point operations:
  
@@ -533,7 +549,7 @@ index d764ed66..954f3a0f 100644
      static bool supportsFloat16() { return false; }
  
      void loadDouble(Address address, FPRegisterID dest)
-@@ -1917,18 +1948,34 @@ public:
+@@ -1917,18 +1953,34 @@ public:
  
      void loadDouble(BaseIndex address, FPRegisterID dest)
      {
@@ -568,7 +584,7 @@ index d764ed66..954f3a0f 100644
          cachedAddressTempRegister().invalidate();
          loadFloat(Address(addressTempRegister, address.offset), dest);
      }
-@@ -2027,18 +2074,34 @@ public:
+@@ -2027,18 +2079,34 @@ public:
  
      void storeDouble(FPRegisterID src, BaseIndex address)
      {
@@ -603,7 +619,7 @@ index d764ed66..954f3a0f 100644
          cachedAddressTempRegister().invalidate();
          storeFloat(src, Address(addressTempRegister, address.offset));
      }
-@@ -2177,59 +2240,131 @@ public:
+@@ -2177,59 +2245,131 @@ public:
          m_assembler.vneg(dest, src);
      }
  
@@ -735,7 +751,7 @@ index d764ed66..954f3a0f 100644
  
      // this is provided (unlike the other rounding instructions) since it is
      // used in a more limited fashion (for Uint8ClampedArray)--its range is
-@@ -4102,7 +4237,7 @@ public:
+@@ -4102,7 +4242,7 @@ public:
      template<PtrTag tag>
      static void revertJumpReplacementToBranchPtrWithPatch(CodeLocationLabel<tag> instructionStart, RegisterID rd, void* initialValue)
      {
@@ -7943,10 +7959,10 @@ index a0a5ff80..a9f11696 100644
      void emitVectorMul(SIMDInfo info, Location left, Location right, Location result);
 diff --git a/Source/JavaScriptCore/wasm/WasmBBQJIT32_64.cpp b/Source/JavaScriptCore/wasm/WasmBBQJIT32_64.cpp
 new file mode 100644
-index 00000000..28309afb
+index 00000000..7a0194cf
 --- /dev/null
 +++ b/Source/JavaScriptCore/wasm/WasmBBQJIT32_64.cpp
-@@ -0,0 +1,4666 @@
+@@ -0,0 +1,4677 @@
 +/*
 + * Copyright (C) 2019-2023 Apple Inc. All rights reserved.
 + *
@@ -10204,8 +10220,7 @@ index 00000000..28309afb
 +            m_jit.and64(lhsLocation.asGPRhi(), lhsLocation.asGPRlo(), rhsLocation.asGPRhi(), rhsLocation.asGPRlo(), resultLocation.asGPRhi(), resultLocation.asGPRlo());
 +        ),
 +        BLOCK(
-+            m_jit.move(ImmHelpers::regLocation(lhsLocation, rhsLocation).asGPRhi(), resultLocation.asGPRhi());
-+            m_jit.move(ImmHelpers::regLocation(lhsLocation, rhsLocation).asGPRlo(), resultLocation.asGPRlo());
++            emitMoveRegister(TypeKind::I64, ImmHelpers::regLocation(lhsLocation, rhsLocation), resultLocation); // riscos (0.0.0.466): any overlap
 +            m_jit.and32(TrustedImm32(static_cast<int32_t>(ImmHelpers::imm(lhs, rhs).asI64() >> 32)), resultLocation.asGPRhi());
 +            m_jit.and32(TrustedImm32(static_cast<int32_t>(ImmHelpers::imm(lhs, rhs).asI64() & 0xffffffff)), resultLocation.asGPRlo());
 +        )
@@ -10221,8 +10236,7 @@ index 00000000..28309afb
 +            m_jit.xor64(lhsLocation.asGPRhi(), lhsLocation.asGPRlo(), rhsLocation.asGPRhi(), rhsLocation.asGPRlo(), resultLocation.asGPRhi(), resultLocation.asGPRlo());
 +        ),
 +        BLOCK(
-+            m_jit.move(ImmHelpers::regLocation(lhsLocation, rhsLocation).asGPRhi(), resultLocation.asGPRhi());
-+            m_jit.move(ImmHelpers::regLocation(lhsLocation, rhsLocation).asGPRlo(), resultLocation.asGPRlo());
++            emitMoveRegister(TypeKind::I64, ImmHelpers::regLocation(lhsLocation, rhsLocation), resultLocation); // riscos (0.0.0.466): any overlap
 +            m_jit.xor32(TrustedImm32(static_cast<int32_t>(ImmHelpers::imm(lhs, rhs).asI64() >> 32)), resultLocation.asGPRhi());
 +            m_jit.xor32(TrustedImm32(static_cast<int32_t>(ImmHelpers::imm(lhs, rhs).asI64() & 0xffffffff)), resultLocation.asGPRlo());
 +        )
@@ -10238,8 +10252,7 @@ index 00000000..28309afb
 +            m_jit.or64(lhsLocation.asGPRhi(), lhsLocation.asGPRlo(), rhsLocation.asGPRhi(), rhsLocation.asGPRlo(), resultLocation.asGPRhi(), resultLocation.asGPRlo());
 +        ),
 +        BLOCK(
-+            m_jit.move(ImmHelpers::regLocation(lhsLocation, rhsLocation).asGPRhi(), resultLocation.asGPRhi());
-+            m_jit.move(ImmHelpers::regLocation(lhsLocation, rhsLocation).asGPRlo(), resultLocation.asGPRlo());
++            emitMoveRegister(TypeKind::I64, ImmHelpers::regLocation(lhsLocation, rhsLocation), resultLocation); // riscos (0.0.0.466): any overlap
 +            m_jit.or32(TrustedImm32(static_cast<int32_t>(ImmHelpers::imm(lhs, rhs).asI64() >> 32)), resultLocation.asGPRhi());
 +            m_jit.or32(TrustedImm32(static_cast<int32_t>(ImmHelpers::imm(lhs, rhs).asI64() & 0xffffffff)), resultLocation.asGPRlo());
 +        )
@@ -10261,6 +10274,12 @@ index 00000000..28309afb
 +        auto tmp = scratches.gpr(1);
 +
 +        m_jit.and32(TrustedImm32(63), shiftReg, shift);
++        // riscos (0.0.0.466): resultHi is written before lhsLo is read for the
++        // last time (the shift count, which may be in wasmScratchGPR2, has been)
++        if (resultHi == lhsLo) {
++            m_jit.move(lhsLo, wasmScratchGPR);
++            lhsLo = wasmScratchGPR;
++        }
 +
 +        m_jit.sub32(shift, TrustedImm32(32), tmp);
 +        m_jit.lshiftUnchecked(lhsHi, shift, resultHi);
@@ -10302,6 +10321,10 @@ index 00000000..28309afb
 +        auto tmp = scratches.gpr(1);
 +
 +        m_jit.and32(TrustedImm32(63), shiftReg, shift);
++        if (resultLo == lhsHi) { // riscos (0.0.0.466): as in addI64Shl
++            m_jit.move(lhsHi, wasmScratchGPR);
++            lhsHi = wasmScratchGPR;
++        }
 +
 +        m_jit.urshiftUnchecked(lhsLo, shift, resultLo);
 +
@@ -10346,6 +10369,10 @@ index 00000000..28309afb
 +        auto tmp = scratches.gpr(1);
 +
 +        m_jit.and32(TrustedImm32(63), shiftReg, shift);
++        if (resultLo == lhsHi) { // riscos (0.0.0.466): as in addI64Shl
++            m_jit.move(lhsHi, wasmScratchGPR);
++            lhsHi = wasmScratchGPR;
++        }
 +
 +        m_jit.urshiftUnchecked(lhsLo, shift, resultLo);
 +
@@ -12615,10 +12642,10 @@ index 00000000..28309afb
 +#endif // ENABLE(WEBASSEMBLY_BBQJIT)
 diff --git a/Source/JavaScriptCore/wasm/WasmBBQJIT32_64.h b/Source/JavaScriptCore/wasm/WasmBBQJIT32_64.h
 new file mode 100644
-index 00000000..d60c261b
+index 00000000..6583ec00
 --- /dev/null
 +++ b/Source/JavaScriptCore/wasm/WasmBBQJIT32_64.h
-@@ -0,0 +1,467 @@
+@@ -0,0 +1,474 @@
 +/*
 + * Copyright (C) 2019-2023 Apple Inc. All rights reserved.
 + *
@@ -12919,6 +12946,13 @@ index 00000000..d60c261b
 +
 +    statusVector[index] = ShuffleStatus::BeingMoved;
 +    for (unsigned i = 0; i < srcVector.size(); i ++) {
++        // riscos (0.0.0.467): a pair of registers may overlap its own destination
++        // in part. That isn't a cycle: emitMoveRegister does it in the right
++        // order. Taken for one, the value went through the scratch pair, where
++        // emitModOrDiv keeps a constant operand still to be moved, and an i64
++        // division of a constant gave a wrong answer (threejs.org's Draco decoder).
++        if (i == index)
++            continue;
 +        // This check should handle constants too - constants always have location None, and no
 +        // dst should ever be a constant. But we assume that's asserted in the caller.
 +        auto aliasesDst = [&] (Location loc) -> bool {
@@ -14029,6 +14063,127 @@ index e37ba3d1..889b3821 100644
  
      static constexpr GPRReg returnRegister = ARMRegisters::r0;
      static constexpr GPRReg returnRegister2 = ARMRegisters::r1;
+diff --git a/Source/ThirdParty/ANGLE/ANGLEPrefix.h b/Source/ThirdParty/ANGLE/ANGLEPrefix.h
+index 72d96f7a..7f9b057c 100644
+--- a/Source/ThirdParty/ANGLE/ANGLEPrefix.h
++++ b/Source/ThirdParty/ANGLE/ANGLEPrefix.h
+@@ -23,6 +23,27 @@
+  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+  */
+ 
++#ifdef __riscos__
++/* riscos: what UnixLib and this libstdc++ lack */
++#ifdef __cplusplus
++#include <cinttypes>
++#include <iosfwd>
++#endif
++#include <dlfcn.h>
++#include <stdlib.h>
++#include <time.h>
++#ifndef CLOCK_MONOTONIC_RAW
++#define CLOCK_MONOTONIC_RAW CLOCK_MONOTONIC
++#endif
++#ifndef RTLD_NOLOAD
++#define RTLD_NOLOAD 0
++#endif
++#ifdef __cplusplus
++namespace std { typedef basic_ostream<wchar_t, char_traits<wchar_t>> wostream; }
++#define mkstemps(t, n) (-1)
++#endif
++#endif
++
+ #ifdef __cplusplus
+ 
+ #include "common/PackedEnums.h"
+diff --git a/Source/ThirdParty/ANGLE/CMakeLists.txt b/Source/ThirdParty/ANGLE/CMakeLists.txt
+index 37aaff15..be79b70b 100644
+--- a/Source/ThirdParty/ANGLE/CMakeLists.txt
++++ b/Source/ThirdParty/ANGLE/CMakeLists.txt
+@@ -278,6 +278,9 @@ if (COMPILER_IS_GCC_OR_CLANG)
+         if (TARGET ${angle_target})
+             WEBKIT_ADD_TARGET_C_FLAGS(${angle_target} -w)
+             WEBKIT_ADD_TARGET_CXX_FLAGS(${angle_target} -w)
++            if (CMAKE_SYSTEM_NAME STREQUAL "RISCOS" OR RISCOS)
++                WEBKIT_ADD_TARGET_CXX_FLAGS(${angle_target} -O2)
++            endif ()
+         endif ()
+     endforeach ()
+ endif ()
+diff --git a/Source/ThirdParty/ANGLE/src/common/SimpleMutex.h b/Source/ThirdParty/ANGLE/src/common/SimpleMutex.h
+index 7d08e8aa..866028ab 100644
+--- a/Source/ThirdParty/ANGLE/src/common/SimpleMutex.h
++++ b/Source/ThirdParty/ANGLE/src/common/SimpleMutex.h
+@@ -33,7 +33,7 @@
+ //
+ // There is no TSAN support for futex currently, so it is disabled in that case
+ #if !defined(ANGLE_WITH_TSAN)
+-#    if defined(ANGLE_PLATFORM_LINUX) || defined(ANGLE_PLATFORM_ANDROID)
++#    if (defined(ANGLE_PLATFORM_LINUX) && !defined(__riscos__)) || defined(ANGLE_PLATFORM_ANDROID)
+ // Linux has had futexes for a very long time.  Assume support.
+ #        define ANGLE_USE_FUTEX 1
+ #    elif defined(ANGLE_PLATFORM_WINDOWS) && !defined(ANGLE_ENABLE_WINDOWS_UWP) && \
+diff --git a/Source/ThirdParty/ANGLE/src/common/platform.h b/Source/ThirdParty/ANGLE/src/common/platform.h
+index cae59a19..79d19eda 100644
+--- a/Source/ThirdParty/ANGLE/src/common/platform.h
++++ b/Source/ThirdParty/ANGLE/src/common/platform.h
+@@ -20,7 +20,7 @@
+ #elif defined(ANDROID) && !defined(ANGLE_ANDROID_DMA_BUF)
+ #    define ANGLE_PLATFORM_ANDROID 1
+ #    define ANGLE_PLATFORM_POSIX 1
+-#elif defined(__linux__) || defined(EMSCRIPTEN)
++#elif defined(__linux__) || defined(__riscos__) || defined(EMSCRIPTEN)
+ #    define ANGLE_PLATFORM_LINUX 1
+ #    define ANGLE_PLATFORM_POSIX 1
+ #elif defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) ||              \
+diff --git a/Source/ThirdParty/ANGLE/src/libANGLE/renderer/gl/egl/FunctionsEGLDL.cpp b/Source/ThirdParty/ANGLE/src/libANGLE/renderer/gl/egl/FunctionsEGLDL.cpp
+index ddf84552..6ffa4c12 100644
+--- a/Source/ThirdParty/ANGLE/src/libANGLE/renderer/gl/egl/FunctionsEGLDL.cpp
++++ b/Source/ThirdParty/ANGLE/src/libANGLE/renderer/gl/egl/FunctionsEGLDL.cpp
+@@ -10,6 +10,12 @@
+ 
+ #include <dlfcn.h>
+ 
++#if defined(__riscos__)
++// riscos: there's no dynamic loading. EGL and GL are riscos-mesa's, which the
++// program has already found for libepoxy: every function comes from there.
++extern "C" void *epoxy_get_proc_address(const char *name);
++#endif
++
+ namespace rx
+ {
+ namespace
+@@ -33,6 +39,9 @@ egl::Error FunctionsEGLDL::initialize(EGLAttrib platformType,
+                                       const char *libName,
+                                       void *eglHandle)
+ {
++#if defined(__riscos__)
++    return FunctionsEGL::initialize(platformType, nativeDisplay);
++#else
+ 
+     if (eglHandle)
+     {
+@@ -60,16 +69,21 @@ egl::Error FunctionsEGLDL::initialize(EGLAttrib platformType,
+     }
+ 
+     return FunctionsEGL::initialize(platformType, nativeDisplay);
++#endif
+ }
+ 
+ void *FunctionsEGLDL::getProcAddress(const char *name) const
+ {
++#if defined(__riscos__)
++    return epoxy_get_proc_address(name);
++#else
+     void *f = reinterpret_cast<void *>(mGetProcAddressPtr(name));
+     if (f)
+     {
+         return f;
+     }
+     return dlsym(nativeEGLHandle, name);
++#endif
+ }
+ 
+ }  // namespace rx
 diff --git a/Source/ThirdParty/skia/include/private/SkFeatures.h b/Source/ThirdParty/skia/include/private/SkFeatures.h
 index 9ea8063a..c1562fed 100644
 --- a/Source/ThirdParty/skia/include/private/SkFeatures.h
@@ -22771,8 +22926,21 @@ index 682eecbb..9bea3853 100644
      if (display && eglMakeCurrent(display->eglDisplay(), m_surface, m_surface, m_context)) {
          didMakeContextCurrent();
          return true;
+diff --git a/Source/WebCore/platform/graphics/egl/PlatformDisplayDefault.cpp b/Source/WebCore/platform/graphics/egl/PlatformDisplayDefault.cpp
+index d0c80462..1107dac7 100644
+--- a/Source/WebCore/platform/graphics/egl/PlatformDisplayDefault.cpp
++++ b/Source/WebCore/platform/graphics/egl/PlatformDisplayDefault.cpp
+@@ -49,7 +49,7 @@ PlatformDisplayDefault::PlatformDisplayDefault(Ref<GLDisplay>&& glDisplay)
+ {
+ #if ENABLE(WEBGL)
+     m_anglePlatform = 0;
+-    m_angleNativeDisplay = EGL_DEFAULT_DISPLAY;
++    m_angleNativeDisplay = nullptr; // riscos: riscos-mesa defines EGL_DEFAULT_DISPLAY as an int
+ #endif
+ }
+ 
 diff --git a/Source/WebCore/platform/graphics/egl/PlatformDisplaySurfaceless.cpp b/Source/WebCore/platform/graphics/egl/PlatformDisplaySurfaceless.cpp
-index f7ad5f60..f525b0b5 100644
+index f7ad5f60..c9590708 100644
 --- a/Source/WebCore/platform/graphics/egl/PlatformDisplaySurfaceless.cpp
 +++ b/Source/WebCore/platform/graphics/egl/PlatformDisplaySurfaceless.cpp
 @@ -39,9 +39,9 @@ std::unique_ptr<PlatformDisplaySurfaceless> PlatformDisplaySurfaceless::create()
@@ -22787,6 +22955,15 @@ index f7ad5f60..f525b0b5 100644
  
      if (!glDisplay) {
          WTFLogAlways("Could not create surfaceless EGL display: %s. Aborting...", GLContext::lastErrorString());
+@@ -56,7 +56,7 @@ PlatformDisplaySurfaceless::PlatformDisplaySurfaceless(Ref<GLDisplay>&& glDispla
+ {
+ #if ENABLE(WEBGL)
+     m_anglePlatform = EGL_PLATFORM_SURFACELESS_MESA;
+-    m_angleNativeDisplay = EGL_DEFAULT_DISPLAY;
++    m_angleNativeDisplay = nullptr; // riscos: riscos-mesa defines EGL_DEFAULT_DISPLAY as an int
+ #endif
+ }
+ 
 diff --git a/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp b/Source/WebCore/platform/graphics/reel/MediaPlayerPrivateReel.cpp
 new file mode 100644
 index 00000000..bf91a125
@@ -36215,7 +36392,7 @@ index 49d634dd..e48d7b67 100644
      , m_gActionTarget(target)
  {
 diff --git a/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp b/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
-index 7d054a56..c55f99bf 100644
+index 7d054a56..8f175a51 100644
 --- a/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
 +++ b/Source/WebKit/Shared/unix/AuxiliaryProcessMain.cpp
 @@ -24,6 +24,7 @@
@@ -36467,7 +36644,7 @@ index 7d054a56..c55f99bf 100644
          return false;
  
      if (!m_parameters.processIdentifier->toRawValue() || m_parameters.connectionIdentifier.handle.value() <= 0)
-@@ -94,6 +306,1016 @@ bool AuxiliaryProcessMainCommon::parseCommandLine(int argc, char** argv)
+@@ -94,6 +306,1023 @@ bool AuxiliaryProcessMainCommon::parseCommandLine(int argc, char** argv)
      return true;
  }
  
@@ -36525,6 +36702,13 @@ index 7d054a56..c55f99bf 100644
 +        }
 +    }
 +    fflush(stderr);
++}
++
++// (0.0.0.465) from exit()'s handlers: who called exit()
++void riscosSayWhoExits()
++{
++    fprintf(stderr, "exit() called on thread %p; what follows is where from, not a crash report\n", static_cast<void*>(pthread_self()));
++    riscosAbortScan(0);
 +}
 +
 +} // namespace WebKit
@@ -42765,6 +42949,36 @@ index 221de221..6c5a9b48 100644
  #endif
  
  class RemoteWorkerLibWebRTCProvider final : public RemoteWorkerLibWebRTCProviderBase {
+diff --git a/Source/WebKit/WebProcess/WebCoreSupport/WebChromeClient.cpp b/Source/WebKit/WebProcess/WebCoreSupport/WebChromeClient.cpp
+index 8c58d5dc..ad576ced 100644
+--- a/Source/WebKit/WebProcess/WebCoreSupport/WebChromeClient.cpp
++++ b/Source/WebKit/WebProcess/WebCoreSupport/WebChromeClient.cpp
+@@ -171,6 +171,12 @@
+ #include <WebCore/GraphicsContextGL.h>
+ #endif
+ 
++#if OS(RISCOS)
++#include <strings.h>
++#include <wtf/StradaVariable.h>
++extern "C" int riscos_webkit_gpu_mode(void); // WebCore/platform/graphics/riscos/PlatformDisplayRISCOS.h
++#endif
++
+ #if ENABLE(WEBXR)
+ #include "PlatformXRSystemProxy.h"
+ #endif
+@@ -1220,6 +1226,12 @@ std::unique_ptr<WebCore::WorkerClient> WebChromeClient::createWorkerClient(Seria
+ #if ENABLE(WEBGL)
+ RefPtr<GraphicsContextGL> WebChromeClient::createGraphicsContextGL(const GraphicsContextGLAttributes& attributes) const
+ {
++#if OS(RISCOS)
++    // riscos: only with a GPU driver (riscos-mesa would otherwise draw in
++    // software, far too slowly), and not with Strada$WebGL off.
++    if (const char* webGL = strada_variable("WebGL"); (webGL && !strncasecmp(webGL, "off", 3)) || !riscos_webkit_gpu_mode())
++        return nullptr;
++#endif
+ #if PLATFORM(GTK)
+     WebProcess::singleton().initializePlatformDisplayIfNeeded();
+     WebProcess::singleton().initializeVulkanIfNeeded();
 diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
 index 9220be1e..be53282a 100644
 --- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
@@ -45092,7 +45306,7 @@ index 85bc7f23..9adbed70 100644
  
  void WebProcess::platformSetWebsiteDataStoreParameters(WebProcessDataStoreParameters&&)
 diff --git a/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp b/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
-index abac72c8..495bcd7b 100644
+index abac72c8..87a9a266 100644
 --- a/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
 +++ b/Source/WebKit/WebProcess/gtk/WebProcessMainGtk.cpp
 @@ -25,9 +25,20 @@
@@ -45116,7 +45330,7 @@ index abac72c8..495bcd7b 100644
  #include "WebProcess.h"
  #include <libintl.h>
  #include <locale.h>
-@@ -51,9 +62,684 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
+@@ -51,9 +62,689 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
  #include <wtf/SystemTracing.h>
  #endif
  
@@ -45407,10 +45621,15 @@ index abac72c8..495bcd7b 100644
 +// task that is wholly on core 0, until the workers are back (BrowserTab.c).
 +static constexpr gint64 riscosMainRanWithin = 6 * G_USEC_PER_SEC;
 +
++void riscosSayWhoExits(); // (AuxiliaryProcessMain.cpp)
++
 +static void riscosStage2NoteExit()
 +{
 +    s_riscosExiting = true;
 +    riscosStage2Note("exit() is running this task's atexit handlers");
++    // (0.0.0.465) a page's task ended at a page of threejs.org without a word
++    if (!s_riscosMainReturned && getenv("WEBKIT_POLL_STATS"))
++        riscosSayWhoExits();
 +}
 +
 +static bool riscosStartMainOnWorker(int argc, char** argv);
@@ -45801,7 +46020,7 @@ index abac72c8..495bcd7b 100644
  class WebProcessMainGtk final: public AuxiliaryProcessMainBase<WebProcess> {
  public:
      bool platformInitialize() override
-@@ -62,10 +748,16 @@ public:
+@@ -62,10 +753,16 @@ public:
          SysprofAnnotator::createIfNeeded("WebKit (Web)"_s);
  #endif
  
@@ -45818,7 +46037,7 @@ index abac72c8..495bcd7b 100644
          SkGraphics::Init();
  #if USE(SKIA_OPENTYPE_SVG)
          SkGraphics::SetOpenTypeSVGDecoderFactory(SkSVGOpenTypeSVGDecoder::Make);
-@@ -76,9 +768,15 @@ public:
+@@ -76,9 +773,15 @@ public:
              g_usleep(30 * G_USEC_PER_SEC);
  #endif
  
@@ -45834,7 +46053,7 @@ index abac72c8..495bcd7b 100644
          bindtextdomain(GETTEXT_PACKAGE, LOCALEDIR);
          bind_textdomain_codeset(GETTEXT_PACKAGE, "UTF-8");
  
-@@ -93,8 +791,200 @@ public:
+@@ -93,8 +796,200 @@ public:
      }
  };
  
