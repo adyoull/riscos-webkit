@@ -53724,7 +53724,7 @@ index e7cc9235..e4d922e9 100644
 +    target_link_options(MiniBrowser PRIVATE "-Wl,--wrap=open" "-Wl,--wrap=open64" "-Wl,--wrap=unlink" "-Wl,--wrap=rename" "-Wl,--wrap=connect" "-Wl,--wrap=execve" "-Wl,--wrap=system")
 +endif ()
 diff --git a/Tools/MiniBrowser/gtk/main.c b/Tools/MiniBrowser/gtk/main.c
-index 8722194f..09c4575a 100644
+index 8722194f..2eb22e77 100644
 --- a/Tools/MiniBrowser/gtk/main.c
 +++ b/Tools/MiniBrowser/gtk/main.c
 @@ -26,8 +26,19 @@
@@ -53855,7 +53855,7 @@ index 8722194f..09c4575a 100644
 +/* riscos (0.0.0.292): the UnixLib Strada is linked with (Strada's own
 +   branch of riscos-unixlib; see its CHANGELOG). Set by hand; from 0.0.0.397
 +   build/link-split.sh stops if it isn't the library's own version. */
-+#define STRADA_UNIXLIB "5.0.3.21-rc1-web90"
++#define STRADA_UNIXLIB "5.0.3.22-rc1-web91"
 +
 +/* A module's help string ("Name  1.23 (21 Dec 2026)"), or NULL if it isn't
 +   loaded */
