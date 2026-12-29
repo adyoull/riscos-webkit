@@ -8,6 +8,9 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 29 December 2026
 
+- **0.0.0.463** UnixLib 5.0.3.22-rc1-web91: riscos-unixlib's own fix for `select` (0.0.0.462)
+  in place of ours, and sockets that were duplicated, or whose copy another program
+  started by Strada closed, are waited for properly.
 - **0.0.0.462**
   - **Pages stopped part way with HTTP/2:** the cause was UnixLib's `select` (from
     GCCSDK): with a file descriptor of 32 or more, idle connections among the first 32
