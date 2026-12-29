@@ -22676,6 +22676,31 @@ index e31f702e..d7309201 100644
          WARNING_LOG(LOGIDENTIFIER, "bailing early because of unbuffered gap, new sample DTS: ", sample->decodeTime(), " >= the current discontinuity boundary: ", enqueueDiscontinuityBoundary());
          return { };
      }
+diff --git a/Source/WebCore/platform/graphics/angle/GraphicsContextGLANGLE.cpp b/Source/WebCore/platform/graphics/angle/GraphicsContextGLANGLE.cpp
+index c06db467..3d05a85f 100644
+--- a/Source/WebCore/platform/graphics/angle/GraphicsContextGLANGLE.cpp
++++ b/Source/WebCore/platform/graphics/angle/GraphicsContextGLANGLE.cpp
+@@ -843,6 +843,20 @@ void GraphicsContextGLANGLE::prepareTexture()
+         // Blit m_preserveDrawingBufferTexture into m_texture.
+         ScopedGLCapability scopedScissor(GL_SCISSOR_TEST, GL_FALSE);
+         ScopedGLCapability scopedDither(GL_DITHER, GL_FALSE);
++#if defined(__riscos__)
++        // An ES 2.0 driver without a framebuffer blit (etnaviv, vc4): the blit was refused, and the
++        // page's picture never left the drawing buffer. A texture copy does the same.
++        if (!m_isForWebGL2 && !isExtensionEnabledImpl("GL_ANGLE_framebuffer_blit"_s)) {
++            GLint boundTexture = 0;
++            GL_GetIntegerv(GL_TEXTURE_BINDING_2D, &boundTexture);
++            GL_BindFramebuffer(GL_FRAMEBUFFER, m_fbo);
++            GL_BindTexture(GL_TEXTURE_2D, m_texture);
++            GL_CopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, m_currentWidth, m_currentHeight);
++            GL_BindTexture(GL_TEXTURE_2D, boundTexture);
++            GL_BindFramebuffer(GL_FRAMEBUFFER, m_state.boundDrawFBO);
++            return;
++        }
++#endif
+         GL_BindFramebuffer(GL_DRAW_FRAMEBUFFER_ANGLE, m_preserveDrawingBufferFBO);
+         GL_BindFramebuffer(GL_READ_FRAMEBUFFER_ANGLE, m_fbo);
+         GL_BlitFramebufferANGLE(0, 0, m_currentWidth, m_currentHeight, 0, 0, m_currentWidth, m_currentHeight, GL_COLOR_BUFFER_BIT, GL_NEAREST);
 diff --git a/Source/WebCore/platform/graphics/cairo/CairoOperations.cpp b/Source/WebCore/platform/graphics/cairo/CairoOperations.cpp
 index dad27836..1c205c2a 100644
 --- a/Source/WebCore/platform/graphics/cairo/CairoOperations.cpp
@@ -53943,7 +53968,7 @@ index e7cc9235..e4d922e9 100644
 +    target_link_options(MiniBrowser PRIVATE "-Wl,--wrap=open" "-Wl,--wrap=open64" "-Wl,--wrap=unlink" "-Wl,--wrap=rename" "-Wl,--wrap=connect" "-Wl,--wrap=execve" "-Wl,--wrap=system")
 +endif ()
 diff --git a/Tools/MiniBrowser/gtk/main.c b/Tools/MiniBrowser/gtk/main.c
-index 8722194f..2eb22e77 100644
+index 8722194f..731b2924 100644
 --- a/Tools/MiniBrowser/gtk/main.c
 +++ b/Tools/MiniBrowser/gtk/main.c
 @@ -26,8 +26,19 @@
@@ -53992,7 +54017,7 @@ index 8722194f..2eb22e77 100644
  static GdkRGBA *backgroundColor;
  static gboolean editorMode;
  static const char *sessionFile;
-@@ -89,6 +109,11 @@ static gchar *argumentToURL(const char *filename)
+@@ -89,17 +109,50 @@ static gchar *argumentToURL(const char *filename)
  {
      if (g_str_equal(filename, "about:gpu"))
          filename = "webkit://gpu";
@@ -54004,7 +54029,23 @@ index 8722194f..2eb22e77 100644
  
      GFile *gfile = g_file_new_for_commandline_arg(filename);
      gchar *fileURL = g_file_get_uri(gfile);
-@@ -99,7 +124,22 @@ static gchar *argumentToURL(const char *filename)
+     g_object_unref(gfile);
+ 
++#ifdef __riscos__
++    /* riscos: GLib leaves out what follows the file's name in a file:
++       address, page.html#part or page.html?word */
++    if (!g_ascii_strncasecmp(filename, "file:", 5)) {
++        const char *tail = strpbrk(filename, "?#");
++        if (tail && !strpbrk(fileURL, "?#")) {
++            gchar *whole = g_strconcat(fileURL, tail, NULL);
++            g_free(fileURL);
++            fileURL = whole;
++        }
++    }
++#endif
++
+     return fileURL;
+ }
  
  static WebKitWebView *createBrowserTab(BrowserWindow *window, WebKitSettings *webkitSettings, WebKitUserContentManager *userContentManager, WebKitWebsitePolicies *defaultWebsitePolicies)
  {
@@ -54028,7 +54069,7 @@ index 8722194f..2eb22e77 100644
          "web-context", browser_window_get_web_context(window),
  #if GTK_CHECK_VERSION(3, 98, 0)
          "network-session", browser_window_get_network_session(window),
-@@ -110,6 +150,12 @@ static WebKitWebView *createBrowserTab(BrowserWindow *window, WebKitSettings *we
+@@ -110,6 +163,12 @@ static WebKitWebView *createBrowserTab(BrowserWindow *window, WebKitSettings *we
          "website-policies", defaultWebsitePolicies,
          NULL));
  
@@ -54041,7 +54082,7 @@ index 8722194f..2eb22e77 100644
      if (editorMode)
          webkit_web_view_set_editable(webView, TRUE);
  
-@@ -117,8 +163,14 @@ static WebKitWebView *createBrowserTab(BrowserWindow *window, WebKitSettings *we
+@@ -117,8 +176,14 @@ static WebKitWebView *createBrowserTab(BrowserWindow *window, WebKitSettings *we
      return webView;
  }
  
@@ -54056,7 +54097,7 @@ index 8722194f..2eb22e77 100644
      if (!g_strcmp0(value, "allow")) {
          autoplayPolicy = WEBKIT_AUTOPLAY_ALLOW;
          return TRUE;
-@@ -170,6 +222,9 @@ static const GOptionEntry commandLineOptions[] =
+@@ -170,6 +235,9 @@ static const GOptionEntry commandLineOptions[] =
      { "content-filter", 0, 0, G_OPTION_ARG_FILENAME, &contentFilter, "JSON with content filtering rules", "FILE" },
      { "user-script-at-start", 0, 0, G_OPTION_ARG_FILENAME_ARRAY, &userScriptsAtDocumentStart, "Inject one or more user scripts at document start.", "PATH" },
      { "user-script-at-end", 0, 0, G_OPTION_ARG_FILENAME_ARRAY, &userScriptsAtDocumentEnd, "Inject one or more user scripts at document end.", "PATH" },
@@ -54066,7 +54107,7 @@ index 8722194f..2eb22e77 100644
      { "enable-itp", 0, 0, G_OPTION_ARG_NONE, &enableITP, "Enable Intelligent Tracking Prevention (ITP)", NULL },
  #if !GTK_CHECK_VERSION(3, 98, 0)
      { "enable-sandbox", 0, 0, G_OPTION_ARG_NONE, &enableSandbox, "Enable web process sandbox support", NULL },
-@@ -641,6 +696,163 @@ static void aboutITPHandleRequest(WebKitURISchemeRequest *request)
+@@ -641,6 +709,163 @@ static void aboutITPHandleRequest(WebKitURISchemeRequest *request)
      webkit_website_data_manager_get_itp_summary(manager, NULL, (GAsyncReadyCallback)gotITPSummaryCallback, itpRequest);
  }
  
@@ -54074,7 +54115,7 @@ index 8722194f..2eb22e77 100644
 +/* riscos (0.0.0.292): the UnixLib Strada is linked with (Strada's own
 +   branch of riscos-unixlib; see its CHANGELOG). Set by hand; from 0.0.0.397
 +   build/link-split.sh stops if it isn't the library's own version. */
-+#define STRADA_UNIXLIB "5.0.3.22-rc1-web91"
++#define STRADA_UNIXLIB "5.0.3.22-rc2-web92"
 +
 +/* A module's help string ("Name  1.23 (21 Dec 2026)"), or NULL if it isn't
 +   loaded */
@@ -54230,7 +54271,7 @@ index 8722194f..2eb22e77 100644
  static void aboutURISchemeRequestCallback(WebKitURISchemeRequest *request, gpointer userData)
  {
      GInputStream *stream;
-@@ -650,8 +862,24 @@ static void aboutURISchemeRequestCallback(WebKitURISchemeRequest *request, gpoin
+@@ -650,8 +875,24 @@ static void aboutURISchemeRequestCallback(WebKitURISchemeRequest *request, gpoin
      GError *error;
  
      path = webkit_uri_scheme_request_get_path(request);
@@ -54256,7 +54297,7 @@ index 8722194f..2eb22e77 100644
              webkit_get_major_version(),
              webkit_get_minor_version(),
              webkit_get_micro_version());
-@@ -660,6 +888,59 @@ static void aboutURISchemeRequestCallback(WebKitURISchemeRequest *request, gpoin
+@@ -660,6 +901,59 @@ static void aboutURISchemeRequestCallback(WebKitURISchemeRequest *request, gpoin
  
          webkit_uri_scheme_request_finish(request, stream, streamLength, "text/html");
          g_object_unref(stream);
@@ -54316,7 +54357,7 @@ index 8722194f..2eb22e77 100644
      } else if (!g_strcmp0(path, "data"))
          aboutDataHandleRequest(request);
      else if (!g_strcmp0(path, "itp"))
-@@ -734,9 +1015,134 @@ static void filterSavedCallback(WebKitUserContentFilterStore *store, GAsyncResul
+@@ -734,9 +1028,134 @@ static void filterSavedCallback(WebKitUserContentFilterStore *store, GAsyncResul
      g_main_loop_quit(data->mainLoop);
  }
  
@@ -54451,7 +54492,7 @@ index 8722194f..2eb22e77 100644
          "win.reload", "F5", "<Ctrl>R", NULL,
          "win.reload-no-cache", "<Ctrl>F5", "<Ctrl><Shift>R", NULL,
          "win.toggle-inspector", "<Ctrl><Shift>I", "F12", NULL,
-@@ -755,13 +1161,143 @@ static void startup(GApplication *application)
+@@ -755,12 +1174,142 @@ static void startup(GApplication *application)
          "win.quit", "<Ctrl>Q", NULL,
          "find.next", "F3", "<Ctrl>G", NULL,
          "find.previous", "<Shift>F3", "<Ctrl><Shift>G", NULL,
@@ -54551,8 +54592,8 @@ index 8722194f..2eb22e77 100644
 +            if (__sync_bool_compare_and_swap(&riscosStreams[i], stream, 0))
 +                break;
 +    return NULL;
- }
- 
++}
++
 +_kernel_oserror* __wrap__kernel_swi(int number, _kernel_swi_regs* in, _kernel_swi_regs* out)
 +{
 +    if ((number & ~0x20000) == 0x400C0 /* Wimp_Initialise */) {
@@ -54589,13 +54630,12 @@ index 8722194f..2eb22e77 100644
 +    (void) data;
 +    _kernel_setenv("Strada$Ready", "1");
 +    return G_SOURCE_REMOVE;
-+}
+ }
 +#endif
-+
+ 
  static void colorSchemeChanged(GtkSettings *settings)
  {
-     gboolean useDarkMode = g_settings_get_enum(interfaceSettings, "color-scheme") == 1;
-@@ -803,8 +1339,56 @@ static void addUserScript(WebKitUserContentManager *userContentManager, const gc
+@@ -803,8 +1352,56 @@ static void addUserScript(WebKitUserContentManager *userContentManager, const gc
          g_printerr("Failed to load user script at path '%s': %s\n", userScriptPath, error->message);
  }
  
@@ -54652,7 +54692,7 @@ index 8722194f..2eb22e77 100644
  #if GTK_CHECK_VERSION(3, 98, 0)
      WebKitWebContext *webContext = g_object_new(WEBKIT_TYPE_WEB_CONTEXT, "time-zone-override", timeZone, NULL);
      webkit_web_context_set_automation_allowed(webContext, automationMode);
-@@ -887,6 +1471,11 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
+@@ -887,6 +1484,11 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
      if (enableSandbox)
          webkit_web_context_set_sandbox_enabled(webContext, TRUE);
  
@@ -54664,7 +54704,7 @@ index 8722194f..2eb22e77 100644
      if (cookiesPolicy) {
          WebKitCookieManager *cookieManager = webkit_web_context_get_cookie_manager(webContext);
          GEnumClass *enumClass = g_type_class_ref(WEBKIT_TYPE_COOKIE_ACCEPT_POLICY);
-@@ -896,6 +1485,21 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
+@@ -896,6 +1498,21 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
          g_type_class_unref(enumClass);
      }
  
@@ -54686,7 +54726,7 @@ index 8722194f..2eb22e77 100644
      if (cookiesFile && !webkit_web_context_is_ephemeral(webContext)) {
          WebKitCookieManager *cookieManager = webkit_web_context_get_cookie_manager(webContext);
          WebKitCookiePersistentStorage storageType = g_str_has_suffix(cookiesFile, ".txt") ? WEBKIT_COOKIE_PERSISTENT_STORAGE_TEXT : WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE;
-@@ -909,6 +1513,16 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
+@@ -909,6 +1526,16 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
      webkit_web_context_register_uri_scheme(webContext, BROWSER_ABOUT_SCHEME, (WebKitURISchemeRequestCallback)aboutURISchemeRequestCallback, NULL, NULL);
  
      WebKitUserContentManager *userContentManager = webkit_user_content_manager_new();
@@ -54703,7 +54743,7 @@ index 8722194f..2eb22e77 100644
      WebKitWebsiteDataManager *dataManager;
  #if GTK_CHECK_VERSION(3, 98, 0)
      dataManager = webkit_network_session_get_website_data_manager(networkSession);
-@@ -917,6 +1531,13 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
+@@ -917,6 +1544,13 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
  #endif
      g_signal_connect(userContentManager, "script-message-received::aboutData", G_CALLBACK(aboutDataScriptMessageReceivedCallback), dataManager);
  
@@ -54717,7 +54757,7 @@ index 8722194f..2eb22e77 100644
      WebKitWebsitePolicies *defaultWebsitePolicies = webkit_website_policies_new_with_policies(
          "autoplay", autoplayPolicy,
          NULL);
-@@ -968,6 +1589,29 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
+@@ -968,6 +1602,29 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
          browser_window_set_background_color(mainWindow, backgroundColor);
  
      GtkWidget *firstTab = NULL;
@@ -54747,7 +54787,7 @@ index 8722194f..2eb22e77 100644
      if (uriArguments) {
          int i;
  
-@@ -987,6 +1631,13 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
+@@ -987,6 +1644,13 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
          firstTab = GTK_WIDGET(webView);
  
          if (!editorMode) {
@@ -54761,7 +54801,7 @@ index 8722194f..2eb22e77 100644
              if (sessionFile)
                  browser_window_load_session(mainWindow, sessionFile);
              else if (!automationMode) {
-@@ -997,6 +1648,24 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
+@@ -997,6 +1661,24 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
          }
      }
  
@@ -54786,7 +54826,7 @@ index 8722194f..2eb22e77 100644
      g_clear_object(&webkitSettings);
      g_object_unref(webContext);
      g_object_unref(userContentManager);
-@@ -1007,10 +1676,382 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
+@@ -1007,10 +1689,382 @@ static void activate(GApplication *application, WebKitSettings *webkitSettings)
  
      gtk_widget_grab_focus(firstTab);
      gtk_widget_show(GTK_WIDGET(mainWindow));
@@ -54835,8 +54875,8 @@ index 8722194f..2eb22e77 100644
 +    const char *line = NULL;
 +    if (!_swix(OS_GetEnv, _OUT(0), &line) && line && !strstr(line, "--webkit-process web"))
 +        __unixlib_mmap_cache_mb = 8;
-+}
-+
+ }
+ 
 +/* riscos (0.0.0.248): malloc keeps room at the top of its heap. UnixLib's
 +   malloc (dlmalloc) gave memory back whenever 256 KB was free at the top
 +   and grew 32 KB at a time, so a busy page grew and shrank the heap's
@@ -54916,8 +54956,8 @@ index 8722194f..2eb22e77 100644
 +            return (struct icu_area *) r.r[3];
 +        }
 +    }
- }
- 
++}
++
 +/* 0.0.0.146: whether another of Strada's tasks is running (the Task
 +   Manager's list, less this task): a shared area is removed only when
 +   none is, whatever its count says. */
@@ -55169,7 +55209,7 @@ index 8722194f..2eb22e77 100644
  #if ENABLE_DEVELOPER_MODE
      g_setenv("WEBKIT_INJECTED_BUNDLE_PATH", WEBKIT_INJECTED_BUNDLE_PATH, FALSE);
  #endif
-@@ -1019,6 +2060,19 @@ int main(int argc, char *argv[])
+@@ -1019,6 +2073,19 @@ int main(int argc, char *argv[])
      gtk_init();
  #else
      gtk_init(&argc, &argv);
@@ -55189,7 +55229,7 @@ index 8722194f..2eb22e77 100644
  #endif
  
      GOptionContext *context = g_option_context_new(NULL);
-@@ -1026,14 +2080,92 @@ int main(int argc, char *argv[])
+@@ -1026,14 +2093,92 @@ int main(int argc, char *argv[])
  #if !GTK_CHECK_VERSION(3, 98, 0)
      g_option_context_add_group(context, gtk_get_option_group(TRUE));
  #endif
@@ -55283,7 +55323,7 @@ index 8722194f..2eb22e77 100644
  
      if (!addSettingsGroupToContext(context, webkitSettings))
          g_clear_object(&webkitSettings);
-@@ -1081,7 +2213,14 @@ int main(int argc, char *argv[])
+@@ -1081,7 +2226,14 @@ int main(int argc, char *argv[])
          return 0;
      }
  
