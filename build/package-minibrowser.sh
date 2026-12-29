@@ -185,7 +185,7 @@ S=$WORK/webkit/webkitgtk-$WEBKIT_VERSION/Source
 cp "$S/WebCore/LICENSE-LGPL-2.1" "$A/Licences/WebKitLGPL,fff"
 cp "$S/WebCore/LICENSE-APPLE" "$A/Licences/WebKitBSD,fff"
 cp licences/ICU "$A/Licences/ICU,fff"
-cp "$S/ThirdParty/ANGLE/LICENSE" "$A/Licences/ANGLE,fff"
+cp licences/ANGLE "$A/Licences/ANGLE,fff"
 cp "$D/licences/LGPL-2.1.txt" "$A/Licences/GTK-LGPL,fff"
 cp "$WORK/rtc/mbedtls/LICENSE" "$A/Licences/MbedTLS,fff"
 [ -f "$MESA_DEVKIT/LICENCES.txt" ] && cp "$MESA_DEVKIT/LICENCES.txt" "$A/Licences/Mesa,fff"
