@@ -6,12 +6,23 @@ gives no number, the change is under its date. [docs/HISTORY.md](docs/HISTORY.md
 has the same work by subject, in more detail. UnixLib's own changes ("web85" and
 so on) are in riscos-unixlib-web's changelog.
 
+## 29 December 2026
+
+- **0.0.0.462**
+  - **Pages stopped part way with HTTP/2:** the cause was UnixLib's `select` (from
+    GCCSDK): with a file descriptor of 32 or more, idle connections among the first 32
+    were given as having something to read. The network task looked at them without end,
+    and a page's own data and new connections, of a lower priority, had no turn. UnixLib
+    5.0.3.21-rc1-web90.
+  - A WebSocket could take over a connection being made for HTTP/2, and end the network
+    task (libsoup). 0.0.0.460 and 0.0.0.461 were test builds.
+
 ## 28 December 2026
 
-- **0.0.0.459** HTTP/2: pages could still stop part way.
-  - A connection the server had closed abruptly was taken for one with nothing to read
-    yet ("not connected" is RISC OS's answer there), and the network task looked at it
-    without end. It's the end of the connection now, for HTTP/1.1 too.
+- **0.0.0.459** Faults found while looking for why pages stopped with HTTP/2 (0.0.0.462
+  has the cause).
+  - If RISC OS says "not connected" for a connection that was working, that's its end.
+    It was taken for "nothing to read yet". Not seen to happen so far.
   - A TLS 1.3 session ticket that arrived while something sent was waiting for room could
     keep the task busy, or send the same bytes twice.
   - A file the server gave up on part way, or whose connection was lost, was waited for

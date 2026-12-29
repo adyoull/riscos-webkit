@@ -1,6 +1,6 @@
 diff -ru a/libsoup/http2/soup-body-input-stream-http2.c b/libsoup/http2/soup-body-input-stream-http2.c
---- a/libsoup/http2/soup-body-input-stream-http2.c	2026-12-28 23:59:49.144939262 +0000
-+++ b/libsoup/http2/soup-body-input-stream-http2.c	2026-12-28 23:59:49.152317106 +0000
+--- a/libsoup/http2/soup-body-input-stream-http2.c	2026-12-29 01:09:09.743872149 +0000
++++ b/libsoup/http2/soup-body-input-stream-http2.c	2026-12-29 01:09:09.760365233 +0000
 @@ -47,6 +47,7 @@
          gsize len;
          gsize pos;
@@ -76,8 +76,8 @@ diff -ru a/libsoup/http2/soup-body-input-stream-http2.c b/libsoup/http2/soup-bod
          G_OBJECT_CLASS (soup_body_input_stream_http2_parent_class)->finalize (object);
  }
 diff -ru a/libsoup/http2/soup-body-input-stream-http2.h b/libsoup/http2/soup-body-input-stream-http2.h
---- a/libsoup/http2/soup-body-input-stream-http2.h	2026-12-28 23:59:49.145001851 +0000
-+++ b/libsoup/http2/soup-body-input-stream-http2.h	2026-12-28 23:59:49.152372747 +0000
+--- a/libsoup/http2/soup-body-input-stream-http2.h	2026-12-29 01:09:09.743984494 +0000
++++ b/libsoup/http2/soup-body-input-stream-http2.h	2026-12-29 01:09:09.760517683 +0000
 @@ -14,6 +14,9 @@
  
  void           soup_body_input_stream_http2_complete   (SoupBodyInputStreamHttp2 *stream);
@@ -89,8 +89,8 @@ diff -ru a/libsoup/http2/soup-body-input-stream-http2.h b/libsoup/http2/soup-bod
  gboolean       soup_body_input_stream_http2_is_blocked (SoupBodyInputStreamHttp2 *stream);
  
 diff -ru a/libsoup/http2/soup-client-message-io-http2.c b/libsoup/http2/soup-client-message-io-http2.c
---- a/libsoup/http2/soup-client-message-io-http2.c	2026-12-28 23:59:49.145011844 +0000
-+++ b/libsoup/http2/soup-client-message-io-http2.c	2026-12-28 23:59:49.152384784 +0000
+--- a/libsoup/http2/soup-client-message-io-http2.c	2026-12-29 01:09:09.744090947 +0000
++++ b/libsoup/http2/soup-client-message-io-http2.c	2026-12-29 01:09:09.760683686 +0000
 @@ -172,6 +172,8 @@
                  data->error = error;
          else
@@ -128,3 +128,17 @@ diff -ru a/libsoup/http2/soup-client-message-io-http2.c b/libsoup/http2/soup-cli
          if (io->close_task && !io->goaway_sent) {
                  g_task_return_boolean (io->close_task, TRUE);
                  g_clear_object (&io->close_task);
+diff -ru a/libsoup/soup-connection-manager.c b/libsoup/soup-connection-manager.c
+--- a/libsoup/soup-connection-manager.c	2026-12-29 01:09:09.746913262 +0000
++++ b/libsoup/soup-connection-manager.c	2026-12-29 01:09:09.776401943 +0000
+@@ -433,7 +433,9 @@
+                                         return conn;
+                                 break;
+                         case SOUP_CONNECTION_CONNECTING:
+-                                if (soup_session_steal_preconnection (item->session, item, conn))
++                                /* (A message that must have HTTP/1.x, a WebSocket's, can't take
++                                 * over a connection that may turn out to be HTTP/2.) */
++                                if (force_http_version > SOUP_HTTP_2_0 && soup_session_steal_preconnection (item->session, item, conn))
+                                         return conn;
+ 
+                                 /* Always wait if we have a pending connection as it may be

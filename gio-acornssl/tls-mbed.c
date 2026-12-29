@@ -332,10 +332,8 @@ static int ready(char *message)
 }
 
 /* The socket, which is non-blocking (GIO's). Once anything has come over it,
-   "not connected" (RISC OS's answer for a connection the server has closed
-   abruptly) is the end, not "nothing yet": the socket stays readable, so a
-   source waiting for it never let the main loop rest (28 Dec, HTTP/2: Sky
-   News and BBC News stopped part way). */
+   "not connected" would be the end of the connection, not "nothing yet": taken
+   for that, a source waiting for it would never let the main loop rest. */
 static int gone(Session *s, int error)
 {
     if (error != ENOTCONN || !s->heard)
