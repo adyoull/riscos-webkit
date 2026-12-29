@@ -14135,6 +14135,28 @@ index cae59a19..79d19eda 100644
  #    define ANGLE_PLATFORM_LINUX 1
  #    define ANGLE_PLATFORM_POSIX 1
  #elif defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) ||              \
+diff --git a/Source/ThirdParty/ANGLE/src/libANGLE/Caps.cpp b/Source/ThirdParty/ANGLE/src/libANGLE/Caps.cpp
+index 3fa2184a..a8a0f621 100644
+--- a/Source/ThirdParty/ANGLE/src/libANGLE/Caps.cpp
++++ b/Source/ThirdParty/ANGLE/src/libANGLE/Caps.cpp
+@@ -550,7 +550,7 @@ static bool DetermineDepthTextureANGLESupport(const TextureCapsMap &textureCaps)
+ {
+     constexpr GLenum requiredFormats[] = {
+         GL_DEPTH_COMPONENT16,
+-#if !ANGLE_PLATFORM_IOS_FAMILY
++#if !ANGLE_PLATFORM_IOS_FAMILY && !defined(__riscos__)  // Mesa has no GL_OES_depth32 (renderbuffers)
+         // anglebug.com/42264611
+         // TODO(dino): Temporarily Removing the need for GL_DEPTH_COMPONENT32_OES
+         // because it is not supported on iOS.
+@@ -568,7 +568,7 @@ static bool DetermineDepthTextureOESSupport(const TextureCapsMap &textureCaps)
+ {
+     constexpr GLenum requiredFormats[] = {
+         GL_DEPTH_COMPONENT16,
+-#if !ANGLE_PLATFORM_IOS_FAMILY
++#if !ANGLE_PLATFORM_IOS_FAMILY && !defined(__riscos__)  // Mesa has no GL_OES_depth32 (renderbuffers)
+         // anglebug.com/42264611
+         // TODO(dino): Temporarily Removing the need for GL_DEPTH_COMPONENT32_OES
+         // because it is not supported on iOS.
 diff --git a/Source/ThirdParty/ANGLE/src/libANGLE/renderer/gl/egl/FunctionsEGLDL.cpp b/Source/ThirdParty/ANGLE/src/libANGLE/renderer/gl/egl/FunctionsEGLDL.cpp
 index ddf84552..6ffa4c12 100644
 --- a/Source/ThirdParty/ANGLE/src/libANGLE/renderer/gl/egl/FunctionsEGLDL.cpp
@@ -14184,6 +14206,34 @@ index ddf84552..6ffa4c12 100644
  }
  
  }  // namespace rx
+diff --git a/Source/ThirdParty/ANGLE/src/libANGLE/renderer/gl/renderergl_utils.cpp b/Source/ThirdParty/ANGLE/src/libANGLE/renderer/gl/renderergl_utils.cpp
+index 157bce57..f60610e3 100644
+--- a/Source/ThirdParty/ANGLE/src/libANGLE/renderer/gl/renderergl_utils.cpp
++++ b/Source/ThirdParty/ANGLE/src/libANGLE/renderer/gl/renderergl_utils.cpp
+@@ -906,6 +906,11 @@ void GenerateCaps(const FunctionsGL *functions,
+     {
+         caps->maxRenderbufferSize = QuerySingleGLInt(functions, GL_MAX_RENDERBUFFER_SIZE);
+         caps->maxColorAttachments = 1;
++#if defined(__riscos__)
++        // The extension brings its own number: 4 on a GC2000. One left WEBGL_draw_buffers with one.
++        if (functions->hasGLESExtension("GL_EXT_draw_buffers"))
++            caps->maxColorAttachments = QuerySingleGLInt(functions, GL_MAX_COLOR_ATTACHMENTS);
++#endif
+     }
+     else
+     {
+@@ -1536,6 +1541,11 @@ void GenerateCaps(const FunctionsGL *functions,
+     extensions->drawBuffersEXT = functions->isAtLeastGL(gl::Version(2, 0)) ||
+                                  functions->hasGLExtension("ARB_draw_buffers") ||
+                                  functions->hasGLESExtension("GL_EXT_draw_buffers");
++#if defined(__riscos__)
++    // Mesa has the extension on a GPU with one target too; WEBGL_draw_buffers needs four.
++    if (extensions->drawBuffersEXT && std::min(caps->maxDrawBuffers, caps->maxColorAttachments) < 4)
++        extensions->drawBuffersEXT = false;
++#endif
+     extensions->drawBuffersIndexedEXT = !features.disableDrawBuffersIndexed.enabled &&
+                                         nativegl::SupportsDrawBuffersIndexed(functions);
+     extensions->drawBuffersIndexedOES = extensions->drawBuffersIndexedEXT;
 diff --git a/Source/ThirdParty/skia/include/private/SkFeatures.h b/Source/ThirdParty/skia/include/private/SkFeatures.h
 index 9ea8063a..c1562fed 100644
 --- a/Source/ThirdParty/skia/include/private/SkFeatures.h
