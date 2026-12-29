@@ -8,14 +8,21 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 29 December 2026
 
+- **0.0.0.471** WebGL 1 on the i.MX6: `WEBGL_draw_buffers` has the GPU's four targets.
+  ANGLE took one for granted with OpenGL ES 2, so the extension was offered and useless.
+- **0.0.0.470**
+  - **WebGL 1:** depth textures (`WEBGL_depth_texture`), which pages use for shadows. ANGLE
+    hid them for want of 32-bit depth renderbuffers, which Mesa doesn't have and a depth
+    texture doesn't need.
+  - New test pages: `Test.gldepth` and `Test.glext` (which extras there are).
 - **0.0.0.469**
   - **WebGL 1:** a page that asks for `preserveDrawingBuffer` could keep showing an old
     picture on a GPU without OpenGL ES 3 (the i.MX6): WebKit copied the picture with a
     call the GPU's driver doesn't have. It is copied another way there.
   - A `file:` address given on the command line keeps what follows `#` or `?`.
   - New test pages: `Test.gltex` (textures of every kind, read back), `Test.glmem`
-    (`#gen`, `#own`: the memory textures take) and `Test.gltear` (whole frames only). `Test.glkept` (a kept picture) is in the
-    package from the next build.
+    (`#gen`, `#own`: the memory textures take) and `Test.gltear` (whole frames only). `Test.glkept` (a kept
+    picture) is in the package from 0.0.0.470.
 - **0.0.0.468** UnixLib 5.0.3.22-rc2-web92: a program can end, or start another in its
   place, while its threads are busy on other cores.
 - **0.0.0.467** WebAssembly could divide wrongly: a 64-bit division or remainder with a

@@ -1,0 +1,12 @@
+<!DOCTYPE html><meta charset="utf-8"><title>WebGL extras</title><body style="font:15px sans-serif"><h3>WebGL 1 extras</h3><pre id="f"></pre>
+<script>
+var all='ANGLE_instanced_arrays EXT_blend_minmax EXT_clip_control EXT_color_buffer_half_float EXT_depth_clamp EXT_disjoint_timer_query EXT_float_blend EXT_frag_depth EXT_polygon_offset_clamp EXT_shader_texture_lod EXT_sRGB EXT_texture_compression_bptc EXT_texture_compression_rgtc EXT_texture_filter_anisotropic EXT_texture_mirror_clamp_to_edge KHR_parallel_shader_compile OES_element_index_uint OES_fbo_render_mipmap OES_standard_derivatives OES_texture_float OES_texture_float_linear OES_texture_half_float OES_texture_half_float_linear OES_vertex_array_object WEBGL_blend_func_extended WEBGL_color_buffer_float WEBGL_compressed_texture_astc WEBGL_compressed_texture_etc WEBGL_compressed_texture_etc1 WEBGL_compressed_texture_pvrtc WEBGL_compressed_texture_s3tc WEBGL_compressed_texture_s3tc_srgb WEBGL_debug_renderer_info WEBGL_debug_shaders WEBGL_depth_texture WEBGL_draw_buffers WEBGL_lose_context WEBGL_multi_draw WEBGL_polygon_mode'.split(' ');
+var gl=document.createElement('canvas').getContext('webgl'),h=gl.getSupportedExtensions(),o=[];
+function say(s){o.push(s);console.log('GLEXT '+s);}
+say('has '+h.length+': '+h.sort().join(' '));
+say('missing: '+all.filter(function(e){return h.indexOf(e)<0;}).join(' '));
+'MAX_TEXTURE_SIZE MAX_VERTEX_ATTRIBS MAX_VERTEX_UNIFORM_VECTORS MAX_VARYING_VECTORS MAX_TEXTURE_IMAGE_UNITS MAX_VERTEX_TEXTURE_IMAGE_UNITS MAX_FRAGMENT_UNIFORM_VECTORS MAX_RENDERBUFFER_SIZE'.split(' ').forEach(function(n){say(n+' '+gl.getParameter(gl[n]));});
+[gl.VERTEX_SHADER,gl.FRAGMENT_SHADER].forEach(function(t){say((t==gl.VERTEX_SHADER?'vertex':'fragment')+' highp '+gl.getShaderPrecisionFormat(t,gl.HIGH_FLOAT).precision);});
+say('antialias '+gl.getContextAttributes().antialias+' stencil '+gl.getContextAttributes().stencil);
+document.getElementById('f').textContent=o.join('\n').replace(/(.{100}\S*) /g,'$1\n   ');
+</script>

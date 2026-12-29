@@ -1,0 +1,33 @@
+<!DOCTYPE html><meta charset="utf-8"><title>WebGL depth textures</title><body style="font:15px sans-serif"><h3>WebGL 1: depth textures, draw buffers, the cost of a draw</h3><canvas id="c" width="256" height="256"></canvas><pre id="f"></pre>
+<script>
+var gl=document.getElementById('c').getContext('webgl',{preserveDrawingBuffer:true}),o=[];
+function say(s){o.push(s);console.log('GLDEPTH '+s);document.getElementById('f').textContent=o.join('\n');}
+function P(v,f){var p=gl.createProgram();[[gl.VERTEX_SHADER,v],[gl.FRAGMENT_SHADER,f]].forEach(function(s){var x=gl.createShader(s[0]);gl.shaderSource(x,s[1]);gl.compileShader(x);if(!gl.getShaderParameter(x,gl.COMPILE_STATUS))say(gl.getShaderInfoLog(x));gl.attachShader(p,x);});gl.bindAttribLocation(p,0,'a');gl.linkProgram(p);return p;}
+var b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([0,0,1,0,0,1,1,1]),gl.STATIC_DRAW);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
+var box=P('attribute vec2 a;uniform vec4 r;uniform float z;void main(){gl_Position=vec4(r.xy+a*r.zw,z,1.);}','precision mediump float;uniform vec4 k;void main(){gl_FragColor=k;}');
+var show=P('attribute vec2 a;varying vec2 v;void main(){v=a;gl_Position=vec4(a*2.-1.,0.,1.);}','precision highp float;varying vec2 v;uniform sampler2D t;void main(){float d=texture2D(t,v).r;gl_FragColor=vec4(d,d,d,1.);}');
+var ur=gl.getUniformLocation(box,'r'),uz=gl.getUniformLocation(box,'z'),uk=gl.getUniformLocation(box,'k');
+function draw(x,y,w,h,z){gl.uniform4f(ur,x,y,w,h);gl.uniform1f(uz,z);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);}
+var D=gl.getExtension('WEBGL_depth_texture');say('WEBGL_depth_texture '+(D?'offered':'not offered'));
+if(D)[['16 bit',gl.DEPTH_COMPONENT,gl.UNSIGNED_SHORT,gl.DEPTH_ATTACHMENT],['32 bit',gl.DEPTH_COMPONENT,gl.UNSIGNED_INT,gl.DEPTH_ATTACHMENT],['24 bit and stencil',gl.DEPTH_STENCIL,D.UNSIGNED_INT_24_8_WEBGL,gl.DEPTH_STENCIL_ATTACHMENT]].forEach(function(k){[256,1024].forEach(function(S){
+ function T(i,f,t){var x=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,x);gl.texImage2D(gl.TEXTURE_2D,0,i,S,S,0,f,t,null);[gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER].forEach(function(p){gl.texParameteri(gl.TEXTURE_2D,p,gl.NEAREST);});gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);return x;}
+ var F=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,F);var c=T(gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE),d=T(k[1],k[1],k[2]);
+ gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,c,0);gl.framebufferTexture2D(gl.FRAMEBUFFER,k[3],gl.TEXTURE_2D,d,0);
+ var st=gl.checkFramebufferStatus(gl.FRAMEBUFFER);if(st!=gl.FRAMEBUFFER_COMPLETE){say(k[0]+' '+S+': NOT COMPLETE '+st);return;}
+ var bad=0,px=new Uint8Array(4),first='';
+ for(var n=0;n<3;n++){gl.bindFramebuffer(gl.FRAMEBUFFER,F);gl.bindTexture(gl.TEXTURE_2D,null);gl.viewport(0,0,S,S);gl.enable(gl.DEPTH_TEST);gl.clearDepth(1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.useProgram(box);gl.uniform4f(uk,1,0,0,1);
+  var z=[-.8+n*.1,-.2+n*.1,.4+n*.1];draw(-1,-1,1,1,z[0]);draw(0,-1,1,1,z[1]);draw(-1,0,1,1,z[2]);draw(-1,-1,1,1,.9);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.disable(gl.DEPTH_TEST);gl.viewport(0,0,256,256);gl.useProgram(show);gl.bindTexture(gl.TEXTURE_2D,d);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+  [[64,64,z[0]],[192,64,z[1]],[64,192,z[2]],[192,192,1]].forEach(function(q){gl.readPixels(q[0],q[1],1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);var w=Math.round((q[2]+1)/2*255);if(Math.abs(px[0]-w)>1){bad++;first=first||' (got '+px[0]+', wanted '+w+')';}});}
+ say(k[0]+' '+S+': '+(bad?'WRONG '+bad+' of 12'+first:'right')+', error '+gl.getError());});});
+var B=gl.getExtension('WEBGL_draw_buffers');say('WEBGL_draw_buffers '+(B?'offered, '+gl.getParameter(B.MAX_DRAW_BUFFERS_WEBGL)+' targets':'not offered'));
+if(B&&gl.getParameter(B.MAX_DRAW_BUFFERS_WEBGL)>=4){var mrt=P('attribute vec2 a;void main(){gl_Position=vec4(a*2.-1.,0.,1.);}','#extension GL_EXT_draw_buffers : require\nprecision mediump float;void main(){float h=gl_FragCoord.x<64.?1.:.5;gl_FragData[0]=vec4(h,0.,0.,1.);gl_FragData[1]=vec4(0.,h,0.,1.);gl_FragData[2]=vec4(0.,0.,h,1.);gl_FragData[3]=vec4(h,h,0.,1.);}');
+ [128,1024].forEach(function(S){var F=gl.createFramebuffer(),T=[],A=[];gl.bindFramebuffer(gl.FRAMEBUFFER,F);for(var i=0;i<4;i++){T[i]=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,T[i]);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,S,S,0,gl.RGBA,gl.UNSIGNED_BYTE,null);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);A[i]=B.COLOR_ATTACHMENT0_WEBGL+i;gl.framebufferTexture2D(gl.FRAMEBUFFER,A[i],gl.TEXTURE_2D,T[i],0);}
+ B.drawBuffersWEBGL(A);var st=gl.checkFramebufferStatus(gl.FRAMEBUFFER);gl.viewport(0,0,S,S);gl.disable(gl.DEPTH_TEST);gl.useProgram(mrt);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);var bad='',G=gl.createFramebuffer(),px=new Uint8Array(4);gl.bindFramebuffer(gl.FRAMEBUFFER,G);
+ for(i=0;i<4;i++){gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,T[i],0);[[20,20,255],[S-9,S-9,128]].forEach(function(q){gl.readPixels(q[0],q[1],1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);var h=q[2],w=[[h,0,0],[0,h,0],[0,0,h],[h,h,0]][i];if(w.some(function(v,j){return Math.abs(v-px[j])>1;}))bad+=' target '+i+' has '+[].slice.call(px)+';';});}
+ say('four targets at once '+S+': '+(st!=gl.FRAMEBUFFER_COMPLETE?'NOT COMPLETE '+st:bad?'WRONG'+bad:'right')+', error '+gl.getError());});gl.viewport(0,0,256,256);}
+say('ANGLE_instanced_arrays '+(gl.getExtension('ANGLE_instanced_arrays')?'offered':'not offered'));
+gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.useProgram(box);gl.uniform4f(uk,0,1,0,1);
+var run=0;function cost(){var N=2000,t=performance.now();for(var i=0;i<N;i++)draw((i%50)/25-1,(i/50|0)/20-1,.03,.04,0);var a=performance.now();gl.finish();var e=performance.now();if(run)say('2,000 draws: '+(a-t).toFixed(0)+' ms to give, '+(e-t).toFixed(0)+' ms to finish');if(++run<5)setTimeout(cost,200);else{say('finished, error '+gl.getError());document.title='finished';}}
+setTimeout(cost,300);
+</script>
