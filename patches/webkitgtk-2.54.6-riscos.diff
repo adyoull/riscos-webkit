@@ -14157,6 +14157,23 @@ index 3fa2184a..a8a0f621 100644
          // anglebug.com/42264611
          // TODO(dino): Temporarily Removing the need for GL_DEPTH_COMPONENT32_OES
          // because it is not supported on iOS.
+diff --git a/Source/ThirdParty/ANGLE/src/libANGLE/renderer/gl/DispatchTableGL_autogen.cpp b/Source/ThirdParty/ANGLE/src/libANGLE/renderer/gl/DispatchTableGL_autogen.cpp
+index 8c086756..81a8bbed 100644
+--- a/Source/ThirdParty/ANGLE/src/libANGLE/renderer/gl/DispatchTableGL_autogen.cpp
++++ b/Source/ThirdParty/ANGLE/src/libANGLE/renderer/gl/DispatchTableGL_autogen.cpp
+@@ -2081,6 +2081,12 @@ void DispatchTableGL::initProcsGLES(const gl::Version &version,
+     if (extensions.count("GL_EXT_instanced_arrays") != 0)
+     {
+         ASSIGN("glVertexAttribDivisorEXT", vertexAttribDivisor);
++#if defined(__riscos__)
++        // The extension has these two as well. They were only looked up with
++        // GL_EXT_draw_instanced, and a page's first instanced draw called address 0.
++        ASSIGN("glDrawArraysInstancedEXT", drawArraysInstanced);
++        ASSIGN("glDrawElementsInstancedEXT", drawElementsInstanced);
++#endif
+     }
+ 
+     if (extensions.count("GL_EXT_map_buffer_range") != 0)
 diff --git a/Source/ThirdParty/ANGLE/src/libANGLE/renderer/gl/egl/FunctionsEGLDL.cpp b/Source/ThirdParty/ANGLE/src/libANGLE/renderer/gl/egl/FunctionsEGLDL.cpp
 index ddf84552..6ffa4c12 100644
 --- a/Source/ThirdParty/ANGLE/src/libANGLE/renderer/gl/egl/FunctionsEGLDL.cpp
@@ -34909,7 +34926,7 @@ index 915dc5e5..52a0b99d 100644
      bool sendOutgoingHardwareBuffers();
      bool receiveIncomingHardwareBuffers();
 diff --git a/Source/WebKit/Platform/IPC/glib/ConnectionGLib.cpp b/Source/WebKit/Platform/IPC/glib/ConnectionGLib.cpp
-index d5b3cce6..bfb7bac2 100644
+index d5b3cce6..9fec033f 100644
 --- a/Source/WebKit/Platform/IPC/glib/ConnectionGLib.cpp
 +++ b/Source/WebKit/Platform/IPC/glib/ConnectionGLib.cpp
 @@ -24,6 +24,8 @@
@@ -34962,7 +34979,7 @@ index d5b3cce6..bfb7bac2 100644
  namespace IPC {
  
  static constexpr size_t s_messageMaxSize = 4096;
-@@ -84,14 +120,576 @@ public:
+@@ -84,14 +120,581 @@ public:
      void setType(Type type) { m_type = type; }
  #endif // OS(ANDROID)
  
@@ -35362,6 +35379,7 @@ index d5b3cce6..bfb7bac2 100644
 +    }
 +
 +    size_t done = 0;
++    unsigned odd = 0;
 +    while (done < bytes.size()) {
 +        auto rest = bytes.span().subspan(done);
 +        ssize_t sent = send(fd, rest.data(), rest.size(), 0);
@@ -35373,7 +35391,11 @@ index d5b3cce6..bfb7bac2 100644
 +            continue;
 +        if (!done)
 +            return -1;
-+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
++        // (0.0.0.473) Part has gone, so the rest must. The number can be wrong
++        // (see readyReadHandler): only a socket that has gone ends it at once.
++        int sendError = errno;
++        bool gone = sendError == ECONNRESET || sendError == EPIPE || sendError == ENOTCONN || sendError == EBADF || sendError == ENOTSOCK;
++        if (sendError == EAGAIN || sendError == EWOULDBLOCK || (!gone && ++odd < 200)) {
 +            struct pollfd pollfd = { fd, POLLOUT, 0 };
 +            poll(&pollfd, 1, 100);
 +            continue;
@@ -35539,7 +35561,7 @@ index d5b3cce6..bfb7bac2 100644
  static_assert(sizeof(MessageInfo) + sizeof(AttachmentInfo) * s_attachmentMaxAmount <= s_messageMaxSize, "s_messageMaxSize is too small.");
  
  void Connection::platformInitialize(Identifier&& identifier)
-@@ -112,6 +710,12 @@ void Connection::platformInitialize(Identifier&& identifier)
+@@ -112,6 +715,12 @@ void Connection::platformInitialize(Identifier&& identifier)
  
  void Connection::platformInvalidate()
  {
@@ -35552,7 +35574,7 @@ index d5b3cce6..bfb7bac2 100644
      GUniqueOutPtr<GError> error;
      g_socket_close(m_socket.get(), &error.outPtr());
      if (error)
-@@ -214,6 +818,15 @@ std::unique_ptr<Decoder> Connection::createMessageDecoder()
+@@ -214,6 +823,15 @@ std::unique_ptr<Decoder> Connection::createMessageDecoder()
                  ASSERT_NOT_REACHED();
                  return nullptr;
              }
@@ -35568,7 +35590,7 @@ index d5b3cce6..bfb7bac2 100644
              attachments[attachmentIndex] = WTF::move(m_fileDescriptors[fdIndex++]);
          }
  #endif
-@@ -234,6 +847,18 @@ std::unique_ptr<Decoder> Connection::createMessageDecoder()
+@@ -234,6 +852,18 @@ std::unique_ptr<Decoder> Connection::createMessageDecoder()
          ASSERT_NOT_REACHED();
          return nullptr;
      }
@@ -35587,7 +35609,7 @@ index d5b3cce6..bfb7bac2 100644
      auto handle = WebCore::SharedMemory::Handle { WTF::move(m_fileDescriptors[fdIndex]), messageInfo.bodySize() };
      auto messageBody = WebCore::SharedMemory::map(WTF::move(handle), WebCore::SharedMemory::Protection::ReadOnly);
      if (!messageBody) {
-@@ -244,6 +869,73 @@ std::unique_ptr<Decoder> Connection::createMessageDecoder()
+@@ -244,6 +874,76 @@ std::unique_ptr<Decoder> Connection::createMessageDecoder()
      return Decoder::create(messageBody->mutableSpan().first(messageInfo.bodySize()), WTF::move(attachments));
  }
  
@@ -35614,6 +35636,8 @@ index d5b3cce6..bfb7bac2 100644
 +    return sizeof(MessageInfo) + messageInfo.attachmentCount() * sizeof(AttachmentInfo) + (messageInfo.isBodyOutOfLine() ? 0 : messageInfo.bodySize());
 +}
 +
++static std::atomic<unsigned> riscosOddInARow; // see readyReadHandler
++
 +static ssize_t riscosReadMessage(GSocket* socket, Vector<uint8_t>& stream, Vector<uint8_t>& buffer, GCancellable* cancellable, GError** error)
 +{
 +    while (true) {
@@ -35633,6 +35657,7 @@ index d5b3cce6..bfb7bac2 100644
 +        gssize bytesRead = g_socket_receive(socket, reinterpret_cast<gchar*>(chunk), sizeof(chunk), cancellable, error);
 +        if (bytesRead <= 0)
 +            return bytesRead;
++        riscosOddInARow = 0;
 +        stream.append(std::span<const uint8_t> { chunk, static_cast<size_t>(bytesRead) });
 +        WebKit::riscosTrace("socket-read");
 +        WebKit::riscosNoteActivity(); // more is likely (RISCOSWimp.h)
@@ -35661,7 +35686,7 @@ index d5b3cce6..bfb7bac2 100644
  IGNORE_CLANG_WARNINGS_BEGIN("unsafe-buffer-usage")
  static ssize_t readBytesFromSocket(GSocket* socket, Vector<uint8_t>& buffer, Vector<UnixFileDescriptor>& fileDescriptors, GCancellable* cancellable, GError** error)
  {
-@@ -302,10 +994,38 @@ void Connection::readyReadHandler()
+@@ -302,10 +1002,37 @@ void Connection::readyReadHandler()
          m_fileDescriptors.shrink(0);
  
          GUniqueOutPtr<GError> error;
@@ -35676,23 +35701,22 @@ index d5b3cce6..bfb7bac2 100644
              if (g_error_matches(error.get(), G_IO_ERROR, G_IO_ERROR_WOULD_BLOCK))
                  return;
 +#if OS(RISCOS)
-+            // A failed read with errno 0 ("Success"): seen on a stage-2 web
-+            // task, where the main thread is on an MWC worker core (UnixLib
-+            // asked, 2026-12-03). Nothing has been read, so it is taken as
-+            // "nothing to read yet", as EWOULDBLOCK would be.
-+            if (error && error->domain == G_IO_ERROR && error->code == G_IO_ERROR_FAILED && strstr(error->message, "Success")) {
-+                static unsigned riscosErrnoZero;
-+                if (!riscosErrnoZero++ || !(riscosErrnoZero & 1023))
-+                    fprintf(stderr, "IPC: reading socket %d failed with errno 0 (%u times, on %s thread %p): taken as nothing to read yet\n", g_socket_get_fd(m_socket.get()), riscosErrnoZero, isMainThread() ? "the main" : "a", reinterpret_cast<void*>(pthread_self()));
-+                return;
-+            }
-+            // (0.0.0.403) "Device busy" too: no socket read gives that (it was
-+            // left by an earlier call), and a page task ended for it on the
-+            // ARMX6. If the connection really has gone, the next read says so.
-+            if (g_error_matches(error.get(), G_IO_ERROR, G_IO_ERROR_BUSY)) {
-+                static unsigned riscosBusy;
-+                if (!riscosBusy++ || !(riscosBusy & 1023))
-+                    fprintf(stderr, "IPC: reading socket %d said %s (%u times): taken as nothing to read yet\n", g_socket_get_fd(m_socket.get()), error->message, riscosBusy);
++            // The number of a failed SWI's error can be wrong on an MWC worker
++            // core: the error block belongs to core 0, which can have had another
++            // error before the worker reads it. "Success", "Device busy" and "No
++            // such file or directory" have been seen for what was EWOULDBLOCK, and
++            // a page ended for each. So only an error that a socket which has gone
++            // can give counts at once; any other is taken as "nothing to read yet",
++            // up to 200 in a row (0.0.0.473). If it has gone, the next read says so.
++            static std::atomic<unsigned> riscosOddErrors;
++            bool riscosGone = !error || error->domain != G_IO_ERROR
++                || error->code == G_IO_ERROR_CONNECTION_CLOSED || error->code == G_IO_ERROR_CANCELLED
++                || error->code == G_IO_ERROR_NOT_CONNECTED || error->code == G_IO_ERROR_INVALID_DATA
++                || error->code == G_IO_ERROR_CLOSED || strstr(error->message, "Bad file") || strstr(error->message, "ocket operation");
++            if (!riscosGone && ++riscosOddInARow < 200) {
++                unsigned count = ++riscosOddErrors;
++                if (count < 20 || !(count & 1023))
++                    fprintf(stderr, "IPC: reading socket %d said %s (code %d, %u times, on %s thread): taken as nothing to read yet\n", g_socket_get_fd(m_socket.get()), error->message, error->code, count, isMainThread() ? "the main" : "another");
 +                return;
 +            }
 +            fprintf(stderr, "IPC: reading socket %d: %s (code %d)%s\n", g_socket_get_fd(m_socket.get()), error ? error->message : "?", error ? error->code : 0, m_isConnected ? "" : " (not connected yet)");
@@ -35700,7 +35724,7 @@ index d5b3cce6..bfb7bac2 100644
  
              if (g_error_matches(error.get(), G_IO_ERROR, G_IO_ERROR_CONNECTION_CLOSED) || g_error_matches(error.get(), G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
                  connectionDidClose();
-@@ -320,6 +1040,9 @@ void Connection::readyReadHandler()
+@@ -320,6 +1047,9 @@ void Connection::readyReadHandler()
          }
  
          if (!bytesRead) {
@@ -35710,7 +35734,7 @@ index d5b3cce6..bfb7bac2 100644
              connectionDidClose();
              return;
          }
-@@ -336,9 +1059,12 @@ void Connection::readyReadHandler()
+@@ -336,9 +1066,12 @@ void Connection::readyReadHandler()
          }
  #endif // OS(ANDROID)
  
@@ -35725,7 +35749,7 @@ index d5b3cce6..bfb7bac2 100644
              connectionDidClose();
      }
  }
-@@ -395,10 +1121,22 @@ bool Connection::sendOutgoingMessage(UniqueRef<Encoder>&& encoder)
+@@ -395,10 +1128,22 @@ bool Connection::sendOutgoingMessage(UniqueRef<Encoder>&& encoder)
  
      size_t messageSizeWithBodyInline = sizeof(MessageInfo) + (outputMessage.attachments().size() * sizeof(AttachmentInfo)) + outputMessage.bodySize();
      if (messageSizeWithBodyInline > s_messageMaxSize && outputMessage.bodySize()) {
@@ -35749,7 +35773,7 @@ index d5b3cce6..bfb7bac2 100644
      return sendOutputMessage(WTF::move(outputMessage));
  }
  
-@@ -413,6 +1151,63 @@ bool Connection::sendOutputMessage(UnixMessage&& outputMessage)
+@@ -413,6 +1158,70 @@ bool Connection::sendOutputMessage(UnixMessage&& outputMessage)
  
      auto& messageInfo = outputMessage.messageInfo();
      const auto& attachments = outputMessage.attachments();
@@ -35776,9 +35800,16 @@ index d5b3cce6..bfb7bac2 100644
 +
 +        int fd = g_socket_get_fd(m_socket.get());
 +        while (riscosSendMessage(fd, &message) == -1) {
-+            if (errno == EINTR)
++            int sendError = errno;
++            if (sendError == EINTR)
 +                continue;
-+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
++            // (0.0.0.473) As for reading: a wrong error number for "no room" lost
++            // the message. Only what a socket that has gone, or a message that can
++            // never go, gives is final; the monitor below says when to try again.
++            bool sendFinal = sendError == ECONNRESET || sendError == EPIPE || sendError == ENOTCONN || sendError == EBADF || sendError == ENOTSOCK || sendError == EMSGSIZE || sendError == EFAULT || sendError == EINVAL;
++            if (!sendFinal && sendError != EAGAIN && sendError != EWOULDBLOCK)
++                fprintf(stderr, "IPC: writing socket %d said %s: taken as no room yet\n", fd, safeStrerror(sendError).data());
++            if (!sendFinal) {
 +                // Nothing went: send it whole when there's room.
 +                m_hasPendingOutputMessage = true;
 +                m_writeSocketMonitor.start(m_socket.get(), G_IO_OUT, m_connectionQueue->runLoop(), m_cancellable.get(), [this, protectedThis = Ref { *this }, message = WTF::move(outputMessage)] (GIOCondition condition) mutable -> gboolean {
@@ -35796,12 +35827,12 @@ index d5b3cce6..bfb7bac2 100644
 +                });
 +                return false;
 +            }
-+            if (errno == ECONNRESET || errno == EPIPE) {
++            if (sendError == ECONNRESET || sendError == EPIPE) {
 +                connectionDidClose();
 +                return false;
 +            }
 +            if (m_isConnected)
-+                WTFLogAlways("Error sending IPC message: %s", safeStrerror(errno).data());
++                WTFLogAlways("Error sending IPC message: %s", safeStrerror(sendError).data());
 +            return false;
 +        }
 +        WebKit::riscosNoteActivity(); // an answer is likely: don't sleep in the Wimp (RISCOSWimp.h)
