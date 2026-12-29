@@ -141,6 +141,8 @@ riscos-mesa's !MesaLibs 20.3.5-26 or later in !Boot.Resources (from
 !MesaLibs shares one copy). With !RISC3D and a GPU driver (V3DRender on
 a Pi 4; EtnaRender 0.17 and !MesaLibs 20.3.5-29 on an i.MX6), pages that
 use layers are put together by the GPU; otherwise in software.
+3D in pages (WebGL) needs the GPU driver: WebGL 1 and 2 on a Pi 4, WebGL 1
+on an i.MX6, best there with !MesaLibs 20.3.5-39 or later.
 Video is decoded by the hardware where there is a decoder: the Pi's
 VideoCore (H.264) and HEVC block, and the i.MX6's VPU (H.264, with
 !VPUFirmware from the Reel package); otherwise on the ARM.

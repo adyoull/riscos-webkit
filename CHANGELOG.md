@@ -8,6 +8,15 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 29 December 2026
 
+- **0.0.0.473** A page could end by itself ("This page stopped working") when a read of its
+  connection gave a wrong error number: seen once, on the i.MX6. Only errors of a connection
+  that has gone end it now, and a message that couldn't be sent for such an error is sent
+  again. The wrong numbers probably come from MWC (reported).
+- **0.0.0.472** WebGL 1 on the i.MX6: instancing (`ANGLE_instanced_arrays`: many copies in
+  one call), with riscos-mesa 20.3.5-40 or later, whose driver repeats the draw. ANGLE
+  didn't look up the draw calls there, and the page stopped at the first. Also
+  `EXT_shader_texture_lod`, from the same Mesa. New test page: `Test.glinst`. The WebGL
+  Aquarium has its textures with riscos-mesa 20.3.5-39.
 - **0.0.0.471** WebGL 1 on the i.MX6: `WEBGL_draw_buffers` has the GPU's four targets.
   ANGLE took one for granted with OpenGL ES 2, so the extension was offered and useless.
 - **0.0.0.470**
@@ -38,9 +47,9 @@ so on) are in riscos-unixlib-web's changelog.
 - **0.0.0.464 WebGL:** 3D in pages, drawn by the GPU. WebKit's ANGLE is built for RISC OS
   and uses riscos-mesa's OpenGL ES. WebGL 1 and 2 on the Pi 4; WebGL 1 on the i.MX6,
   whose GPU has no more. Only with a GPU driver; `*Set Strada$WebGL off` before starting
-  turns it off. The code is 4 MB bigger. Known fault: on the i.MX6 the
-  WebGL Aquarium is drawn without its textures: they don't fit in the 256 MB EtnaRender
-  sets aside, as Mesa's driver stores a texture with mipmaps about 3½ times.
+  turns it off. The code is 4 MB bigger. On the i.MX6 the WebGL
+  Aquarium needs riscos-mesa 20.3.5-39 for its textures: before, Mesa's driver stored a
+  texture with mipmaps about 3½ times, and they didn't fit in EtnaRender's 256 MB.
 - **0.0.0.463** UnixLib 5.0.3.22-rc1-web91: riscos-unixlib's own fix for `select` (0.0.0.462)
   in place of ours, and sockets that were duplicated, or whose copy another program
   started by Strada closed, are waited for properly.
