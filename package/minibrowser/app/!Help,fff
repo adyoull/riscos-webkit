@@ -8,8 +8,9 @@ riscos-gtk. A native RISC OS front end is to come.
 There is a User Guide with pictures: the toolbar's menu > User guide
 (the file is Guide.index/html in !Strada).
 
-Double-click !Strada. Without a page to open, it opens a test page from
-inside the application (or the tabs open when it last quit). The browser
+Double-click !Strada. Without a page to open, it opens its home page
+(or the tabs open when it last quit). Choices can set any other page. The
+test page is Test.index. The browser
 starts two more tasks, which the Task Manager lists as "WebKit web
 content" and "WebKit network": they are parts of the browser and end with
 it.
@@ -91,6 +92,14 @@ In this build:
    tabs opens a new tab; the cross on a tab closes it.
  - Save page (F3) saves the page's HTML; Save as text (Ctrl-F3) its words.
    Both use a Save box: drag the icon to a directory display.
+ - Print (Print Scrn) prints the page with the printer set up in !Printers,
+   from RISC OS's own Print box. Print preview, in the toolbar's menu,
+   shows the pages first. A page's background colours and pictures aren't
+   printed: *Set Strada$PrintBackgrounds on before starting prints them.
+ - A link to a PDF file opens it in Folio, if the Filer has seen it, or
+   else in the program that runs PDF files. Without one, or with *Set
+   Strada$PDF save, Strada asks where to save it. *Set Strada$PDF system
+   uses the other program even with Folio there.
  - Drop a web page (HTML), text, picture, URI or URL file on Strada's
    window or its icon bar icon to show it.
  - View source (F8) opens the page's HTML in your text editor.

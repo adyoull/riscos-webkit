@@ -1,0 +1,23 @@
+--- a/gdk/riscos/gdkprint-riscos.c
++++ b/gdk/riscos/gdkprint-riscos.c
+@@ -790,12 +790,18 @@
+               bottom = MIN (h, bottom);
+               if (right <= left)
+                 continue;
+-              for (y = top / step * step; y < bottom; y += strip)
++              /* only the area's own rows: the sprite is plotted over the
++                 vectors, its white too, and a whole strip wiped out what
++                 is printed under a picture (its caption, say). Strips
++                 overlap by two rows, as their places are rounded. */
++              for (y = top; y < bottom; y += MAX (1, strip - 2))
+                 {
+                   if ((e = plot_strip (page, dpi, rect[3], left, right - left, y,
+-                                       MIN (strip, h - y), &clip)) != NULL)
++                                       MIN (strip, bottom - y), &clip)) != NULL)
+                     goto fail;
+                   plotted++;
++                  if (y + strip >= bottom)
++                    break;
+                 }
+             }
+         }

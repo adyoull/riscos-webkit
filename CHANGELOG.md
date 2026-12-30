@@ -8,6 +8,22 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 30 December 2026
 
+- **0.0.0.477** A download shows only in the window it came from; with two windows open, both
+  showed it. A link to a file that asks for a new window no longer leaves an empty one.
+- **0.0.0.476** Printing, after the first test to a PDF file: the words just under a picture
+  are no longer wiped out (riscos-gtk's fault, `patches/riscos-gtk-print-strips.diff`), and
+  text set in columns prints in one column, as WebKit cut its lines in half at a page's end.
+  - A PDF link opens in Folio, if the Filer has seen it, rather than in whichever program runs
+    PDF files (`Strada$PDF system` or `save` change that).
+  - The address field is empty on the home page, ready for typing.
+- **0.0.0.475** Printing works: RISC OS's Print box, !Printers and its drivers, as every
+  riscos-gtk program prints, with a **Print preview**. Text, lines and solid shapes go to the
+  printer as outlines, pictures and see-through parts at up to 300 dots an inch. Before, a
+  Unix print dialogue came up with no printers in it. Page backgrounds aren't printed unless
+  `Strada$PrintBackgrounds` is on.
+  - A link to a PDF file opens it in the computer's PDF program.
+  - A new home page, in place of the test page, which searches with the engine set in
+    Choices. A home page of your own is kept.
 - **0.0.0.474** With a task for each tab (the Pi 4), a tab asks for 32 MB of graphics memory
   as it starts, not 64. On a Pi 4 with four tabs that left about 65 MB more free, and
   opening a tab held the desktop for up to half a second, not 3 to 5. Scrolling is as before.

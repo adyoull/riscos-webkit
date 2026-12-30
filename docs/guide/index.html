@@ -197,7 +197,9 @@ pre code { background:none; padding:0; }
 <p>Click the star to bookmark the page you're on (<kbd>Ctrl</kbd>+<kbd>F6</kbd> does the same). Your bookmarks are in the menu's <b>Bookmarks</b>, and together on one page, the <b>Hotlist</b>: press <kbd>F6</kbd>.</p>
 <h4>History</h4>
 <p><kbd>F7</kbd> lists the pages you've visited, newest first. The menu's <b>History</b> has the last few. To forget them all, choose <b>Clear history</b> there, or in Choices under Privacy. Your bookmarks are kept.</p>
-<div class="box tip"><b class="label">TIP</b>The Hotlist makes a good home page. Open it, then in Choices, General, click <b>Use current page</b>.</div>
+<h4>The home page</h4>
+<p>Strada opens at its own home page: the time, a search box and links to your sites. <b>Settings</b> on it changes the background, the clock and the sites. The search box uses the search engine set in Choices.</p>
+<div class="box tip"><b class="label">TIP</b>Any page can be your home page: open it, then in Choices, General, click <b>Use current page</b>. The Hotlist makes a good one.</div>
 
 <h3 class="chapter" id="ch7"><span>7</span> Finding and zooming</h3>
 <h4>Finding words in a page</h4>
@@ -220,7 +222,9 @@ pre code { background:none; padding:0; }
 </table>
 <p>While a file downloads, a bar at the top of the window shows how far it's got. When it's done, a button on it opens the directory. The file is given the right RISC OS type.</p>
 <h4>Printing</h4>
-<p><kbd>Print Scrn</kbd>, or <b>Print...</b> in the menu, prints the page through the printer set up in !Printers.</p>
+<p><kbd>Print Scrn</kbd>, or <b>Print...</b> in the menu, prints the page through the printer set up in !Printers, from the RISC OS Print box. <b>Print preview...</b> in the menu shows the pages first. Background colours and pictures are left out.</p>
+<h4>PDF files</h4>
+<p>A link to a PDF file opens it in Folio, if the Filer has seen Folio, or else in the program that runs PDF files on your computer. If there is none, Strada asks where to save it. (<code>*Set Strada$PDF system</code> uses the other program even with Folio there; <code>*Set Strada$PDF save</code> always asks.)</p>
 <h4>Seeing how a page is made</h4>
 <p><kbd>F8</kbd> opens the page's HTML in your text editor.</p>
 
@@ -446,7 +450,7 @@ pre code { background:none; padding:0; }
 <tr><td><code>&lt;Wimp$ScrapDir&gt;.Strada.WebKitWeb</code><i>n</i>, <code>WebKitNet</code><i>n</i></td><td>What the other tasks reported.</td></tr>
 </table>
 <h4 id="notyet">Not yet</h4>
-<p>PDF files shown in the browser (download them and open them in Folio or !PDF); copy-protected video; a microphone; your location; spell checking; browser extensions.</p>
+<p>copy-protected video; a microphone; your location; spell checking; browser extensions.</p>
 <p class="small">Strada is built on WebKitGTK, whose parts are under the GNU LGPL and BSD licences; the <code>Licences</code> folder in !Strada has the licences of everything in it. The RISC OS port: Copyright &copy; 2026, Andrew Youll. The port was written with Anthropic&rsquo;s Claude as an AI coding assistant; Andrew Youll directs the work and tests it. The sites shown in the pictures belong to their owners. <i>Big Buck Bunny</i> is &copy; Blender Foundation, www.bigbuckbunny.org, under the Creative Commons Attribution licence; Wikipedia&rsquo;s text is under Creative Commons Attribution-ShareAlike.</p>
 
 </main>

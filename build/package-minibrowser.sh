@@ -129,6 +129,10 @@ cp package/minibrowser/Test/* "$A/Test/"
 for f in "$A"/Test/*; do mv "$f" "$f,faf"; done
 mv "$A/Test/style.css,faf" "$A/Test/style.css,f79"
 mv "$A/Test/tests.js,faf" "$A/Test/tests.js,f81"
+# the home page (it links to ../Guide)
+mkdir -p "$A/Home"
+cp package/minibrowser/Home/index.html "$A/Home/index.html,faf"
+cp package/minibrowser/Home/Licence "$A/Home/Licence,fff"
 # The User Guide (docs/guide): opened by the toolbar menu's "User guide"
 if [ -f docs/guide/index.html ]; then
   mkdir -p "$A/Guide/images"
