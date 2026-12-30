@@ -8,6 +8,9 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 30 December 2026
 
+- **0.0.0.478** A link that asks for a new window opens in a new tab, as in other browsers (a
+  script's own window is still a window). Folder listings show each file's date, where they
+  said "(NULL)". Printing no longer leaves a gap in a table on the screen. UnixLib 5.0.3.22 final (web93), the same code as rc2.
 - **0.0.0.477** A download shows only in the window it came from; with two windows open, both
   showed it. A link to a file that asks for a new window no longer leaves an empty one.
 - **0.0.0.476** Printing, after the first test to a PDF file: the words just under a picture

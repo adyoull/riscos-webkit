@@ -214,8 +214,8 @@ Mbed TLS (https connections): Apache 2.0 (MbedTLS).
 DejaVu Sans (fonts): the DejaVu/Bitstream Vera licence (fonts.Licence).
 Noto Color Emoji (fonts): SIL Open Font License 1.1 (Emoji).
 
-The LGPL libraries are linked statically. The source and the build
-scripts to relink are available from the author on request.
+The LGPL libraries are linked statically. The source, with the scripts to
+build and relink it, is at https://github.com/adyoull/riscos-webkit
 EOT
 if [ "${MEDIA:-0}" = 1 ]; then
   mkdir -p "$A/Licences/Media"
@@ -227,7 +227,8 @@ if [ "${MEDIA:-0}" = 1 ]; then
 Video and sound (riscos-ffmpeg's reelcore, FFmpeg, x264, LAME, dav1d, Opus,
   Ogg, Vorbis, the VideoCore and HEVC decoders): see Licences.Media. Some
   of these are GPL 2 (GPLv2), so this MiniBrowser as a whole is under the
-  GPL 2; the source is available from the author on request.
+  GPL 2 or later (Mbed TLS then under its GPL option). The source is at
+  https://github.com/adyoull/riscos-webkit
 EOT
 fi
 
@@ -246,7 +247,7 @@ WebRTC (RTCPeerConnection, data channels, calls): libdatachannel and libjuice
   (MPL 2.0), usrsctp and libSRTP (BSD), plog (MIT), Mbed TLS (Apache 2.0):
   see Licences.WebRTC. libdatachannel's and libjuice's files changed for
   RISC OS are in riscos-webkit's patches/libdatachannel-riscos.diff; their
-  source, as the MPL 2.0 asks, is available from the author on request.
+  source, as the MPL 2.0 asks, is at https://github.com/adyoull/riscos-webkit
   Calls' pictures are encoded by x264 (GPL 2) and decoded by FFmpeg, as in
   Licences.Media.
 EOT

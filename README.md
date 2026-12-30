@@ -8,7 +8,7 @@
 Strada is a web browser for RISC OS: WebKit, the engine Safari uses, ported to
 32-bit ARM RISC OS 5 with its JavaScript compilers.
 
-**Strada is built from WebKitGTK 2.54.6 now** (0.0.0.477, 30 Dec 2026).
+**Strada is built from WebKitGTK 2.54.6 now** (0.0.0.478, 30 Dec 2026).
 
 **Work in progress.** There has been no release yet, and this repository is
 private. AI (Anthropic's Claude) has been used as a coding assistant on this
@@ -38,6 +38,7 @@ port.
   inspector, and an advert and tracker blocker.
 - **WebGL (0.0.0.464):** 3D in pages, drawn by the GPU: WebGL 1 and 2 on a Pi 4,
   WebGL 1 on an i.MX6. It needs a GPU driver. `*Set Strada$WebGL off` turns it off.
+- **Printing:** through !Printers, with a print preview.
 - **Safety:** certificates are checked (TLS 1.2 and 1.3, Mbed TLS), with HTTP/2 and Brotli. The padlock
   shows a site's certificate, cookies and permissions. Extra security turns the
   compilers off for a site. A guard keeps the page's task from your files,
@@ -45,8 +46,9 @@ port.
   walls between programs.
 
 **Not yet:** copy-protected (DRM) video, VP9, AV1 and WebM from streaming
-sites, HTTP/3, PDF files in the browser, a microphone, location, spell checking,
-extensions, and a front end that isn't GTK.
+sites, HTTP/3, PDF files inside a page (a link to one opens it in Folio, or your PDF
+program), a microphone, location, spell checking, extensions, and a front end that
+isn't GTK.
 
 ## The JITs: 64-bit code converted to 32-bit ARM
 
@@ -86,20 +88,20 @@ ARMX6 (i.MX6). It also runs on RISC OS on Linux, with less testing so far.
 | **For sound** | SharedSound, StreamManager and SharedSoundBuffer |
 | **For hardware video** | VideoOverlay on a Pi; `!VPUFirmware`, from the Reel package, on an ARMX6 |
 
-### Known limit: about three busy tabs
+### Known limit: several busy tabs
 
-Tabs share one page task, and every program shares the machine's 4 GB of
-addresses, which run out before the memory does. In testing (0.0.0.392, 25 Dec
-2026) with Wikipedia, the BBC, the Guardian and a YouTube video open at once:
+Every program shares the machine's 4 GB of addresses, and pages such as YouTube
+use a good deal of memory.
 
-- **ARMX6:** all four tabs worked, in one run.
-- **Raspberry Pi 4:** all four worked in one run of two. In the other the page
-  task ran out of addresses as YouTube loaded, and all four tabs stopped. The
-  browser itself carried on, and **Try again** on each tab loads its page again.
+- **Raspberry Pi 4, with MWC:** each tab has a task and memory of its own. Four
+  busy tabs (the Guardian, the BBC, Wikipedia and YouTube) worked in December's
+  tests. When memory runs low, the tab looked at longest ago is put to sleep, and
+  loads again when it's looked at.
+- **ARMX6, or without MWC:** the tabs share one page task, so if it fails they all
+  stop. The browser itself carries on, and **Try again** on each tab loads its
+  page again. Two or three busy tabs at a time is best.
 
-So keep to two or three busy pages, and close other large programs before a video.
-Giving each tab a task and memory of its own is being tried: see
-[how Strada works](docs/HOW-STRADA-WORKS.md).
+See [how Strada works](docs/HOW-STRADA-WORKS.md).
 
 ## How fast it is
 
