@@ -165,7 +165,7 @@ if [ -n "$EMOJI_FONT" ]; then
   cp "$EMOJI_FONT" "$A/fonts/NotoColorEmoji.ttf"
   cp package/minibrowser/fonts/NotoColorEmoji-Licence "$A/Licences/Emoji,fff"
 fi
-"$D/mkfontsconf.sh" "/<Strada\$Dir>/fonts" "/<Wimp\$ScrapDir>/MiniBrowser/fontcache" |
+"$D/mkfontsconf.sh" "/<Strada\$Dir>/fonts" "/<Wimp\$ScrapDir>/Strada/fontcache" |
   if [ -n "$EMOJI_FONT" ]; then
     sed 's|^  <config>|  <alias><family>emoji</family><prefer><family>Noto Color Emoji</family></prefer></alias>\
   <config>|'

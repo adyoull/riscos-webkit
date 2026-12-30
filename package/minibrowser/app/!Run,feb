@@ -64,8 +64,11 @@ Unset Strada$SSB
 | 0.0.0.17).
 RMEnsure AcornSSL 0 IfThere System:Modules.Network.URL.AcornSSL Then RMLoad System:Modules.Network.URL.AcornSSL
 | The Log, each process's output and the font cache go in the scrap directory
-CDir <Wimp$ScrapDir>.MiniBrowser
-CDir <Wimp$ScrapDir>.MiniBrowser.fontcache
+CDir <Wimp$ScrapDir>.Strada
+| (to 0.0.0.473 they were in <Wimp$ScrapDir>.MiniBrowser: the caches move)
+IfThere <Wimp$ScrapDir>.MiniBrowser.cache Then X Rename <Wimp$ScrapDir>.MiniBrowser.cache <Wimp$ScrapDir>.Strada.cache
+IfThere <Wimp$ScrapDir>.MiniBrowser.fontcache Then X Rename <Wimp$ScrapDir>.MiniBrowser.fontcache <Wimp$ScrapDir>.Strada.fontcache
+CDir <Wimp$ScrapDir>.Strada.fontcache
 | The JIT is on, except on RISC OS on Linux with NativeSupport before
 | 0.30: those patch code a program has just written as if it were ARM
 | code, and the JIT's code is Thumb-2 (links did nothing, or the desktop

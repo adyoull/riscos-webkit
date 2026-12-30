@@ -117,7 +117,7 @@ def engine(t):
     d = D(1120, 806, "What's inside Strada", "Layers of the program: front end, WebKit, WebCore and JavaScriptCore, libraries, UnixLib, modules, RISC OS.", t)
     d.o.append(f'<rect x="16" y="62" width="1088" height="528" rx="12" fill="none" stroke="{t["offL"]}" stroke-width="2" stroke-dasharray="7 5"/>')
     d.text(30, 86, "One program, linked whole: Code, 132 MB. WebKit is Thumb-2 code; the libraries under it are ARM code", 14, False, "soft")
-    d.box(28, 98, 1064, 66, "teal", "Front end: WebKit's MiniBrowser, much extended", ["Tabs, Choices, passwords, blocker, Hotlist, Save boxes, inspector, captions over video"])
+    d.box(28, 98, 1064, 66, "teal", "Front end: StradaUI", ["Tabs, Choices, passwords, blocker, Hotlist, Save boxes, inspector, captions over video"])
     d.box(28, 176, 1064, 66, "blue", "WebKit", ["The three tasks and the messages between them, the network side, the guard, sharing of pictures"])
     d.box(28, 254, 660, 134, "blue", "WebCore", ["- HTML and SVG parsing, DOM, CSS, layout, text shaping", "- Painting, layers and the Skia compositor", "- Media: MSE, Web Audio, WebRTC, canvas", "- Fetch, storage, Web Workers"])
     d.box(700, 254, 392, 134, "orange", "JavaScriptCore", ["- LLInt, Baseline and DFG JITs", "- Yarr, WebAssembly BBQ", "- Garbage collector, web inspector's debugger"])

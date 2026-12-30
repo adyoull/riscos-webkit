@@ -6,6 +6,14 @@ gives no number, the change is under its date. [docs/HISTORY.md](docs/HISTORY.md
 has the same work by subject, in more detail. UnixLib's own changes ("web85" and
 so on) are in riscos-unixlib-web's changelog.
 
+## 30 December 2026
+
+- **0.0.0.474** With a task for each tab (the Pi 4), a tab asks for 32 MB of graphics memory
+  as it starts, not 64. On a Pi 4 with four tabs that left about 65 MB more free, and
+  opening a tab held the desktop for up to half a second, not 3 to 5. Scrolling is as before.
+  The logs and the cache are in `<Wimp$ScrapDir>.Strada` (`Log`, `WebKitWeb<n>`,
+  `WebKitNet<n>`), no longer in `MiniBrowser` and loose beside it; !Run moves the cache.
+
 ## 29 December 2026
 
 - **0.0.0.473** A page could end by itself ("This page stopped working") when a read of its

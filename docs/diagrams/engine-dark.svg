@@ -6,7 +6,7 @@
 <rect x="16" y="62" width="1088" height="528" rx="12" fill="none" stroke="#5d6c7c" stroke-width="2" stroke-dasharray="7 5"/>
 <text x="30" y="86" font-size="14" fill="#b4c2d0" text-anchor="start">One program, linked whole: Code, 132 MB. WebKit is Thumb-2 code; the libraries under it are ARM code</text>
 <rect x="28" y="98" width="1064" height="66" rx="8" fill="#123b42" stroke="#39c6c0" stroke-width="2"/>
-<text x="42" y="126" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">Front end: WebKit's MiniBrowser, much extended</text>
+<text x="42" y="126" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">Front end: StradaUI</text>
 <text x="42" y="149" font-size="14" fill="#eef4fa" text-anchor="start">Tabs, Choices, passwords, blocker, Hotlist, Save boxes, inspector, captions over video</text>
 <rect x="28" y="176" width="1064" height="66" rx="8" fill="#1b2c5c" stroke="#86a4ff" stroke-width="2"/>
 <text x="42" y="204" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">WebKit</text>

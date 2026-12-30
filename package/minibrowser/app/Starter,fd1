@@ -265,7 +265,7 @@
 2440 REM OS_DynamicArea 3 lists the areas, 2 gives a name (r8), 1 removes one
 2445 REM (0.0.0.442: not one of no size: its removal was cut short, and doing
 2446 REM it again drops the area with its pages still in it, lost till a restart)
-2447 REM What was removed goes into <Wimp$ScrapDir>.StradaAreas (0.0.0.443)
+2447 REM What was removed goes into <Wimp$ScrapDir>.Strada.Areas (0.0.0.443)
 2450 LOCAL n%,nm%,k%,i%,a$,sz%,e%,v%,l%
 2455 l%=FNopennote
 2460 n%=-1:k%=0
@@ -302,7 +302,7 @@
 2560 DEF FNopennote
 2561 LOCAL ERROR
 2562 ON ERROR LOCAL =0
-2563 =OPENOUT("<Wimp$ScrapDir>.StradaAreas")
+2563 =OPENOUT("<Wimp$ScrapDir>.Strada.Areas")
 2564 :
 2565 DEF PROCclosenote(l%)
 2566 LOCAL ERROR

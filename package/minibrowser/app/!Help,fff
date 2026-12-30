@@ -78,7 +78,7 @@ In this build:
    (A call, or a camera on the network, is still done there.) That's a
    help, not a guarantee: RISC OS doesn't stop a program that has been
    taken over. *Set Strada$Guard off before starting turns it off; log
-   only notes in <Wimp$ScrapDir>.WebKitWeb... what it would refuse.
+   only notes in <Wimp$ScrapDir>.Strada.WebKitWeb... what it would refuse.
  - Menu anywhere on a page opens Strada's menu (the page's own items,
    then Bookmarks, History, Passwords, New tab, Find, Print, Choices).
    The toolbar's menu button has: New tab, New private window, Reopen
@@ -126,9 +126,9 @@ In this build:
    has memory of its own: allow a few hundred MB of free memory.
 
 If it goes wrong, these files say what happened (please send them):
- <Wimp$ScrapDir>.MiniBrowser.Log    the browser
- <Wimp$ScrapDir>.WebKitWeb...      the web content process(es)
- <Wimp$ScrapDir>.WebKitNet...      the network process
+ <Wimp$ScrapDir>.Strada.Log           the browser
+ <Wimp$ScrapDir>.Strada.WebKitWeb...  the web content process(es)
+ <Wimp$ScrapDir>.Strada.WebKitNet...  the network process
 
 Choices, bookmarks, history, saved passwords (encrypted) and the last
 session are kept in <Choices$Write>.MiniBrowser. A new browser opens at
