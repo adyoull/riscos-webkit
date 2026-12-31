@@ -8,7 +8,7 @@
 Strada is a web browser for RISC OS: WebKit, the engine Safari uses, ported to
 32-bit ARM RISC OS 5 with its JavaScript compilers.
 
-**Strada is built from WebKitGTK 2.54.6 now** (1.0.0.488, 31 Dec 2026).
+**Strada is built from WebKitGTK 2.54.6 now** (1.0.0.489, 31 Dec 2026).
 
 **Work in progress.** There has been no release yet, and this repository is
 private. AI (Anthropic's Claude) has been used as a coding assistant on this
@@ -115,9 +115,9 @@ Octane 2.0, higher is better. One run each, so allow about 5% either way.
 
 | Machine | Build | Octane |
 |---|---|---|
-| Raspberry Pi 4 | 1.0.0.485 | 5,721 |
+| Raspberry Pi 4 | 1.0.0.489 | 5,806 |
 | Raspberry Pi 4, RISC OS on Linux | 1.0.0.485 | 4,790 |
-| ARMX6 | 0.0.0.376 | 1,402 |
+| ARMX6 (852 MHz) | 1.0.0.489 | 1,283 |
 
 These are with MWC, which runs the page's scripts on a worker core by default.
 `*Set Strada$MainCore worker` or `core0`, before starting, chooses.

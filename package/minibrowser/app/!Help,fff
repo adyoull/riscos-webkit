@@ -13,7 +13,8 @@ Double-click !Strada. Without a page to open, it opens its home page
 test page is Test.index. The browser
 starts two more tasks, which the Task Manager lists as "WebKit web
 content" and "WebKit network": they are parts of the browser and end with
-it.
+it. On a Pi 4 with MWC 1.24 or later each tab has a web content task of
+its own.
 
 In this build:
  - JavaScript with WebKit's JIT (*Set Strada$NoJIT 1 turns it off).
@@ -131,7 +132,7 @@ In this build:
  - Zoom: - and + at the top of the toolbar menu (click the percentage to
    go back to 100%), or choose 50, 75, 100, 125 or 150% from Zoom to there,
    or Zoom in the page's own menu. It's remembered for each site.
- - The three tasks share one copy of the program's code (132 MB), and each
+ - The tasks share one copy of the program's code (137 MB), and each
    has memory of its own: allow a few hundred MB of free memory.
 
 If it goes wrong, these files say what happened (please send them):
@@ -149,7 +150,7 @@ from PackMan: SharedUnixLibrary (1.16 or later) and CryptRandom, and
 riscos-mesa's !MesaLibs 20.3.5-26 or later in !Boot.Resources (from
 0.0.0.102: OpenGL is no longer inside Strada; every program using
 !MesaLibs shares one copy). With !RISC3D and a GPU driver (V3DRender on
-a Pi 4; EtnaRender 0.17 and !MesaLibs 20.3.5-29 on an i.MX6), pages that
+a Pi 4; EtnaRender 0.17 and !MesaLibs 20.3.5-38 on an i.MX6), pages that
 use layers are put together by the GPU; otherwise in software.
 3D in pages (WebGL) needs the GPU driver: WebGL 1 and 2 on a Pi 4, WebGL 1
 on an i.MX6, best there with !MesaLibs 20.3.5-39 or later.

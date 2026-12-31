@@ -40880,7 +40880,7 @@ index 2e782758..66ffa683 100644
  #include <wtf/RefCounted.h>
  #include <wtf/RefPtr.h>
 diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
-index 90c12b42..090e032d 100644
+index 90c12b42..65cc50f2 100644
 --- a/Source/WebKit/UIProcess/WebPageProxy.cpp
 +++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
 @@ -1,6 +1,7 @@
@@ -40891,7 +40891,17 @@ index 90c12b42..090e032d 100644
   *
   * Redistribution and use in source and binary forms, with or without
   * modification, are permitted provided that the following conditions
-@@ -505,6 +506,23 @@
+@@ -477,6 +478,9 @@
+ 
+ #if USE(GLIB_EVENT_LOOP)
+ #include <wtf/glib/RunLoopSourcePriority.h>
++#if OS(RISCOS)
++#include <wtf/StradaVariable.h>
++#endif
+ #endif
+ 
+ #if PLATFORM(IOS_FAMILY) && ENABLE(MODEL_PROCESS)
+@@ -505,6 +509,23 @@
  
  #define WEBPAGEPROXY_RELEASE_LOG_ERROR(channel, fmt, ...) RELEASE_LOG_ERROR(channel, "%p - [pageProxyID=%" PRIu64 ", webPageID=%" PRIu64 ", PID=%i] WebPageProxy::" fmt, this, identifier().toUInt64(), m_webPageID.toUInt64(), m_legacyMainFrameProcess->processID(), ##__VA_ARGS__)
  
@@ -40915,7 +40925,7 @@ index 90c12b42..090e032d 100644
  namespace WebKit {
  
  using namespace WebCore;
-@@ -1455,6 +1473,9 @@ void WebPageProxy::launchProcess(const Site& site, ProcessLaunchReason reason)
+@@ -1455,6 +1476,9 @@ void WebPageProxy::launchProcess(const Site& site, ProcessLaunchReason reason)
  
      m_shouldReloadDueToCrashWhenVisible = false;
      m_isLockdownModeExplicitlySet = m_configuration->isLockdownModeExplicitlySet();
@@ -40925,7 +40935,105 @@ index 90c12b42..090e032d 100644
  
      Ref process = m_legacyMainFrameProcess;
      process->addExistingWebPage(*this, WebProcessProxy::BeginsUsingDataStore::Yes);
-@@ -5929,6 +5950,11 @@ void WebPageProxy::receivedNavigationActionPolicyDecision(WebProcessProxy& proce
+@@ -5093,8 +5117,59 @@ const NativeWebKeyboardEvent& WebPageProxy::firstQueuedKeyEvent() const
+     return internals().keyEventQueue.first();
+ }
+ 
++#if OS(RISCOS)
++// (1.0.0.487) Keys are sent as they come, not each when the page has answered
++// the one before. A press and a release were a turn each, and each turn waited
++// for whatever other tabs' scripts were doing in the same page task: on the
++// ARMX6, with other tabs loading, two letters of an address showed in 6 s, and
++// a click overtook the rest. *Set Strada$KeysAhead off: as upstream.
++static bool riscosKeysAhead()
++{
++    static const bool ahead = [] {
++        const char* value = strada_variable("KeysAhead");
++        return !(value && !strncasecmp(value, "off", 3));
++    }();
++    return ahead;
++}
++
++// Sends the queued keys that haven't been. Not past a mouse button that is
++// still waiting its turn (a click in a box, then letters for it), nor an input
++// method's, which cancelComposition may take back.
++void WebPageProxy::riscosSendQueuedKeys()
++{
++    auto& keys = internals().keyEventQueue;
++    auto& sent = internals().riscosKeysSent;
++    while (sent < keys.size()) {
++        bool first = true;
++        for (auto& mouse : internals().mouseEventQueue) {
++            if (!std::exchange(first, false) && mouse.type() != WebEventType::MouseMove)
++                return; // (sent on from mouseEventHandlingCompleted)
++        }
++        size_t index = 0;
++        const NativeWebKeyboardEvent* next = nullptr;
++        for (auto& key : keys) {
++            if (index++ == sent) {
++                next = &key;
++                break;
++            }
++        }
++        if (!next || (sent && next->handledByInputMethod()))
++            return;
++        ++sent;
++        auto event = *next;
++        sendKeyEvent(event);
++    }
++}
++#endif
++
+ void WebPageProxy::sendKeyEvent(const NativeWebKeyboardEvent& event)
+ {
++#if OS(RISCOS)
++    static const bool riscosLogKeys = getenv("WEBKIT_KEY_LOG");
++    auto riscosSentAt = MonotonicTime::now();
++    if (riscosLogKeys)
++        fprintf(stderr, "Key: sent at %.3f s, %u waiting\n", riscosSentAt.secondsSinceEpoch().seconds(), static_cast<unsigned>(internals().keyEventQueue.size()));
++#endif
+     RefPtr targetFrame = m_focusedFrame ? m_focusedFrame : m_mainFrame;
+     auto targetFrameID = targetFrame->frameID();
+     Ref targetProcess = targetFrame->process();
+@@ -5104,7 +5179,11 @@ void WebPageProxy::sendKeyEvent(const NativeWebKeyboardEvent& event)
+         internals().lastActivationTimestamp = MonotonicTime::now();
+         targetFrame->notifyActivated(internals().lastActivationTimestamp);
+     }
+-    sendWithAsyncReplyToProcessContainingFrame(targetFrameID, Messages::WebPage::KeyEvent(targetFrameID, event), [weakThis = WeakPtr { *this }] (IPC::Connection* connection, bool handled) mutable {
++    sendWithAsyncReplyToProcessContainingFrame(targetFrameID, Messages::WebPage::KeyEvent(targetFrameID, event), [weakThis = WeakPtr { *this }
++#if OS(RISCOS)
++        , riscosSentAt
++#endif
++    ] (IPC::Connection* connection, bool handled) mutable {
+         RefPtr protectedThis = weakThis.get();
+         if (!protectedThis || !connection)
+             return;
+@@ -5112,6 +5191,11 @@ void WebPageProxy::sendKeyEvent(const NativeWebKeyboardEvent& event)
+         if (protectedThis->internals().keyEventQueue.isEmpty())
+             return;
+ 
++#if OS(RISCOS)
++        if (riscosLogKeys)
++            fprintf(stderr, "Key: answered after %.0f ms, %u waiting\n", (MonotonicTime::now() - riscosSentAt).milliseconds(), static_cast<unsigned>(protectedThis->internals().keyEventQueue.size()));
++#endif
++
+         WebProcessProxy::fromConnection(*connection)->stopResponsivenessTimer();
+         protectedThis->keyEventHandlingCompleted(handled);
+     });
+@@ -5131,6 +5215,12 @@ bool WebPageProxy::handleKeyboardEvent(const NativeWebKeyboardEvent& event)
+ 
+     internals().keyEventQueue.append(event);
+ 
++#if OS(RISCOS)
++    if (riscosKeysAhead()) {
++        riscosSendQueuedKeys();
++        return true;
++    }
++#endif
+     // Otherwise, sent from DidReceiveEvent message handler.
+     if (internals().keyEventQueue.size() == 1) {
+         LOG(KeyHandling, " UI process: sent keyEvent from handleKeyboardEvent");
+@@ -5929,6 +6019,11 @@ void WebPageProxy::receivedNavigationActionPolicyDecision(WebProcessProxy& proce
  
      if (preferences->enhancedSecurityForceDisabled())
          enhancedSecurity = EnhancedSecurity::Disabled;
@@ -40937,7 +41045,7 @@ index 90c12b42..090e032d 100644
  
      if (shouldUseEnhancedSecurityHeuristics(preferences) && enhancedSecurity != EnhancedSecurity::EnabledPolicy)
          protect(this->websiteDataStore())->trackEnhancedSecurityForDomain(RegistrableDomain { navigation.currentRequest().url() }, enhancedSecurity);
-@@ -10538,6 +10564,9 @@ void WebPageProxy::performProcessSwapForNavigationResponse(API::Navigation& navi
+@@ -10538,6 +10633,9 @@ void WebPageProxy::performProcessSwapForNavigationResponse(API::Navigation& navi
  
  void WebPageProxy::triggerBrowsingContextGroupSwitchForNavigation(WebCore::NavigationIdentifier navigationID, BrowsingContextGroupSwitchDecision browsingContextGroupSwitchDecision, const Site& responseSite, NetworkResourceLoadIdentifier existingNetworkResourceLoadIdentifierToResume, CompletionHandler<void(std::optional<WebCore::ProcessIdentifier> destinationWebProcess)>&& completionHandler)
  {
@@ -40947,7 +41055,33 @@ index 90c12b42..090e032d 100644
      // FIXME: When site isolation is enabled, this should probably switch the BrowsingContextGroup. <rdar://116203642>
      ASSERT(browsingContextGroupSwitchDecision != BrowsingContextGroupSwitchDecision::StayInGroup);
      RefPtr navigation = m_navigationState->navigation(navigationID);
-@@ -13832,6 +13861,11 @@ void WebPageProxy::provisionalProcessDidTerminate()
+@@ -13448,6 +13546,10 @@ void WebPageProxy::mouseEventHandlingCompleted(bool handled, std::optional<Remot
+     if (!internals().mouseEventQueue.isEmpty()) {
+         LOG(MouseHandling, " UIProcess: handling a queued mouse event from mouseEventHandlingCompleted");
+         processNextQueuedMouseEvent();
++#if OS(RISCOS)
++        if (riscosKeysAhead() && m_mainFrame)
++            riscosSendQueuedKeys(); // (those held back for a click)
++#endif
+     } else {
+         if (RefPtr automationSession = configuration().processPool().automationSession())
+             automationSession->mouseEventsFlushedForPage(*this);
+@@ -13486,6 +13588,14 @@ void WebPageProxy::keyEventHandlingCompleted(bool handled)
+ #endif
+ 
+     bool canProcessMoreKeyEvents = !internals().keyEventQueue.isEmpty();
++#if OS(RISCOS)
++    if (riscosKeysAhead()) {
++        if (internals().riscosKeysSent)
++            --internals().riscosKeysSent;
++        if (m_mainFrame)
++            riscosSendQueuedKeys();
++    } else
++#endif
+     if (canProcessMoreKeyEvents && m_mainFrame) {
+         auto nextEvent = internals().keyEventQueue.first();
+         LOG(KeyHandling, " UI process: sent keyEvent from keyEventHandlingCompleted");
+@@ -13832,6 +13942,11 @@ void WebPageProxy::provisionalProcessDidTerminate()
  {
      ASSERT(m_provisionalPage);
      m_provisionalPage = nullptr;
@@ -40959,6 +41093,44 @@ index 90c12b42..090e032d 100644
  }
  
  static bool NODELETE shouldReloadAfterProcessTermination(ProcessTerminationReason reason)
+@@ -14180,6 +14295,9 @@ void WebPageProxy::resetStateAfterProcessExited(ProcessTerminationReason termina
+     internals().mouseEventQueue.clear();
+     internals().coalescedMouseEvents.clear();
+     internals().keyEventQueue.clear();
++#if OS(RISCOS)
++    internals().riscosKeysSent = 0;
++#endif
+     if (m_wheelEventCoalescer)
+         m_wheelEventCoalescer->clear();
+ 
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.h b/Source/WebKit/UIProcess/WebPageProxy.h
+index 1bfa8247..106153b5 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.h
++++ b/Source/WebKit/UIProcess/WebPageProxy.h
+@@ -1494,6 +1494,9 @@ public:
+ 
+     bool NODELETE isProcessingKeyboardEvents() const;
+     void sendKeyEvent(const NativeWebKeyboardEvent&);
++#if OS(RISCOS)
++    void riscosSendQueuedKeys();
++#endif
+     bool handleKeyboardEvent(const NativeWebKeyboardEvent&);
+ #if PLATFORM(WIN)
+     void dispatchPendingCharEvents(const NativeWebKeyboardEvent&);
+diff --git a/Source/WebKit/UIProcess/WebPageProxyInternals.h b/Source/WebKit/UIProcess/WebPageProxyInternals.h
+index cbb540b5..d96a78c6 100644
+--- a/Source/WebKit/UIProcess/WebPageProxyInternals.h
++++ b/Source/WebKit/UIProcess/WebPageProxyInternals.h
+@@ -499,6 +499,9 @@ public:
+     Vector<Ref<WebProcessProxy>> activityTargets() final;
+ 
+     bool processInheritedFromOpener { false };
++#if OS(RISCOS)
++    size_t riscosKeysSent { 0 }; // how many of keyEventQueue have gone to the page (last: see riscosSendQueuedKeys)
++#endif
+ };
+ 
+ } // namespace WebKit
 diff --git a/Source/WebKit/UIProcess/WebProcessPool.cpp b/Source/WebKit/UIProcess/WebProcessPool.cpp
 index 3b284fd8..b90ca454 100644
 --- a/Source/WebKit/UIProcess/WebProcessPool.cpp
@@ -47718,6 +47890,28 @@ index 30c6b9ee..99b289ba 100644
      } m_state;
  
      struct {
+diff --git a/Source/WebKit/WebProcess/WebPage/WebPage.cpp b/Source/WebKit/WebProcess/WebPage/WebPage.cpp
+index 979839e2..a6e12bfa 100644
+--- a/Source/WebKit/WebProcess/WebPage/WebPage.cpp
++++ b/Source/WebKit/WebProcess/WebPage/WebPage.cpp
+@@ -4220,7 +4220,16 @@ void WebPage::keyEvent(FrameIdentifier frameID, const WebKeyboardEvent& keyboard
+     CurrentEvent currentEvent(keyboardEvent);
+ 
+     bool handled = false;
+-    if (RefPtr frame = WebProcess::singleton().webFrame(frameID))
++    RefPtr frame = WebProcess::singleton().webFrame(frameID);
++#if OS(RISCOS)
++    // (1.0.0.487) Keys come ahead of the answers to those before them, which
++    // may have moved the focus to another frame: it's the focus now that counts.
++    if (RefPtr focused = m_page ? m_page->focusController().focusedOrMainFrame() : nullptr) {
++        if (RefPtr focusedFrame = WebFrame::fromCoreFrame(*focused))
++            frame = focusedFrame;
++    }
++#endif
++    if (frame)
+         handled = frame->handleKeyEvent(keyboardEvent);
+ 
+     completionHandler(handled);
 diff --git a/Source/WebKit/WebProcess/WebPage/gtk/RISCOSPrintPages.h b/Source/WebKit/WebProcess/WebPage/gtk/RISCOSPrintPages.h
 new file mode 100644
 index 00000000..059f91f0
@@ -55634,7 +55828,7 @@ index 491cd8e3..488ec791 100644
  G_END_DECLS
  
 diff --git a/Tools/MiniBrowser/gtk/BrowserWindow.c b/Tools/MiniBrowser/gtk/BrowserWindow.c
-index e5c3084c..efa1a070 100644
+index e5c3084c..f7518b70 100644
 --- a/Tools/MiniBrowser/gtk/BrowserWindow.c
 +++ b/Tools/MiniBrowser/gtk/BrowserWindow.c
 @@ -2,6 +2,7 @@
@@ -56695,13 +56889,13 @@ index e5c3084c..efa1a070 100644
 +/* riscos: bookmarks, history (BrowserPlaces.c), suggestions in the address
 +   bar, and links opened in new tabs from the page's menu. */
 +
-+/* A menu item's label: the title, or the address, at most 60 characters */
++/* A menu item's label: the title, or the address, at most 45 characters */
 +static char *placeLabel(const BrowserPlace *place)
 +{
 +    const char *text = place->title && *place->title ? place->title : place->uri;
 +    char *label;
-+    if (g_utf8_strlen(text, -1) > 60) {
-+        char *start = g_utf8_substring(text, 0, 58);
++    if (g_utf8_strlen(text, -1) > 45) {
++        char *start = g_utf8_substring(text, 0, 43);
 +        label = g_strconcat(start, "…", NULL);
 +        g_free(start);
 +    } else
@@ -57191,7 +57385,7 @@ index e5c3084c..efa1a070 100644
      g_signal_connect(window->uriEntry, "icon-press", G_CALLBACK(webViewUriEntryIconPressed), window);
  
      WebKitBackForwardList *backForwardlist = webkit_web_view_get_back_forward_list(webView);
-@@ -1320,19 +2455,63 @@ static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint
+@@ -1320,19 +2455,66 @@ static void browserWindowSwitchTab(GtkNotebook *notebook, BrowserTab *tab, guint
  
  static void browserWindowTabAddedOrRemoved(GtkNotebook *notebook, BrowserTab *tab, guint tabIndex, BrowserWindow *window)
  {
@@ -57224,6 +57418,9 @@ index e5c3084c..efa1a070 100644
 +        g_warning("Strada: no place for the menu's zoom buttons");
 +        return;
 +    }
++    /* (1.0.0.489) each part of the menu as wide as it needs: History's page
++       titles made the whole menu twice as wide as its own items */
++    gtk_stack_set_hhomogeneous(GTK_STACK(stack), FALSE);
 +    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
 +    gtk_container_set_border_width(GTK_CONTAINER(row), 4);
 +    GtkWidget *label = gtk_label_new("Zoom");
@@ -57256,7 +57453,7 @@ index e5c3084c..efa1a070 100644
      g_menu_item_set_attribute(item, "verb-icon", "s", "zoom-original-symbolic");
      g_menu_append_item(section, item);
      g_object_unref(item);
-@@ -1347,12 +2526,76 @@ static void browserWindowBuildPopoverMenu(BrowserWindow *window, GtkWidget *pare
+@@ -1347,12 +2529,76 @@ static void browserWindowBuildPopoverMenu(BrowserWindow *window, GtkWidget *pare
      g_menu_append_item(menu, sectionItem);
      g_object_unref(sectionItem);
      g_object_unref(section);
@@ -57333,7 +57530,7 @@ index e5c3084c..efa1a070 100644
      g_menu_append_section(menu, NULL, G_MENU_MODEL(section));
      g_object_unref(section);
  
-@@ -1365,8 +2608,15 @@ static void browserWindowBuildPopoverMenu(BrowserWindow *window, GtkWidget *pare
+@@ -1365,8 +2611,15 @@ static void browserWindowBuildPopoverMenu(BrowserWindow *window, GtkWidget *pare
      g_object_unref(menu);
  
      gtk_menu_button_set_popover(GTK_MENU_BUTTON(parent), popover);
@@ -57349,7 +57546,7 @@ index e5c3084c..efa1a070 100644
  static const GActionEntry actions[] = {
      { "reload", reloadPage, NULL, NULL, NULL, { 0 } },
      { "reload-no-cache", reloadPageIgnoringCache, NULL, NULL, NULL, { 0 } },
-@@ -1381,35 +2631,186 @@ static const GActionEntry actions[] = {
+@@ -1381,35 +2634,186 @@ static const GActionEntry actions[] = {
      { "zoom-in", zoomInCallback, NULL, NULL, NULL, { 0 } },
      { "zoom-out", zoomOutCallback, NULL, NULL, NULL, { 0 } },
      { "zoom-default", defaultZoomCallback, NULL, NULL, NULL, { 0 } },
@@ -57537,7 +57734,7 @@ index e5c3084c..efa1a070 100644
  #else
      gtk_style_context_add_class(gtk_widget_get_style_context(navigationBox), GTK_STYLE_CLASS_LINKED);
  #endif
-@@ -1437,15 +2838,37 @@ static void browser_window_init(BrowserWindow *window)
+@@ -1437,15 +2841,37 @@ static void browser_window_init(BrowserWindow *window)
      gtk_widget_show(navigationBox);
  #endif
  
@@ -57575,7 +57772,7 @@ index e5c3084c..efa1a070 100644
  #if GTK_CHECK_VERSION(3, 98, 5)
      gtk_box_append(GTK_BOX(toolbar), window->uriEntry);
  #else
-@@ -1453,9 +2876,22 @@ static void browser_window_init(BrowserWindow *window)
+@@ -1453,9 +2879,22 @@ static void browser_window_init(BrowserWindow *window)
      gtk_widget_show(window->uriEntry);
  #endif
  
@@ -57598,7 +57795,7 @@ index e5c3084c..efa1a070 100644
      browserWindowBuildPopoverMenu(window, button);
  
      GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-@@ -1473,6 +2909,25 @@ static void browser_window_init(BrowserWindow *window)
+@@ -1473,6 +2912,25 @@ static void browser_window_init(BrowserWindow *window)
      g_signal_connect(window->notebook, "page-removed", G_CALLBACK(browserWindowTabAddedOrRemoved), window);
      gtk_notebook_set_show_tabs(GTK_NOTEBOOK(window->notebook), FALSE);
      gtk_notebook_set_show_border(GTK_NOTEBOOK(window->notebook), FALSE);
@@ -57624,7 +57821,7 @@ index e5c3084c..efa1a070 100644
  #if GTK_CHECK_VERSION(3, 98, 5)
      gtk_box_append(GTK_BOX(window->mainBox), window->notebook);
      gtk_window_set_child(GTK_WINDOW(window), vbox);
-@@ -1587,6 +3042,10 @@ void browser_window_append_view(BrowserWindow *window, WebKitWebView *webView)
+@@ -1587,6 +3045,10 @@ void browser_window_append_view(BrowserWindow *window, WebKitWebView *webView)
      gtk_notebook_append_page(GTK_NOTEBOOK(window->notebook), tab, browser_tab_get_title_widget(BROWSER_TAB(tab)));
  #if GTK_CHECK_VERSION(3, 98, 5)
      g_object_set(gtk_notebook_get_page(GTK_NOTEBOOK(window->notebook), tab), "tab-expand", TRUE, NULL);
@@ -57635,7 +57832,7 @@ index e5c3084c..efa1a070 100644
  #else
      gtk_container_child_set(GTK_CONTAINER(window->notebook), tab, "tab-expand", TRUE, NULL);
  #endif
-@@ -1601,6 +3060,17 @@ void browser_window_load_uri(BrowserWindow *window, const char *uri)
+@@ -1601,6 +3063,17 @@ void browser_window_load_uri(BrowserWindow *window, const char *uri)
      browser_tab_load_uri(window->activeTab, uri);
  }
  
@@ -57653,7 +57850,7 @@ index e5c3084c..efa1a070 100644
  void browser_window_load_session(BrowserWindow *window, const char *sessionFile)
  {
      g_return_if_fail(BROWSER_IS_WINDOW(window));
-@@ -1651,7 +3121,7 @@ void browser_window_load_session(BrowserWindow *window, const char *sessionFile)
+@@ -1651,7 +3124,7 @@ void browser_window_load_session(BrowserWindow *window, const char *sessionFile)
  #endif
                  "settings", webkit_web_view_get_settings(previousWebView),
                  "user-content-manager", webkit_web_view_get_user_content_manager(previousWebView),
@@ -57662,7 +57859,7 @@ index e5c3084c..efa1a070 100644
                  NULL));
              browser_window_append_view(window, webView);
          }
-@@ -1716,7 +3186,7 @@ WebKitWebView *browser_window_get_or_create_web_view_for_automation(BrowserWindo
+@@ -1716,7 +3189,7 @@ WebKitWebView *browser_window_get_or_create_web_view_for_automation(BrowserWindo
          "settings", webkit_web_view_get_settings(webView),
          "user-content-manager", webkit_web_view_get_user_content_manager(webView),
          "is-controlled-by-automation", TRUE,
@@ -57671,7 +57868,7 @@ index e5c3084c..efa1a070 100644
          NULL));
  #if GTK_CHECK_VERSION(3, 98, 0)
      GtkWidget *newWindow = browser_window_new(GTK_WINDOW(window), window->webContext, window->networkSession);
-@@ -1742,7 +3212,7 @@ WebKitWebView *browser_window_create_web_view_in_new_tab_for_automation(BrowserW
+@@ -1742,7 +3215,7 @@ WebKitWebView *browser_window_create_web_view_in_new_tab_for_automation(BrowserW
          "user-content-manager", webkit_web_view_get_user_content_manager(webView),
          "is-controlled-by-automation", TRUE,
          "automation-presentation-type", WEBKIT_AUTOMATION_BROWSING_CONTEXT_PRESENTATION_TAB,
