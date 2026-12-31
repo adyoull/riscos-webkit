@@ -1,5 +1,5 @@
 | !Run for !Strada, a web browser: WebKitGTK @WEBKIT_VERSION@ for RISC OS,
-| test build. GTK's MiniBrowser on riscos-gtk (MiniBrowser is still the
+| public beta. GTK's MiniBrowser on riscos-gtk (MiniBrowser is still the
 | name inside: the program, the Choices and scrap folders). One program is all of WebKit's
 | processes: the browser, and (each a Wimp task of its own, started by
 | the browser) the web content and network processes.
@@ -11,6 +11,8 @@ Set MiniBrowser$Dir <Obey$Dir>
 Set WebKit$Dir <Obey$Dir>
 | The build number, for the icon bar's Info box
 Set Strada$Version @VERSION@
+| "beta" after the version, where it is shown; empty for a full release
+Set Strada$Release beta
 IconSprites <Strada$Dir>.!Sprites
 RMEnsure SharedUnixLibrary 1.16 IfThere System:Modules.SharedULib Then RMLoad System:Modules.SharedULib
 RMEnsure SharedUnixLibrary 1.16 Error Strada needs SharedUnixLibrary 1.16 or later. Install it with PackMan.

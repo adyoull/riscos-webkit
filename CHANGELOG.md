@@ -7,7 +7,8 @@ has the same work by subject, in more detail. UnixLib's own changes ("web85" and
 so on) are in riscos-unixlib-web's changelog.
 
 **The numbers:** from build 481 Strada is 1.0.0.481, not 0.0.0.481. The last part is still the
-build number and goes on counting; after 1.0.0.999 comes 1.0.1.000.
+build number and goes on counting; after 1.0.0.999 comes 1.0.1.000. It's a public beta, and
+says so in the splash screen, the Info box, about:strada, !Help and the guide.
 
 ## 30 December 2026
 

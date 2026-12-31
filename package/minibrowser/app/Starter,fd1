@@ -126,7 +126,7 @@
 1185 i%!16=&0700001A
 1190 IF area%<>0 THEN $(i%+20)="splash" ELSE $(i%+20)="!strada"
 1200 i%+=32
-1205 a$="Version "+FNvar("Strada$Version")
+1205 a$="Version "+FNvar("Strada$Version")+" "+FNvar("Strada$Release")
 1210 IF area%=0 THEN PROCtext(i%,320,-116,744,&07000111,"Strada"):i%+=32:PROCtext(i%,320,-164,744,&07000111,"Web browser for RISC OS"):i%+=32
 1230 IF area%=0 THEN PROCtext(i%,320,-212,744,&07000111,a$) ELSE PROCtext(i%,476,-342,1000,&07000119,a$)
 1235 i%+=32

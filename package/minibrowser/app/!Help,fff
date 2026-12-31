@@ -1,4 +1,4 @@
-Strada @VERSION@: a web browser for RISC OS (test build)
+Strada @VERSION@: a web browser for RISC OS (public beta)
 ==========================================================
 
 Strada is the WebKit browser engine (WebKitGTK @WEBKIT_VERSION@) on RISC OS,
