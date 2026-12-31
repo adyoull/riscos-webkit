@@ -12,6 +12,10 @@ says so in the splash screen, the Info box, about:strada, !Help and the guide.
 
 ## 31 December 2026
 
+- **1.0.0.485** RISC OS on Linux on a Pi 4: a video could take half a minute to start, or not
+  start at all. The Pi's own video decoder can't be used there yet, and each try cost 3 seconds.
+  The processor decodes video there from the start, up to 720p. `Strada$VideoDecoder hardware`
+  tries the Pi's decoder again; `Strada$VideoMax` chooses another size.
 - **1.0.0.484** Not using the GPU (Choices > Performance, and 483's default on RISC OS on Linux)
   only counted from the second time Strada was started after the computer.
 - **1.0.0.483** On RISC OS on Linux the processor draws pages by default, and pages run on a
