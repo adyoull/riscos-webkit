@@ -12,6 +12,11 @@ says so in the splash screen, the Info box, about:strada, !Help and the guide.
 
 ## 31 December 2026
 
+- **1.0.0.487** Typing in a page while other tabs load, on an ARMX6 above all: each press and
+  release of a key was a trip to the page, one at a time, behind whatever the other tabs were
+  doing. They're all sent as they come now, and a click no longer overtakes the letters before
+  it. The home page can show the weather, once you turn it on in its Settings (Open-Meteo's,
+  for a town you choose). Copyright lines on the files changed for RISC OS, and a LICENSE.
 - **1.0.0.486** ARMEABISupport 1.08 comes with Strada. It's used if the computer has none, or in
   place of an older one that nothing is using; if an older one is in use, Strada offers to
   update `!System`'s copy (the old one is kept in `<Choices$Write>.MiniBrowser`). With no video

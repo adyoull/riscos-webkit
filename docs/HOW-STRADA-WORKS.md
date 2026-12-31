@@ -3,7 +3,7 @@
 Strada is WebKit (WebKitGTK 2.54.6) on RISC OS. These drawings show its three
 tasks, what's inside the program, the JITs, how pages and video reach the
 screen, what runs on which core, and how it is built and started. They
-describe build 1.0.0.486.
+describe build 1.0.0.487.
 
 The pictures are made by [`diagrams/make-diagrams.py`](diagrams/make-diagrams.py):
 change the text there, run it and commit what it writes.
