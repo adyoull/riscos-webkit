@@ -159,7 +159,7 @@ build/build-webrtc-deps.sh       # Mbed TLS, libdatachannel...
 build/build-gio-acornssl.sh      # https
 build/build-webkit.sh            # hours; some files need 2-3 GB each
 build/link-split.sh              # one copy of the code for all three tasks
-SPLIT=1 build/package-minibrowser.sh 0.0.0.N    # build/out/!Strada and its zip
+SPLIT=1 build/package-minibrowser.sh 1.0.0.N    # build/out/!Strada and its zip
 ```
 
 To work on WebKit itself, put the patch on a clean 2.54.6 (`git apply`), build

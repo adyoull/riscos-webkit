@@ -6,6 +6,9 @@ gives no number, the change is under its date. [docs/HISTORY.md](docs/HISTORY.md
 has the same work by subject, in more detail. UnixLib's own changes ("web85" and
 so on) are in riscos-unixlib-web's changelog.
 
+**The numbers:** from build 481 Strada is 1.0.0.481, not 0.0.0.481. The last part is still the
+build number and goes on counting; after 1.0.0.999 comes 1.0.1.000.
+
 ## 30 December 2026
 
 - **0.0.0.480** The crash itself: coming back to a hidden tab, after a page with a blurred,
