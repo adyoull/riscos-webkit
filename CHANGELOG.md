@@ -12,6 +12,7 @@ says so in the splash screen, the Info box, about:strada, !Help and the guide.
 
 ## 31 December 2026
 
+- **1.0.0.488** The first letter typed no longer overtakes a click that is still waiting.
 - **1.0.0.487** Typing in a page while other tabs load, on an ARMX6 above all: each press and
   release of a key was a trip to the page, one at a time, behind whatever the other tabs were
   doing. They're all sent as they come now, and a click no longer overtakes the letters before
