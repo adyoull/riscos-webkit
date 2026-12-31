@@ -46,7 +46,8 @@ port.
   walls between programs.
 
 **Not yet:** copy-protected (DRM) video, VP9, AV1 and WebM from streaming
-sites, HTTP/3, PDF files inside a page (a link to one opens it in Folio, or your PDF
+sites, HTTP/3, service workers (sites used offline, and their notifications; off unless
+`*Set Strada$ServiceWorkers on`), PDF files inside a page (a link to one opens it in Folio, or your PDF
 program), a microphone, location, spell checking, extensions, and a front end that
 isn't GTK.
 

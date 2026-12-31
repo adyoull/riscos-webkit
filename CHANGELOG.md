@@ -24,10 +24,11 @@ says so in the splash screen, the Info box, about:strada, !Help and the guide.
 - **1.0.0.482** RISC OS on Linux with a GPU: every page's task stopped at once, leaving a blank
   tab. The pages' drawing thread was on a worker core, which can't see the 3D driver's memory
   there; it's on core 0 on Linux now. Seen on a Pi 4 with 481.
-- **1.0.0.481** With no room for another task, a site's service worker was tried again without
-  end, each time with RISC OS's "Unable to allocate logical address space" box. Room is looked
-  for first now, and a worker that can't start is left alone for a minute: the page carries on
-  without it. "beta" after the version.
+- **1.0.0.481** With no room for another task, a site's shared worker (or its service worker,
+  if they're turned on) was tried again without end. Room is looked for first now, and a worker
+  that can't start is left alone for a minute: the page carries on without it. Tested with 485
+  on an ARMX6. It may be what brought RISC OS's "Unable to allocate logical address space" box
+  straight back in 480; that wasn't proved. "beta" after the version.
 
 ## 30 December 2026
 
