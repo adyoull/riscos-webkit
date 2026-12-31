@@ -1,4 +1,5 @@
 #!/bin/sh -e
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 # The hybrid (mixed) Strada: the browser linked again with riscos-crossdev
 # 1.11, so that GTK and the libraries under it come from !GTKLibs' shared
 # libraries instead of being linked in (riscos-crossdev's docs/MIXED.md).

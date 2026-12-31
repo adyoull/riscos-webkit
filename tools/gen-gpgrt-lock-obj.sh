@@ -1,4 +1,5 @@
 #!/bin/sh -e
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 # libgpg-error's lock-obj-pub header for RISC OS (UnixLib), printed to
 # stdout.  libgpg-error's own gen-lock-obj.sh assumes that
 # PTHREAD_MUTEX_INITIALIZER is all zero bytes; UnixLib's isn't (it has a

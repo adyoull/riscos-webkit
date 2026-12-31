@@ -1,4 +1,5 @@
 #!/bin/bash
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 # module/stradaipc/build.sh [OUTDIR] - builds StradaIPC,ffa: freestanding C
 # and the header in assembler, linked at 0 with the header first, made into
 # a flat binary. A module is loaded anywhere in the RMA, so the build

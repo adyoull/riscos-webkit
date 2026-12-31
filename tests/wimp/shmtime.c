@@ -1,3 +1,4 @@
+/* Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE. */
 /* What does shared memory cost?  One screen update's worth (1.8 MB) is
    made, filled, mapped a second time (as the receiving task would), and
    let go, 20 times; the average time of each step goes to the file.

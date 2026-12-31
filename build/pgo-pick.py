@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 """build/pgo-pick.py DIR: which of the training build's count files to merge.
 
 Each task writes pgo-<pid>a and pgo-<pid>b once a minute in turn, and

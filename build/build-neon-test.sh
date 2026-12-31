@@ -1,4 +1,5 @@
 #!/bin/sh -e
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 # tests/neon/pixcheck.c for RISC OS, twice: with the merged sysroot's
 # pixman (NEON: build/build-deps.sh pixman) and with the riscos-gtk SDK's
 # own (kept as libpixman-1.a.sdk): build/work/neon/test/{pixcheck,pixsdk},ff8 (run them on RISC OS)

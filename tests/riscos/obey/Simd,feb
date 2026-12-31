@@ -1,3 +1,4 @@
+| Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 | JSCTest simd: WebAssembly SIMD, every operation (results to <Wimp$ScrapDir>.SIMDTest;
 | compare with Node: node simd out.txt). Needs the JIT build of jsc.
 Set JSCTest$Dir <Obey$Dir>

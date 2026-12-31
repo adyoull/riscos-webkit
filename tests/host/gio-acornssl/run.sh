@@ -1,4 +1,5 @@
 #!/bin/sh -e
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 # gio-acornssl's host test: build gio-acornssl.c with fake-acornssl.c
 # against Linux's GIO, serve a page, run test.c against it.
 cd "$(dirname "$0")"

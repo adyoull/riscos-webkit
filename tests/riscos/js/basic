@@ -1,3 +1,4 @@
+// Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 load("logprint");
 // JSCTest basic: the language, built-in objects, RegExp, JSON and the
 // ICU-backed parts (Intl, localeCompare, normalize).  Every line PASS/FAIL.

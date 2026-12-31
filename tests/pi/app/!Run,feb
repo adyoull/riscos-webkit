@@ -1,3 +1,4 @@
+| Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 | NetTest: where a secure connection's time goes (see ReadMe). Run it
 | with Strada closed. It takes about a minute and writes what it finds to
 | the screen and to <Wimp$ScrapDir>.NetTest

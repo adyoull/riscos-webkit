@@ -1,3 +1,4 @@
+// Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 // The test page's JavaScript checks. Times are with the interpreter (no JIT).
 (function () {
   var table = document.getElementById('js');

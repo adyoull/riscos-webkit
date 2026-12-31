@@ -1,4 +1,5 @@
 #!/bin/sh -e
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 # ICU for RISC OS: a host build (for ICU's own tools), then the cross
 # build: static libraries, data linked in, into $SYSROOT.
 cd "$(dirname "$0")/.."

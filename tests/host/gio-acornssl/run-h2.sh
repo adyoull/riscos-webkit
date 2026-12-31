@@ -1,4 +1,5 @@
 #!/bin/bash
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 # HTTP/2 through gio-acornssl on this machine, against nghttpd (nghttp2-server)
 # with this machine's libsoup 3:  run-h2.sh MBEDTLS_SOURCE BUILD_ADDRESS
 # Needs run-mbed.sh's certificates (made here if they aren't there).

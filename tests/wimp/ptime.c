@@ -1,3 +1,4 @@
+/* Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE. */
 /* How long does one poll() with no wait take?  (riscos-gtk's main loop
    calls it on GLib's descriptors around every Wimp poll.)
      ptime OUTPUT-FILE  */

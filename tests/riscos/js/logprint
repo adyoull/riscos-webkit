@@ -1,3 +1,4 @@
+// Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 // JSCTest: print to the screen and also add every line to
 // <Wimp$ScrapDir>.JSCTest (UnixLib's name for it is /<Wimp$ScrapDir>/JSCTest).
 // The whole file is written again after each line, so a test that stops

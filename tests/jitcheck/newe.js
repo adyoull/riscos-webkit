@@ -1,3 +1,4 @@
+// Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 // Megamorphic property access, Map and Set for...of, and u/v regular expressions
 function runNew(expected) {
   var lastText = "", got = [], bad = [], checks = 0, id = 0;

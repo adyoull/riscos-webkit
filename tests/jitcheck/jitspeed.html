@@ -1,4 +1,5 @@
 <!doctype html><meta charset=utf-8><title>JIT speed</title><body style="font:20px sans-serif;background:#fff;color:#000"><h2 id=h>Running...</h2><pre id=o style="font:18px monospace"></pre>
+<!-- Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE. -->
 <script>
 function objs(n){var a=[];for(var i=0;i<n;i++){var p=i%2?Object.prototype:{common:i},o=Object.create(p);for(var j=0;j<i%30;j++)o["f"+i+"_"+j]=j;o.name="n"+i;o.title="t"+i;o.val=i;o.next=null;a.push(o)}return a}
 var os=objs(64),ks=["title","val","next","common"];

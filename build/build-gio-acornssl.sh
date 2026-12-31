@@ -1,4 +1,5 @@
 #!/bin/sh -e
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 # gio-acornssl (GIO's TLS on RISC OS's AcornSSL module) as a static
 # library in the sysroot: $P/lib/libgio-acornssl.a, $P/include/gio-acornssl.h.
 #

@@ -1,3 +1,4 @@
+/* Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE. */
 /* TLSSpeed: how fast Mbed TLS's calculations are on this machine, without
    the network. About three seconds, single-tasking. The parts of a TLS 1.3
    handshake (one key made and one shared secret agreed on X25519, then two

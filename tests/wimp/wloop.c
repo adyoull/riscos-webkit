@@ -1,3 +1,4 @@
+/* Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE. */
 /* What makes a Wimp task slow to switch to?  Three of these run at once
    and each counts the null events it gets in 10 s (Wimp_Poll), or the
    wake-ups from a 2 cs Wimp_PollIdle.

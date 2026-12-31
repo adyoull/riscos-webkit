@@ -1,4 +1,5 @@
 #!/bin/sh -e
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 # H2Load for RISC OS (tests/pi/h2load.c): build-h2load.sh [WHERE]
 cd "$(dirname "$0")/.."
 . build/env.sh

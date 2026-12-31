@@ -1,3 +1,4 @@
+// Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 // rxone: pattern ONLY of rxfuzz's run (same strings), with pattern and flags
 // from VARIANTS[V] ("-" keeps them); marks each step. jsc rxone -- SEED COUNT ONLY V
 // Differential regexp test: the same generated patterns and strings give

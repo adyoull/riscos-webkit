@@ -1,4 +1,5 @@
 <!DOCTYPE html><meta charset=utf-8><title>Locks</title><style>body{margin:14px;font:18px sans-serif}pre{font-size:17px}</style><h2>WebAssembly locks</h2><pre id=o></pre><script>
+<!-- Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE. -->
 const say=s=>o.textContent+=s+'\n',now=()=>performance.now();
 const code='onmessage=async e=>{const d=e.data;if(d.mod){self.x=(await WebAssembly.instantiate(d.mod,{e:{m:d.mem}})).exports;postMessage(1);return}postMessage(x[d.f](...d.a))}';
 const call=(w,m)=>new Promise((r,j)=>{w.onmessage=e=>r(e.data);w.onerror=e=>j(e.message);w.postMessage(m)});

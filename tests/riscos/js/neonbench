@@ -1,3 +1,4 @@
+// Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 // JSCTest neonbench: timings of the string paths changed for NEON (old vs new jsc).
 var isNode = typeof process !== "undefined" && process.versions && process.versions.node;
 var lines = [];

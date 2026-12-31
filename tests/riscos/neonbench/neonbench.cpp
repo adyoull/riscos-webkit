@@ -1,3 +1,4 @@
+/* Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE. */
 // neonbench: times the WTF string routines that 0.0.0.204 moved to 32-bit
 // NEON, against the same source built with RISCOS_NO_ARMV7_NEON_PATHS (the
 // code before: plain C, or simde's emulation of AArch64 instructions).

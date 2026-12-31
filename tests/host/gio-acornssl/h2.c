@@ -1,3 +1,4 @@
+/* Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE. */
 /* HTTP/2 by libsoup over gio-acornssl and Mbed TLS: h2 PORT FILES h2|http1|ws
    Loads FILES files of the server's at once, each checked, twice (the second
    time over the connection kept). ws: a message that asks for HTTP/1.1.

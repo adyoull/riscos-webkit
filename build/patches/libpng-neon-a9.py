@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 # Strada (0.0.0.268): libpng 1.6.37's NEON intrinsics made safe on a CPU
 # that checks alignment (the ARMX6's Cortex-A9 runs with it on: an ARM
 # word or NEON 32-bit element access at an address that isn't a multiple

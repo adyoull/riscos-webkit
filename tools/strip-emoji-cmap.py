@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 # strip-emoji-cmap.py EMOJI_DATA IN.ttf OUT.ttf
 #
 # Copies a font with the code points that are emoji by default

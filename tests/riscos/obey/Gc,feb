@@ -1,3 +1,4 @@
+| Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 | JSCTest gc: run the jsc shell (JavaScriptCore, interpreter only) on Tests.gc.
 | Output: the screen, and added to the end of <Wimp$ScrapDir>.JSCTest
 | (the test writes it itself).

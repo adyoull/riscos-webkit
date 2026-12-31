@@ -1,4 +1,5 @@
 #!/bin/sh -e
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 # tests/rtc/dctest.cpp for RISC OS (after build/build-webrtc-deps.sh):
 # build/work/rtc/test/dctest,e1f
 cd "$(dirname "$0")/.."

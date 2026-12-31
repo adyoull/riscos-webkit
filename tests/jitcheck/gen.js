@@ -1,3 +1,4 @@
+// Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 const fs=require('fs');
 let seed=20261222; const rnd=n=>{seed=(Math.imul(seed,1103515245)+12345)>>>0; return (seed>>>8)%n};
 const T=['i32','i64','f32','f64'];

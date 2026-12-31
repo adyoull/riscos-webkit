@@ -1,4 +1,5 @@
 #!/bin/sh -e
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 # tests/wimp/*.c for RISC OS: build/work/wimp/{wloop,ptime,shmtime},ff8
 cd "$(dirname "$0")/.."
 . build/env.sh

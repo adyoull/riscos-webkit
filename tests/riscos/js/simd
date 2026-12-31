@@ -1,3 +1,4 @@
+// Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 var OPS = [
   ["I8x16Swizzle", 14, "vv", "hex"],
   ["I8x16ExtractLaneS", 21, "extract_i8x16", "hex"],

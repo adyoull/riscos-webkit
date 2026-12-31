@@ -1,4 +1,5 @@
 #!/bin/sh -e
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 # JSCTest.zip for the Pi: jsc (from build/build-jsc.sh), the tests, the
 # Obey files and the ReadMe.  -> out/JSCTest.zip
 cd "$(dirname "$0")/.."

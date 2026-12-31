@@ -1,3 +1,4 @@
+| Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 | The browser itself (Strada's !Run runs Starter, which shows the loading
 | window and then runs this as a task of its own; not by hand).
 WimpSlot -min @SLOT@K -max @SLOT@K

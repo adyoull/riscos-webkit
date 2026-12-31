@@ -1,3 +1,4 @@
+| Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 | JSCTest strings: the string paths that use NEON (results to <Wimp$ScrapDir>.StringsTest;
 | compare with Node: node strings out.txt).
 Set JSCTest$Dir <Obey$Dir>

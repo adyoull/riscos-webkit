@@ -1,4 +1,5 @@
 #!/bin/sh -e
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 # !Strada: WebKitGTK's MiniBrowser as a RISC OS application (a web browser),
 # for testing the engine on the Pi.
 #

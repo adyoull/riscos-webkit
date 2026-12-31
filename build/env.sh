@@ -1,3 +1,4 @@
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 # Settings shared by the build scripts (sourced).
 #   RCD_DIR      riscos-crossdev checkout with its toolchain installed
 #                (toolchain/env); default /build/crossdev

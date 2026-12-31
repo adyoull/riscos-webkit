@@ -1,3 +1,4 @@
+/* Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE. */
 /* Stand-in for libatomic, which riscos-crossdev's GCC 16 test toolchain
    doesn't have yet (2026-11-19): the generic __atomic_* calls GCC makes
    for objects too big for LDREXD/STREXD (std::atomic<std::optional<double>>

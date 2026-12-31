@@ -1,3 +1,4 @@
+/* Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE. */
 /* Host test for stradaipc.c: the SWIs it calls are faked here. Built
  * -no-pie so the module's statics sit below 4 GB (registers are 32 bits). */
 #include <stdio.h>

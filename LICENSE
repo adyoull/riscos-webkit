@@ -1,0 +1,39 @@
+Copyright (c) 2026 Andrew Youll
+
+The RISC OS port's own files in this repository (the scripts, modules, tests,
+documents, and !Strada's own files) are under this licence (BSD 2-Clause),
+unless a file or its folder says otherwise. "What isn't covered" follows it.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+What isn't covered
+------------------
+
+- patches/: each patch is under the licence of what it changes (WebKit: the GNU
+  LGPL 2.1 or later and BSD licences, as each file says).
+- unixlib-web/: UnixLib's own licences (see that folder).
+- module/armeabisupport/: GCCSDK's ARMEABISupport, MIT (licences/ARMEABISupport).
+- module/hwvideoipu/HWVideoIPU: from riscos-reelhwaccel, under its licence.
+- package/minibrowser/fonts/ and licences/: as the files there say.
+- tests/wasm-draco/ and tests/riscos/octane/: they use other projects' code.
+- !Strada as built also has libraries under the GPL 2 (x264, for calls), so the
+  program as a whole is under the GPL 2. Licences in !Strada lists everything.

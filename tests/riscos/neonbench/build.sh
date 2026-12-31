@@ -1,4 +1,5 @@
 #!/bin/sh
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 # build.sh OUTDIR: NEONBench,ff8 and NEONBenchOld,ff8 (see neonbench.cpp).
 # Uses the GCC 16 tree's flags and headers; needs build/env.sh (TC).
 set -e

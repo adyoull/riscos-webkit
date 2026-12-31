@@ -1,4 +1,5 @@
 #!/bin/sh
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 # pkg-config for RISC OS: everything is linked statically, so --libs must
 # include each library's own dependencies (--static).  build/env.sh sets
 # PKG_CONFIG_LIBDIR and PKG_CONFIG_SYSROOT_DIR to the merged sysroot's.

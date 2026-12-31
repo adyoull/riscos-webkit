@@ -1,4 +1,5 @@
 #!/bin/sh -e
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 # WebRTC's libraries for RISC OS, static, into the merged sysroot:
 # Mbed TLS (the DTLS and the certificates; no OpenSSL), and libdatachannel
 # with its own copies of libjuice (ICE), usrsctp (data channels) and

@@ -1,4 +1,5 @@
 #!/bin/sh
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 # GCCSDK's driver rejects -pthread (threads come with UnixLib anyway):
 # drop it, then run the toolchain's gcc.  TC is set by build/env.sh.
 for a; do shift; [ "$a" = -pthread ] || set -- "$@" "$a"; done

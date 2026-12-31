@@ -1,4 +1,5 @@
 #!/bin/bash -e
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 # gio-acornssl with the real Mbed TLS on this machine:
 #   run-mbed.sh MBEDTLS_SOURCE BUILD_THREAD BUILD_ADDRESS
 # (Mbed TLS 3.6 with MBEDTLS_THREADING_C and _PTHREAD, built twice, with

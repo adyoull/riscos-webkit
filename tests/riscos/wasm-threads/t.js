@@ -1,3 +1,4 @@
+// Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 const node=typeof document=='undefined';let bad=0;
 const say=s=>node?console.log(s):document.getElementById('o').textContent+=s+'\n';
 const ok=(c,s)=>{if(!c)bad++;say((c?'ok    ':'WRONG ')+s)};

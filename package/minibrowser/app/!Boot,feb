@@ -1,3 +1,4 @@
+| Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 | !Boot for !Strada
 Set Strada$Dir <Obey$Dir>
 Set MiniBrowser$Dir <Obey$Dir>

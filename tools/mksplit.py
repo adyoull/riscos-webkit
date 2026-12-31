@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 """Split image: the browser's code in one file, each task's data in another.
 
   mksplit.py LINK-A LINK-B [LINK-C] OUT-CODE OUT-DATA

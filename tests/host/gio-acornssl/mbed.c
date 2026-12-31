@@ -1,3 +1,4 @@
+/* Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE. */
 /* gio-acornssl with Mbed TLS (tls-mbed.c), handshakes on threads: many
    connections at once to a local server, asynchronously, as libsoup makes
    them. mbed PORT COUNT ROUNDS WHAT, WHAT: "ok" (each must read a page),

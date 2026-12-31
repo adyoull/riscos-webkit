@@ -1,4 +1,5 @@
 #!/bin/sh
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 # build/pgo-merge.sh STREAM...: the training build's counts (each task's
 # <STRADA_PGO_DIR>/pgo-<pid>[abx], a gcov "gcfn" stream) back into .gcda
 # files beside the objects, adding them up; then build with PGO=use.

@@ -1,3 +1,4 @@
+/* Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE. */
 /*
  * StradaIPC: a module for Strada's three Wimp tasks (browser, web content,
  * network).

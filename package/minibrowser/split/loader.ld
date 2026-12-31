@@ -1,3 +1,4 @@
+/* Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE. */
 /* Strada's split-image loader: a plain binary run at &8000 (it must end
    below &18000, where the program's data goes). */
 ENTRY(_start)

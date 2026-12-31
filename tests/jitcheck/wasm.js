@@ -1,3 +1,4 @@
+// Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 // WebAssembly numeric and memory operations, each a function of its own
 var WOPS = (function () {
   var I = 127, L = 126, F = 125, D = 124, r = [];

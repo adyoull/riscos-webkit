@@ -1,3 +1,4 @@
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 s=open('suite.js').read()+open('wasm.js').read()+open('wexp.js').read()
 page='''<!doctype html><meta charset=utf-8><title>JIT check</title><body style="font:20px sans-serif;background:#fff;color:#000"><h2 id=h>Running...</h2><pre id=o style="font:15px monospace;white-space:pre-wrap"></pre>
 <script id=s>'''+s+'''</script><script>

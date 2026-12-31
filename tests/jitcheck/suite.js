@@ -1,3 +1,4 @@
+// Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 // Strada JIT self-check: each function's answers when cold (interpreted) against hot (compiled)
 function ser(v, d) {
   d = d || 0;

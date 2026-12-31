@@ -1,4 +1,5 @@
 <!DOCTYPE html><meta charset="utf-8"><title>WebGL texture memory</title><body style="background:#ccd"><canvas id="c" width="256" height="256"></canvas><pre id="f">starting</pre>
+<!-- Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE. -->
 <script>
 // #none, #gen (generateMipmap) or #own (levels sent by the page): eight 1024x1024 RGBA textures, all drawn. 32 MB, or 43 with levels.
 var m=location.hash.slice(1)||'none',c=document.getElementById('c'),gl=c.getContext('webgl',{preserveDrawingBuffer:true});

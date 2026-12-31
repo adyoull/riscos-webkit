@@ -1,4 +1,5 @@
 #!/bin/sh -e
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 # JavaScriptCore alone (WebKit's JSCOnly port), static, with the system
 # malloc, no WebAssembly: the jsc shell as an ELF in $WORK/jsc-build/bin/jsc
 # and an AIF in $WORK/jsc,ff8. Interpreter only (CLoop) by default; JIT=1

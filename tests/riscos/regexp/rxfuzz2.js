@@ -1,3 +1,4 @@
+// Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 // Differential regexp test: the same generated patterns and strings give
 // the same results with the regexp JIT on and off. Prints one hash per
 // block of 100 patterns (compare two runs' output), then a total.

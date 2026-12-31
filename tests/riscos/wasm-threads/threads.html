@@ -1,4 +1,5 @@
 <!DOCTYPE html><meta charset=utf-8><title>Threads</title><style>body{margin:14px;font:18px sans-serif}pre{font-size:17px;line-height:1.35}</style><h2>WebAssembly threads</h2><pre id=o></pre><script>
+<!-- Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE. -->
 const node=typeof document=='undefined';let bad=0;
 const say=s=>node?console.log(s):document.getElementById('o').textContent+=s+'\n';
 const ok=(c,s)=>{if(!c)bad++;say((c?'ok    ':'WRONG ')+s)};

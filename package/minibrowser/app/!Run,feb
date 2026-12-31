@@ -1,3 +1,4 @@
+| Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 | !Run for !Strada, a web browser: WebKitGTK @WEBKIT_VERSION@ for RISC OS,
 | public beta. GTK's MiniBrowser on riscos-gtk (MiniBrowser is still the
 | name inside: the program, the Choices and scrap folders). One program is all of WebKit's

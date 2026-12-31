@@ -1,4 +1,5 @@
 #!/bin/sh -e
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 # WebKitGTK (GTK 3) for RISC OS (WEBKIT=2.54 GCC16=1 for the version Strada
 # is built from, 2.52 or unset for the older ports), on the riscos-gtk SDK, with a small
 # feature set to start: no media (video, audio, WebRTC; see MEDIA and

@@ -1,3 +1,4 @@
+// Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 load("logprint");
 // JSCTest bench: small timings, for comparing builds (interpreter only:
 // no JIT yet).  Each line: name, milliseconds, a check value.

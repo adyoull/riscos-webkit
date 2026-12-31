@@ -1,3 +1,4 @@
+/* Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE. */
 /*
  * gio-acornssl.c on Linux, with fake-acornssl.c: GIO's TLS through the
  * backend the way libsoup uses it, against a local HTTP server (run.sh).

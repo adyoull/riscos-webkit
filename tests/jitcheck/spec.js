@@ -1,3 +1,4 @@
+// Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 // RegExpBuiltinExec's own loop: V8's scan for u and v tries places between the halves of a pair
 (function(){var orig=RegExp.prototype.exec,cache=new Map();
 RegExp.prototype.exec=function(s){s=String(s);if(this.sticky||!(this.unicode||this.unicodeSets))return orig.call(this,s);

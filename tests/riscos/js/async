@@ -1,3 +1,4 @@
+// Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 load("logprint");
 // JSCTest async: Promises, async/await and setTimeout (the shell's event
 // loop and timers).

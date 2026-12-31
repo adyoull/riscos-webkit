@@ -1,3 +1,4 @@
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 # annotate-dfg-dump.py DUMP FUNCNAME [NTH] [BLOCK...]: Thumb-2 disassembly of one DFG compile,
 # each DFG node followed by its instructions. DUMP is jsc's output with JSC_dumpDFGDisassembly=true
 # (RISC OS builds print the code as "raw ADDRESS: hhhh ..." lines: Disassembler.cpp). NTH picks the

@@ -1,3 +1,4 @@
+// Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 const fs=require('fs'),vm=require('vm');
 vm.runInThisContext(fs.readFileSync('suite.js','utf8')+fs.readFileSync('wasm.js','utf8'));
 vm.runInThisContext(`var x=new WebAssembly.Instance(new WebAssembly.Module(wmodule())).exports; var E=WOPS.map((o,i)=>wrun(x["f"+i],o).h)`);

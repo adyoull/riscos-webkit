@@ -1,3 +1,4 @@
+// Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 load("logprint");
 // JSCTest gc: lots of allocation, explicit collections, objects that must
 // survive them, WeakRef, big typed arrays.  Exercises the garbage

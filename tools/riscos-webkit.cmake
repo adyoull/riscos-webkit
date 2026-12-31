@@ -1,3 +1,4 @@
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 # riscos-crossdev's toolchain file, then the compilers swapped for
 # riscos-webkit's wrappers (tools/), which drop -pthread: GCCSDK's driver
 # rejects it, and CMake's Threads and pkg-config results add it.

@@ -1,4 +1,5 @@
 #!/bin/sh -e
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 # The libraries WebKitGTK needs that the riscos-gtk SDK doesn't have,
 # built static for RISC OS into the merged sysroot ($SYSROOT, prefix
 # /riscos-gtk).  Each is compiled with riscos-unixlib-web's headers.

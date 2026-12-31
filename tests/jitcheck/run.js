@@ -1,3 +1,4 @@
+// Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 // Tail calls from one module into another, out to JavaScript, and through a
 // table; the caller's own module must be in force afterwards.
 function runTail(expected) {

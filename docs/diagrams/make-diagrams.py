@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 """Strada's diagrams (docs/HOW-STRADA-WORKS.md): writes NAME.svg and
 NAME-dark.svg beside this file. Change the text here, run it, commit both."""
 import os

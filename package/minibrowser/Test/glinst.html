@@ -1,4 +1,5 @@
 <!DOCTYPE html><meta charset="utf-8"><title>WebGL instancing</title><body style="font:15px sans-serif"><h3>WebGL 1: instancing and texture levels in the shader</h3><canvas id="c" width="400" height="400"></canvas><pre id="f"></pre>
+<!-- Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE. -->
 <script>
 var gl=document.getElementById('c').getContext('webgl',{preserveDrawingBuffer:true,antialias:false}),o=[];
 function say(s){o.push(s);console.log('GLINST '+s);document.getElementById('f').textContent=o.join('\n');}

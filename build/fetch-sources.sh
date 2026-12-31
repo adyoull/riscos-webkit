@@ -1,4 +1,5 @@
 #!/bin/sh -e
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 # Fetch the pinned sources into $DL (default build/dl) and check them.
 cd "$(dirname "$0")/.."
 . build/sources.conf

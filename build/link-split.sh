@@ -1,4 +1,5 @@
 #!/bin/sh -e
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 # The split image: the browser linked statically as usual, but with its
 # code (and read-only data) at an address of its own, away from its data,
 # so that the loader (package/minibrowser/loader) can put one copy of the

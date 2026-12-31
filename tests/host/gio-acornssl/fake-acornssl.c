@@ -1,3 +1,4 @@
+/* Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE. */
 /*
  * A stand-in for acornssl-swi.c on Linux, for testing gio-acornssl.c: no
  * encryption, the bytes go straight through the socket. As AcornSSL, the

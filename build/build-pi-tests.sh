@@ -1,4 +1,5 @@
 #!/bin/sh -e
+# Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 # NetTest for the Pi (tests/pi/nettest.c): a plain RISC OS program
 cd "$(dirname "$0")/.."
 . build/env.sh

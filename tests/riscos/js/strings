@@ -1,3 +1,4 @@
+// Copyright (C) 2026 Andrew Youll. BSD-2-Clause: see LICENSE.
 // JSCTest strings: the string paths that now use NEON on 32-bit ARM
 // (equality, search, Latin-1/UTF-16, UTF-8 conversion). Output must match Node's.
 var isNode = typeof process !== "undefined" && process.versions && process.versions.node;
