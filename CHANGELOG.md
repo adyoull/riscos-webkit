@@ -10,6 +10,13 @@ so on) are in riscos-unixlib-web's changelog.
 build number and goes on counting; after 1.0.0.999 comes 1.0.1.000. It's a public beta, and
 says so in the splash screen, the Info box, about:strada, !Help and the guide.
 
+## 31 December 2026
+
+- **1.0.0.481** With no room for another task, a site's service worker was tried again without
+  end, each time with RISC OS's "Unable to allocate logical address space" box. Room is looked
+  for first now, and a worker that can't start is left alone for a minute: the page carries on
+  without it. "beta" after the version.
+
 ## 30 December 2026
 
 - **0.0.0.480** The crash itself: coming back to a hidden tab, after a page with a blurred,
