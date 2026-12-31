@@ -24,6 +24,17 @@ port.
 | [User Guide](docs/guide/index.html) | Using it, with every key and system variable. Also in `!Strada.Guide`, and on the toolbar menu |
 | [History](docs/HISTORY.md) | Why things were done, and what was measured, build by build to December 2026 |
 
+## Screenshots
+
+| | |
+|---|---|
+| ![Strada's home page](docs/screenshots/home.png) | ![Wikipedia's page about RISC OS, with the toolbar menu open](docs/screenshots/page-and-menu.png) |
+| The home page | A page, and the toolbar menu |
+| ![Big Buck Bunny playing on YouTube](docs/screenshots/video.png) | ![The home page at dusk, showing the weather in Reykjavik](docs/screenshots/home-weather.png) |
+| YouTube on an ARMX6 | The home page with the weather on |
+
+*Big Buck Bunny* is © Blender Foundation, www.bigbuckbunny.org (Creative Commons Attribution). Wikipedia's text is under Creative Commons Attribution-ShareAlike. Other material in the pictures belongs to its owners.
+
 ## What works
 
 - **Pages:** HTML, CSS, SVG, canvas, web fonts, JPEG, PNG, GIF and WebP, forms.
