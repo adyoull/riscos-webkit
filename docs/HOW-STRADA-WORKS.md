@@ -3,15 +3,16 @@
 Strada is WebKit (WebKitGTK 2.54.6) on RISC OS. These drawings show its three
 tasks, what's inside the program, the JITs, how pages and video reach the
 screen, what runs on which core, and how it is built and started. They
-describe build 0.0.0.412.
+describe build 1.0.0.485.
 
 The pictures are made by [`diagrams/make-diagrams.py`](diagrams/make-diagrams.py):
 change the text there, run it and commit what it writes.
 
 ## The three tasks
 
-The browser starts a task for the network and one for pages. The tabs share the
-page task, because each one costs a good deal of memory and address space. A
+The browser starts a task for the network and one for pages. On a Pi 4 with MWC each
+tab has a page task of its own (below). Elsewhere the tabs share one, because each
+costs a good deal of memory and address space. A
 site with extra security, and a private window, gets a page task of its own. A
 page that crashes takes its task with it, and any other tabs in that task show
 a "Try again" button; the browser itself carries on.
@@ -171,7 +172,8 @@ they come (2.54.6 took a day). What makes the next move easier:
 
 On RISC OS on Linux, RISC3D's driver is Linux3D. It passes the RISC OS Mesa's commands
 to `rol-3d`, a Linux helper that replays them through Linux's own Mesa and driver.
-Otherwise Strada behaves there as it does on native RISC OS.
+For now the GPU is off there unless `*Set Strada$GPU on`: the processor draws the pages.
+Linux3D 0.09 lets worker cores use the GPU, but it needs more testing with Strada.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/screen-dark.svg">
@@ -182,6 +184,9 @@ Otherwise Strada behaves there as it does on native RISC OS.
 
 Each machine has its own way round the page. On the ARMX6 Strada asks sites for 540 lines at most, so that it keeps up; `Strada$VideoMax` changes that.
 
+On RISC OS on Linux the processor decodes the video, up to 720 lines, as the Pi's decoder
+can't be used from there yet. `*Set Strada$VideoDecoder hardware` tries it.
+
 The ARMX6 has two graphics cores, and EtnaRender drives both: the GC2000 draws pages,
 and the GC320, for 2D, puts video in the window.
 
@@ -189,7 +194,7 @@ Hidden tabs give back their part of the graphics memory after 5 seconds, or at o
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/video-dark.svg">
-  <img alt="The path of a video picture on the ARMX6 and on the Raspberry Pi 4" src="diagrams/video.svg">
+  <img alt="The path of a video picture on the ARMX6, on the Raspberry Pi 4 and on RISC OS on Linux" src="diagrams/video.svg">
 </picture>
 
 ## Which core does what
@@ -219,7 +224,7 @@ linker, `ld-riscos` and SOManager) must be ARM code: a library finds its own
 data through `ldr rX, [rY, #__GOTT_INDEX__]`, which there is only an ARM form
 of. So Strada is linked statically.
 
-A plain static program would put 132 MB of code in the slot of each of the
+A plain static program would put 137 MB of code in the slot of each of the
 three tasks. The **split image** avoids that, and gives what a shared library
 would have: `build/link-split.sh` links the program at three addresses,
 `tools/mksplit.py` compares the three to find every address of code, and the

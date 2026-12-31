@@ -113,7 +113,7 @@ pre code { background:none; padding:0; }
 <tr><td>WebKit network</td><td>Fetches everything from the internet, and keeps cookies and the cache.</td></tr>
 </table>
 <p>They start with Strada and end with it. You never need to quit them yourself. There's a small fourth one, <b>Strada links</b>, which takes web links from other programs.</p>
-<div class="box tech"><b class="label">TECHNICAL STUFF</b>The three tasks are the same program, and share one copy of its 132 MB of code. If a page crashes, its task ends and the tabs in it offer to try again. The browser carries on. The project's page <i>How Strada works and is built</i> has diagrams of all this.</div>
+<div class="box tech"><b class="label">TECHNICAL STUFF</b>The three tasks are the same program, and share one copy of its 137 MB of code. If a page crashes, its task ends and the tabs in it offer to try again. The browser carries on. The project's page <i>How Strada works and is built</i> has diagrams of all this.</div>
 
 <h3 class="chapter" id="ch2"><span>2</span> Installing and starting</h3>
 <h4>What you need</h4>
@@ -342,7 +342,7 @@ pre code { background:none; padding:0; }
 <li><b>Close other programs</b> that keep the processor busy, such as remote desktop servers.</li>
 <li><b>Lower the video size</b> (<a href="#ch10">Chapter 10</a>) if video stutters.</li>
 </ol>
-<div class="box tech"><b class="label">TECHNICAL STUFF</b>On an ARMX6 with MWC, the page's own scripts run on another core too, so the desktop stays free while a heavy page loads. On a Pi 4 that's a choice: <code>*Set Strada$MainCore worker</code> before starting. On either, <code>*Set Strada$MainCore core0</code> keeps scripts on the first core.</div>
+<div class="box tech"><b class="label">TECHNICAL STUFF</b>With MWC, the page's own scripts run on another core too, so the desktop stays free while a heavy page loads. <code>*Set Strada$MainCore core0</code>, before starting, keeps them on the first core.</div>
 
 <!-- ============================================================ -->
 <h2 class="part" id="part6">Part VI: The Part of Tens<small>Quick answers</small></h2>

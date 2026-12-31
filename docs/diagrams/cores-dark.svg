@@ -19,8 +19,6 @@
 <circle cx="46" cy="268" r="2.6" fill="#eef4fa"/>
 <text x="56" y="273" font-size="14" fill="#eef4fa" text-anchor="start">SWIs that worker threads ask for: MWC</text>
 <text x="56" y="292" font-size="14" fill="#eef4fa" text-anchor="start">sends them here</text>
-<circle cx="46" cy="309" r="2.6" fill="#eef4fa"/>
-<text x="56" y="314" font-size="14" fill="#eef4fa" text-anchor="start">Pi 4: the page's scripts and layout</text>
 <rect x="420" y="112" width="672" height="352" rx="8" fill="#4a3411" stroke="#ffb547" stroke-width="2"/>
 <text x="434" y="140" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">Worker cores (three on a Pi 4 or a quad ARMX6)</text>
 <rect x="440" y="160" width="204" height="50" rx="8" fill="#1d2836" stroke="#5d6c7c" stroke-width="2"/>
@@ -44,7 +42,7 @@
 <rect x="440" y="344" width="632" height="106" rx="8" fill="#1b2c5c" stroke="#86a4ff" stroke-width="2"/>
 <text x="454" y="372" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">Stage 2: the page's scripts and layout too</text>
 <text x="454" y="395" font-size="14" fill="#eef4fa" text-anchor="start">The web content task's main thread moves to a worker, and a small "pump" thread stays on</text>
-<text x="454" y="414" font-size="14" fill="#eef4fa" text-anchor="start">core 0 for the Wimp. The default on the ARMX6; on a Pi 4 it's a choice:</text>
-<text x="454" y="437" font-size="14" fill="#eef4fa" text-anchor="start">*Set Strada$MainCore worker</text>
+<text x="454" y="414" font-size="14" fill="#eef4fa" text-anchor="start">core 0 for the Wimp. The default with MWC on the ARMX6, the Pi 4 and RISC OS on Linux.</text>
+<text x="454" y="437" font-size="14" fill="#eef4fa" text-anchor="start">*Set Strada$MainCore core0 keeps it on core 0</text>
 <path d="M358 250L420 250" fill="none" stroke="#9fb0c1" stroke-width="2.5" marker-end="url(#a)" marker-start="url(#a)"/>
 </svg>

@@ -111,11 +111,13 @@ See [how Strada works](docs/HOW-STRADA-WORKS.md).
 
 Octane 2.0, higher is better. One run each, so allow about 5% either way.
 
-| Machine | Build | Page scripts on core 0 | On a worker core (stage 2) |
-|---|---|---|---|
-| Raspberry Pi 4 | 0.0.0.372 | 5,454 (the default) | 5,632 |
-| ARMX6 | 0.0.0.376 | not run | 1,402 (the default) |
+| Machine | Build | Octane |
+|---|---|---|
+| Raspberry Pi 4 | 1.0.0.485 | 5,721 |
+| Raspberry Pi 4, RISC OS on Linux | 1.0.0.485 | 4,790 |
+| ARMX6 | 0.0.0.376 | 1,402 |
 
+These are with MWC, which runs the page's scripts on a worker core by default.
 `*Set Strada$MainCore worker` or `core0`, before starting, chooses.
 
 ## Names to know

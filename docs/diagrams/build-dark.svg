@@ -46,6 +46,6 @@
 <rect x="582" y="478" width="510" height="66" rx="8" fill="#1d2836" stroke="#5d6c7c" stroke-width="2"/>
 <text x="596" y="506" font-size="17" fill="#eef4fa" text-anchor="start" font-weight="700">Mesa</text>
 <text x="596" y="529" font-size="14" fill="#eef4fa" text-anchor="start">Loaded from !MesaLibs through SOManager, shared with other programs</text>
-<text x="582" y="570" font-size="14" fill="#b4c2d0" text-anchor="start">Sharing Code saves about 260 MB, and changing task doesn't have to map it</text>
+<text x="582" y="570" font-size="14" fill="#b4c2d0" text-anchor="start">Sharing Code saves about 270 MB, and changing task doesn't have to map it</text>
 <text x="582" y="589" font-size="14" fill="#b4c2d0" text-anchor="start">in and out.</text>
 </svg>

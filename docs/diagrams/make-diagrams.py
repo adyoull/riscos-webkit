@@ -73,10 +73,10 @@ class D:
 
 def tasks(t):
     d = D(1120, 560, "Strada's three tasks", "The browser, network and web content tasks and what passes between them.", t)
-    d.para(28, 70, 1060, "One program, started three times. The Task Manager shows all three; quitting Strada ends the other two.", 15, False, "soft")
+    d.para(28, 70, 1060, "One program, started once for each task. On a Pi 4 with MWC every tab has a web content task of its own; elsewhere the tabs share one. Quitting Strada ends them all.", 15, False, "soft")
     d.box(28, 110, 300, 236, "teal", "Strada", ["The browser itself", "- Window, tabs, toolbar, menus", "- Icon bar, Choices", "- Bookmarks, history, passwords", "- Advert and tracker blocker's rules", "- Save boxes and dragging", "- Has the GPU copy the page into the window"])
-    d.box(770, 110, 322, 270, "orange", "WebKit web content", ["The page", "- Runs its scripts (JavaScriptCore)", "- Styles and layout (WebCore)", "- Paints and composites (Skia)", "- Decodes video and sound (reelcore)", "- Guarded: no opening of your files, no network of its own (calls and network cameras apart), no starting of programs"])
-    d.box(400, 340, 300, 192, "blue", "WebKit network", ["All fetching", "- http and https (libsoup, HTTP/1.1)", "- TLS 1.2 and 1.3 (Mbed TLS)", "- Cookies, cache, site storage", "- Checks which site may read what"])
+    d.box(770, 110, 322, 270, "orange", "WebKit web content", ["The page, or all of them", "- Runs its scripts (JavaScriptCore)", "- Styles and layout (WebCore)", "- Paints and composites (Skia)", "- Decodes video and sound (reelcore)", "- Guarded: no opening of your files, no network of its own (calls and network cameras apart), no starting of programs"])
+    d.box(400, 340, 300, 192, "blue", "WebKit network", ["All fetching", "- http and https (libsoup, HTTP/2)", "- TLS 1.2 and 1.3 (Mbed TLS)", "- Cookies, cache, site storage", "- Checks which site may read what"])
     d.arrow([(328, 160), (770, 160)], "pages to open, clicks, keys", 549, 150, lw=380)
     d.arrow([(770, 215), (328, 215)], "finished pictures of the page and video", 549, 205, lw=420)
     d.text(549, 240, "(shared memory and GPU buffers)", 13, False, "soft", "middle")
@@ -116,7 +116,7 @@ def jits(t):
 def engine(t):
     d = D(1120, 806, "What's inside Strada", "Layers of the program: front end, WebKit, WebCore and JavaScriptCore, libraries, UnixLib, modules, RISC OS.", t)
     d.o.append(f'<rect x="16" y="62" width="1088" height="528" rx="12" fill="none" stroke="{t["offL"]}" stroke-width="2" stroke-dasharray="7 5"/>')
-    d.text(30, 86, "One program, linked whole: Code, 132 MB. WebKit is Thumb-2 code; the libraries under it are ARM code", 14, False, "soft")
+    d.text(30, 86, "One program, linked whole: Code, 137 MB. WebKit is Thumb-2 code; the libraries under it are ARM code", 14, False, "soft")
     d.box(28, 98, 1064, 66, "teal", "Front end: StradaUI", ["Tabs, Choices, passwords, blocker, Hotlist, Save boxes, inspector, captions over video"])
     d.box(28, 176, 1064, 66, "blue", "WebKit", ["The three tasks and the messages between them, the network side, the guard, sharing of pictures"])
     d.box(28, 254, 660, 134, "blue", "WebCore", ["- HTML and SVG parsing, DOM, CSS, layout, text shaping", "- Painting, layers and the Skia compositor", "- Media: MSE, Web Audio, WebRTC, canvas", "- Fetch, storage, Web Workers"])
@@ -134,7 +134,7 @@ def engine(t):
     return d
 
 def screen(t):
-    d = D(1120, 582, "From a web address to the screen", "Seven steps from fetching to presenting, and the GPU path on each machine.", t)
+    d = D(1120, 600, "From a web address to the screen", "Seven steps from fetching to presenting, and the GPU path on each machine.", t)
     st = [("Fetch", "Network task. The blocker drops adverts and trackers", "blue"), ("Parse", "HTML becomes the page's tree, the DOM", "orange"),
           ("Style", "CSS rules matched by the selector JIT", "orange"), ("Layout", "Where every box and line of text goes", "orange"),
           ("Paint", "Skia draws tiles, on the worker cores", "orange"), ("Composite", "Skia puts the layers together on the GPU", "orange"),
@@ -159,12 +159,12 @@ def screen(t):
         d.box(round(X), 446, 114, 58, c, v, hs=13)
         if i: d.arrow([(round(X) - 16, 475), (round(X), 475)])
     d.para(28, 534, 1060, "rol-3d is a Linux program: it replays the RISC OS Mesa's commands through Linux's own Mesa.", 14, False, "soft")
-    d.para(28, 556, 1060, "Simple pages that move no layers about are painted and copied by the processor alone, which is quicker for them. Without a GPU driver, every page is.", 14, False, "soft")
+    d.para(28, 556, 1060, "Simple pages that move no layers about are painted and copied by the processor alone, which is quicker for them. Without a GPU driver every page is, and on RISC OS on Linux too for now, unless Strada$GPU is on.", 14, False, "soft")
     return d
 
 def video(t):
-    d = D(1120, 672, "How video reaches the screen", "Video path on the ARMX6 and on the Raspberry Pi 4.", t)
-    d.para(28, 70, 1060, "A playing video isn't drawn into the page: it goes round it, so the page needn't be redrawn for each picture.", 15, False, "soft")
+    d = D(1120, 850, "How video reaches the screen", "Video path on the ARMX6, on the Raspberry Pi 4 and on RISC OS on Linux.", t)
+    d.para(28, 70, 1060, "A playing video isn't drawn into the page: it goes round it, so the page needn't be redrawn for each picture. RISC OS on Linux is the exception for now.", 15, False, "soft")
     a = [("Fetch", "The site's script asks for pieces of video; the network task gets them", "blue"), ("Unpack", "reelcore, on FFmpeg, separates video and sound", "orange")]
     for i, (h, b, c) in enumerate(a): d.box(28 + i * 270, 100, 230, 108, c, h, [b])
     d.arrow([(258, 158), (298, 158)])
@@ -182,17 +182,19 @@ def video(t):
         ("Captions", "Captions and controls over the video are blended into the picture", "teal"), ("GC320", "The 2D chip scales it into the window, at the screen's refresh", "teal"), ("Screen", "Page and video together, shown by the i.MX6's IPU", "road")])
     lane(472, "Raspberry Pi 4", [("VideoCore or HEVC block", "H.264 by the VideoCore, H.265 by the Pi 4's own decoder", "orange"), ("StradaIPC", "Puts the picture into the overlay from the web content task, at the refresh", "orange"),
         ("Overlay", "The display hardware scales it and lays it over the window", "road"), ("Screen", "No copying by the processor", "road")])
-    d.para(28, 636, 1060, "Other formats are decoded by FFmpeg on the processor. When something on the page covers or fades a video in a way its path can't show, the GPU draws the video as part of the page.", 14, False, "soft")
+    lane(654, "RISC OS on Linux", [("FFmpeg", "The processor unpacks H.264, on the worker cores, up to 720 lines", "orange"), ("Shared memory", "The web content task passes the page, with the video in it, to Strada's task", "orange"),
+        ("Strada", "Copies what changed into the window", "teal"), ("Screen", "Linux shows RISC OS's screen", "road")])
+    d.para(28, 816, 1060, "Other formats are decoded by FFmpeg on the processor. When something on the page covers or fades a video in a way its path can't show, the GPU draws the video as part of the page.", 14, False, "soft")
     return d
 
 def cores(t):
     d = D(1120, 490, "Which core does what", "Work on core 0 and on MWC's worker cores.", t)
     d.para(28, 70, 1060, "RISC OS and the desktop run on core 0 only. Multicore's MWC module runs Strada's threads on the others. Without MWC, everything runs on core 0.", 15, False, "soft")
-    d.box(28, 112, 330, 352, "teal", "Core 0", ["- The Wimp, windows and menus", "- Strada's own window (GTK)", "- The network task's sockets", "- Messages between the tasks", "- Handing video to the decoder", "- SWIs that worker threads ask for: MWC sends them here", "- Pi 4: the page's scripts and layout"])
+    d.box(28, 112, 330, 352, "teal", "Core 0", ["- The Wimp, windows and menus", "- Strada's own window (GTK)", "- The network task's sockets", "- Messages between the tasks", "- Handing video to the decoder", "- SWIs that worker threads ask for: MWC sends them here"])
     d.box(420, 112, 672, 352, "orange", "Worker cores (three on a Pi 4 or a quad ARMX6)", [])
     j = ["Painting tiles (Skia)", "Compositor", "Garbage collection", "Decoding pictures", "Web Workers", "TLS connection set-up", "FFmpeg's decoding", "CSS blur and filters", "Web Audio reverb"]
     for i, v in enumerate(j): d.box(440 + (i % 3) * 214, 160 + (i // 3) * 60, 204, 50, "off", v, hs=14)
-    d.box(440, 344, 632, 106, "blue", "Stage 2: the page's scripts and layout too", ["The web content task's main thread moves to a worker, and a small \"pump\" thread stays on core 0 for the Wimp. The default on the ARMX6; on a Pi 4 it's a choice:", "*Set Strada$MainCore worker"])
+    d.box(440, 344, 632, 106, "blue", "Stage 2: the page's scripts and layout too", ["The web content task's main thread moves to a worker, and a small \"pump\" thread stays on core 0 for the Wimp. The default with MWC on the ARMX6, the Pi 4 and RISC OS on Linux.", "*Set Strada$MainCore core0 keeps it on core 0"])
     d.arrow([(358, 250), (420, 250)], both=True)
     return d
 
@@ -211,7 +213,7 @@ def build(t):
     col(582, 510, "On RISC OS", [("!Run", "Checks for and loads the modules. Starter shows the loading window", "teal", 66), ("Loader", "Loads Code once into a dynamic area, and corrects its addresses for where that landed", "teal", 84),
         ("Strada", "The first task. Its own data is in its slot", "orange", 66), ("Web content and network tasks", "Started by the first. They use the same copy of Code", "orange", 66),
         ("Mesa", "Loaded from !MesaLibs through SOManager, shared with other programs", "off", 66)])
-    d.para(582, 570, 510, "Sharing Code saves about 260 MB, and changing task doesn't have to map it in and out.", 14, False, "soft")
+    d.para(582, 570, 510, "Sharing Code saves about 270 MB, and changing task doesn't have to map it in and out.", 14, False, "soft")
     return d
 
 def backports(t):

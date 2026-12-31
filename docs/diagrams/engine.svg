@@ -4,7 +4,7 @@
 <rect width="1120" height="806" fill="#ffffff"/>
 <text x="28" y="42" font-size="26" fill="#0e1b2e" text-anchor="start" font-weight="700">What's inside Strada</text>
 <rect x="16" y="62" width="1088" height="528" rx="12" fill="none" stroke="#98a4b1" stroke-width="2" stroke-dasharray="7 5"/>
-<text x="30" y="86" font-size="14" fill="#4b5a6b" text-anchor="start">One program, linked whole: Code, 132 MB. WebKit is Thumb-2 code; the libraries under it are ARM code</text>
+<text x="30" y="86" font-size="14" fill="#4b5a6b" text-anchor="start">One program, linked whole: Code, 137 MB. WebKit is Thumb-2 code; the libraries under it are ARM code</text>
 <rect x="28" y="98" width="1064" height="66" rx="8" fill="#d5f1ef" stroke="#0f8f8c" stroke-width="2"/>
 <text x="42" y="126" font-size="17" fill="#0e1b2e" text-anchor="start" font-weight="700">Front end: StradaUI</text>
 <text x="42" y="149" font-size="14" fill="#0e1b2e" text-anchor="start">Tabs, Choices, passwords, blocker, Hotlist, Save boxes, inspector, captions over video</text>

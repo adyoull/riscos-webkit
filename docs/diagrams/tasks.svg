@@ -3,7 +3,8 @@
 <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4.6" markerHeight="4.6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#51606f"/></marker></defs>
 <rect width="1120" height="560" fill="#ffffff"/>
 <text x="28" y="42" font-size="26" fill="#0e1b2e" text-anchor="start" font-weight="700">Strada's three tasks</text>
-<text x="28" y="70" font-size="15" fill="#4b5a6b" text-anchor="start">One program, started three times. The Task Manager shows all three; quitting Strada ends the other two.</text>
+<text x="28" y="70" font-size="15" fill="#4b5a6b" text-anchor="start">One program, started once for each task. On a Pi 4 with MWC every tab has a web content task of its own; elsewhere the tabs share one. Quitting</text>
+<text x="28" y="90" font-size="15" fill="#4b5a6b" text-anchor="start">Strada ends them all.</text>
 <rect x="28" y="110" width="300" height="236" rx="8" fill="#d5f1ef" stroke="#0f8f8c" stroke-width="2"/>
 <text x="42" y="138" font-size="17" fill="#0e1b2e" text-anchor="start" font-weight="700">Strada</text>
 <text x="42" y="161" font-size="14" fill="#0e1b2e" text-anchor="start">The browser itself</text>
@@ -22,7 +23,7 @@
 <text x="56" y="313" font-size="14" fill="#0e1b2e" text-anchor="start">window</text>
 <rect x="770" y="110" width="322" height="270" rx="8" fill="#ffecc9" stroke="#c77700" stroke-width="2"/>
 <text x="784" y="138" font-size="17" fill="#0e1b2e" text-anchor="start" font-weight="700">WebKit web content</text>
-<text x="784" y="161" font-size="14" fill="#0e1b2e" text-anchor="start">The page</text>
+<text x="784" y="161" font-size="14" fill="#0e1b2e" text-anchor="start">The page, or all of them</text>
 <circle cx="788" cy="179" r="2.6" fill="#0e1b2e"/>
 <text x="798" y="184" font-size="14" fill="#0e1b2e" text-anchor="start">Runs its scripts (JavaScriptCore)</text>
 <circle cx="788" cy="201" r="2.6" fill="#0e1b2e"/>
@@ -39,7 +40,7 @@
 <text x="414" y="368" font-size="17" fill="#0e1b2e" text-anchor="start" font-weight="700">WebKit network</text>
 <text x="414" y="391" font-size="14" fill="#0e1b2e" text-anchor="start">All fetching</text>
 <circle cx="418" cy="409" r="2.6" fill="#0e1b2e"/>
-<text x="428" y="414" font-size="14" fill="#0e1b2e" text-anchor="start">http and https (libsoup, HTTP/1.1)</text>
+<text x="428" y="414" font-size="14" fill="#0e1b2e" text-anchor="start">http and https (libsoup, HTTP/2)</text>
 <circle cx="418" cy="431" r="2.6" fill="#0e1b2e"/>
 <text x="428" y="436" font-size="14" fill="#0e1b2e" text-anchor="start">TLS 1.2 and 1.3 (Mbed TLS)</text>
 <circle cx="418" cy="453" r="2.6" fill="#0e1b2e"/>
