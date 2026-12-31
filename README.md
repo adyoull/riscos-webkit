@@ -98,7 +98,7 @@ use a good deal of memory.
   busy tabs (the Guardian, the BBC, Wikipedia and YouTube) worked in December's
   tests. When memory runs low, the tab looked at longest ago is put to sleep, and
   loads again when it's looked at.
-- **ARMX6, or without MWC:** the tabs share one page task, so if it fails they all
+- **ARMX6, RISC OS on Linux, or without MWC:** the tabs share one page task, so if it fails they all
   stop. The browser itself carries on, and **Try again** on each tab loads its
   page again. Two or three busy tabs at a time is best.
 
