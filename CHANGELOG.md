@@ -8,6 +8,13 @@ so on) are in riscos-unixlib-web's changelog.
 
 ## 30 December 2026
 
+- **0.0.0.480** The crash itself: coming back to a hidden tab, after a page with a blurred,
+  see-through part (`backdrop-filter`) had been left in it, used a layer already freed. That
+  layer's helper is taken away with it now, which also gives back its memory.
+- **0.0.0.479** A page whose main thread crashed on a worker core left its tabs stuck, loading
+  nothing, with no message. Its task ends now, so the tab says so and offers "Try again", and
+  the log has the crash's registers and stack (UnixLib 5.0.3.22-web94). Seen going from one
+  busy site to another.
 - **0.0.0.478** A link that asks for a new window opens in a new tab, as in other browsers (a
   script's own window is still a window). Folder listings show each file's date, where they
   said "(NULL)". Printing no longer leaves a gap in a table on the screen. UnixLib 5.0.3.22 final (web93), the same code as rc2.
