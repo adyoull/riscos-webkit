@@ -99,7 +99,8 @@
 <text x="42" y="674" font-size="17" fill="#0e1b2e" text-anchor="start" font-weight="700">Video</text>
 <text x="42" y="697" font-size="13" fill="#0e1b2e" text-anchor="start">Decoding hardware is separate from both: a Pi's VideoCore and overlay work</text>
 <text x="42" y="715" font-size="13" fill="#0e1b2e" text-anchor="start">without MWC or RISC3D. With no decoder that Strada knows, FFmpeg decodes</text>
-<text x="42" y="733" font-size="13" fill="#0e1b2e" text-anchor="start">on the processor. *Set Strada$VideoMax 480 asks sites for smaller pictures.</text>
+<text x="42" y="733" font-size="13" fill="#0e1b2e" text-anchor="start">on the processor. With no worker cores either, sites are asked for 480 lines at</text>
+<text x="42" y="751" font-size="13" fill="#0e1b2e" text-anchor="start">most (Strada$VideoMax changes it).</text>
 <rect x="572" y="646" width="520" height="126" rx="8" fill="#39424f" stroke="#39424f" stroke-width="2"/>
 <text x="586" y="672" font-size="15" fill="#ffffff" text-anchor="start" font-weight="700">What it costs: frames a second, moving boxes / scrolling</text>
 <text x="586" y="692" font-size="13" fill="#ffffff" text-anchor="start">Pi 4 with both: 61 / 43</text>

@@ -144,7 +144,8 @@ session are kept in <Choices$Write>.MiniBrowser. A new browser opens at
 the home page (Choices), in a window most of the screen's size.
 
 Needs: RISC OS 5 on ARMv7 (Pi 2 and later), a 16 or 32 bpp screen mode,
-from PackMan: SharedUnixLibrary, ARMEABISupport (1.08 or later), CryptRandom, and
+from PackMan: SharedUnixLibrary (1.16 or later) and CryptRandom, and
+(ARMEABISupport 1.08 is in !Strada, and used if yours is older or missing)
 riscos-mesa's !MesaLibs 20.3.5-26 or later in !Boot.Resources (from
 0.0.0.102: OpenGL is no longer inside Strada; every program using
 !MesaLibs shares one copy). With !RISC3D and a GPU driver (V3DRender on

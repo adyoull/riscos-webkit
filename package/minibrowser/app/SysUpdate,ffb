@@ -1,0 +1,84 @@
+10 REM >SysUpdate for !Strada: offers to bring !System's ARMEABISupport up to the one !Strada carries
+20 REM Copyright (c) 2026, Andrew Youll. BSD-2-Clause.
+30 REM !Run runs it only when an older ARMEABISupport is loaded and in use, so that Strada can't start.
+40 REM If the answer is Continue it keeps the old copy in <Choices$Write>.MiniBrowser, copies the new
+50 REM one over it and sets Strada$ABI to "done"; !Run then asks for a restart. It asks each time.
+60 DIM buf% 512, e% 260
+70 ON ERROR ON ERROR OFF : r% = FNask("Strada couldn't update !System's ARMEABISupport: " + REPORT$ + " (line " + STR$ERL + ")", 1) : END
+80 dir$ = FNvar("Strada$Dir") : IF dir$ = "" THEN END
+90 new$ = dir$ + ".ARMEABISupport"
+100 IF FNtype(new$) <> 1 THEN END
+110 REM the file System:Modules.ARMEABISupport really is, if there is one
+120 REM (Strada$SysUpdateTest names another file instead, for testing)
+130 old$ = FNvar("Strada$SysUpdateTest")
+140 IF old$ = "" THEN
+150   SYS "XOS_FSControl", 37, "System:Modules.ARMEABISupport", buf%, 0, 0, 512 TO ;f%
+160   IF f% AND 1 THEN END
+170   old$ = FNstr(buf%)
+180 ENDIF
+190 IF FNtype(old$) <> 1 THEN END
+200 oldv$ = FNver(old$) : newv$ = FNver(new$)
+210 IF oldv$ = "" OR newv$ = "" THEN END
+220 REM !System's is new enough: it only needs the restart
+230 IF VAL(oldv$) >= VAL(newv$) THEN PROCdone : END
+240 ch$ = FNvar("Choices$Write")
+250 IF ch$ <> "" THEN ch$ += ".MiniBrowser" : SYS "XOS_File", 8, ch$
+260 m$ = "Strada needs ARMEABISupport " + newv$ + " or later, and your !System has " + oldv$ + ". Update !System to " + newv$ + "?"
+270 IF ch$ <> "" THEN m$ += " The old copy is kept in Choices."
+280 IF FNask(m$, 3) <> 1 THEN END
+290 REM copy (OS_FSControl 26, flags 2: force); "." in the version is "/" in a file name
+300 IF ch$ <> "" THEN SYS "OS_FSControl", 26, old$, ch$ + ".ARMEABISupport-" + FNslash(oldv$), 2
+310 SYS "OS_FSControl", 26, new$, old$, 2
+320 IF FNver(old$) = newv$ THEN PROCdone
+330 END
+340 :
+350 DEF PROCdone
+360 SYS "OS_SetVarVal", "Strada$ABI", "done", 4, 0, 0
+370 ENDPROC
+380 :
+390 DEF FNvar(v$)
+400 LOCAL n%, f%
+410 SYS "XOS_ReadVarVal", v$, buf%, 511, 0, 3 TO ,,n% ;f%
+420 IF f% AND 1 THEN =""
+430 buf%?n% = 13
+440 =$buf%
+450 :
+460 DEF FNstr(p%)
+470 LOCAL s$
+480 WHILE ?p% >= 32 : s$ += CHR$?p% : p% += 1 : ENDWHILE
+490 =s$
+500 :
+510 DEF FNslash(v$)
+520 LOCAL i%
+530 FOR i% = 1 TO LEN(v$) : IF MID$(v$, i%, 1) = "." THEN MID$(v$, i%, 1) = "/"
+540 NEXT
+550 =v$
+560 :
+570 DEF FNtype(f$)
+580 LOCAL t%, f%
+590 SYS "XOS_File", 17, f$ TO t% ;f%
+600 IF f% AND 1 THEN =0
+610 =t%
+620 :
+630 REM a module file's version: the number after the tab(s) in its help string
+640 DEF FNver(f$)
+650 LOCAL h%, o%, s$, c%, v$
+660 h% = OPENIN(f$) : IF h% = 0 THEN =""
+670 PTR#h% = &14 : o% = BGET#h% + (BGET#h% << 8) + (BGET#h% << 16) + (BGET#h% << 24)
+680 IF o% <= 0 OR o% >= EXT#h% THEN CLOSE#h% : =""
+690 PTR#h% = o%
+700 REPEAT c% = BGET#h% : IF c% >= 32 OR c% = 9 THEN s$ += CHR$c%
+710 UNTIL c% = 0 OR EOF#h% OR LEN(s$) > 80
+720 CLOSE#h%
+730 c% = INSTR(s$, CHR$9) : IF c% = 0 THEN =""
+740 WHILE MID$(s$, c%, 1) = CHR$9 OR MID$(s$, c%, 1) = " " : c% += 1 : ENDWHILE
+750 WHILE INSTR("0123456789.", MID$(s$, c%, 1)) AND c% <= LEN(s$) : v$ += MID$(s$, c%, 1) : c% += 1 : ENDWHILE
+760 =v$
+770 :
+780 REM an error box titled Strada, asking (flags 3: OK and Cancel) or telling (1: OK)
+790 DEF FNask(m$, b%)
+800 LOCAL r%, c%
+810 c% = 1 : IF b% = 3 THEN c% = 4
+820 !e% = 0 : $(e% + 4) = LEFT$(m$, 250)
+830 SYS "Wimp_ReportError", e%, b% OR &100 OR (c% << 9), "Strada" TO , r%
+840 =r%

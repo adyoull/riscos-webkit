@@ -12,6 +12,11 @@ says so in the splash screen, the Info box, about:strada, !Help and the guide.
 
 ## 31 December 2026
 
+- **1.0.0.486** ARMEABISupport 1.08 comes with Strada. It's used if the computer has none, or in
+  place of an older one that nothing is using; if an older one is in use, Strada offers to
+  update `!System`'s copy (the old one is kept in `<Choices$Write>.MiniBrowser`). With no video
+  decoder and no worker cores, sites are offered 480 lines at most, not 1080. The guide: which
+  core runs scripts, and copy-protected video.
 - **1.0.0.485** RISC OS on Linux on a Pi 4: a video could take half a minute to start, or not
   start at all. The Pi's own video decoder can't be used there yet, and each try cost 3 seconds.
   The processor decodes video there from the start, up to 720p. `Strada$VideoDecoder hardware`

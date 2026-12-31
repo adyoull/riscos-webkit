@@ -227,7 +227,7 @@ def without(t):
         d.box(x, 528, 188, 98, c, h, [b], 13, 15)
         if i < 4: d.arrow([(x + 188, 575), (x + 219, 575)])
         x += 219
-    d.box(28, 646, 520, 126, "orange", "Video", ["Decoding hardware is separate from both: a Pi's VideoCore and overlay work without MWC or RISC3D. With no decoder that Strada knows, FFmpeg decodes on the processor. *Set Strada$VideoMax 480 asks sites for smaller pictures."], 13)
+    d.box(28, 646, 520, 126, "orange", "Video", ["Decoding hardware is separate from both: a Pi's VideoCore and overlay work without MWC or RISC3D. With no decoder that Strada knows, FFmpeg decodes on the processor. With no worker cores either, sites are asked for 480 lines at most (Strada$VideoMax changes it)."], 13)
     d.box(572, 646, 520, 126, "road", "What it costs: frames a second, moving boxes / scrolling", ["Pi 4 with both: 61 / 43", "Pi 4, no GPU: 32 / 46", "Pi 4, no GPU, one core: 22 / 40", "ARMX6 with both: 50 / 16. No GPU: 13 / 10.5"], 13, 15)
     d.para(28, 798, 1060, "Measured with build 0.0.0.474 on Strada's own GPU test page, with the parts switched off, one run each. Not yet tried on a computer that has neither.", 14, False, "soft")
     return d

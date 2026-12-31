@@ -19,7 +19,16 @@ RMEnsure SharedUnixLibrary 1.16 Error Strada needs SharedUnixLibrary 1.16 or lat
 | ARMEABISupport 1.08: 1.03 (on an i.MX6, 13 Dec) stopped the browser
 | task with a data abort as it started
 RMEnsure ARMEABISupport 1.08 IfThere System:Modules.ARMEABISupport Then RMLoad System:Modules.ARMEABISupport
-RMEnsure ARMEABISupport 1.08 Error Strada needs ARMEABISupport 1.08 or later. Update it with PackMan, then restart the computer.
+| !Strada carries 1.08: used if there's none, or in place of an older one
+| that nothing is using. One in use can't be replaced: SysUpdate then
+| offers to update !System's copy, which takes a restart
+RMEnsure ARMEABISupport 1.08 X RMLoad <Strada$Dir>.ARMEABISupport
+Set Strada$ABI ok
+RMEnsure ARMEABISupport 1.08 Set Strada$ABI old
+If "<Strada$ABI>" = "old" Then BASIC -quit <Strada$Dir>.SysUpdate
+If "<Strada$ABI>" = "done" Then Error Strada's update of the ARMEABISupport module is in place, and an older one is still running. Please restart the computer, then run Strada again.
+Unset Strada$ABI
+RMEnsure ARMEABISupport 1.08 Error Strada needs ARMEABISupport 1.08 or later, and an older one is running. Run Strada again to update it, or install it with PackMan, then restart the computer.
 | The thread ticker built with this program's UnixLib (interface 2)
 RMEnsure PThreadTicker 0.03 RMLoad <Strada$Dir>.PThrTicker
 RMEnsure PThreadTicker 0.03 Error Strada needs PThreadTicker 0.03 or later.

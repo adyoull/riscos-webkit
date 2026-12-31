@@ -8,7 +8,7 @@
 Strada is a web browser for RISC OS: WebKit, the engine Safari uses, ported to
 32-bit ARM RISC OS 5 with its JavaScript compilers.
 
-**Strada is built from WebKitGTK 2.54.6 now** (1.0.0.485, 31 Dec 2026).
+**Strada is built from WebKitGTK 2.54.6 now** (1.0.0.486, 31 Dec 2026).
 
 **Work in progress.** There has been no release yet, and this repository is
 private. AI (Anthropic's Claude) has been used as a coding assistant on this
@@ -87,7 +87,8 @@ are optional: [what changes without them](docs/HOW-STRADA-WORKS.md#without-mwc-o
 
 | | |
 |---|---|
-| **Needed** | SharedUnixLibrary 1.16, ARMEABISupport 1.08, CryptRandom, and [riscos-mesa](https://github.com/adyoull/riscos-mesa)'s `!MesaLibs` 20.3.5-26 (20.3.5-38 on an ARMX6: a GPU hang is fixed there), or later |
+| **Needed** | SharedUnixLibrary 1.16, CryptRandom, and [riscos-mesa](https://github.com/adyoull/riscos-mesa)'s `!MesaLibs` 20.3.5-26 (20.3.5-38 on an ARMX6: a GPU hang is fixed there), or later |
+| **Comes with Strada** | ARMEABISupport 1.08 (GCCSDK's, MIT), used if yours is older or missing |
 | **For the GPU** | [RISC3D](https://github.com/adyoull/riscos-risc3d) with [V3DRender](https://github.com/adyoull/riscos-v3drender) (Pi 4) or [EtnaRender](https://github.com/adyoull/riscos-etnarender) (ARMX6). On RISC OS on Linux, RISC3D's own Linux3D |
 | **For the other cores** | [MWC](https://github.com/adyoull/riscos-mwc) |
 | **For sound** | SharedSound, StreamManager and SharedSoundBuffer |

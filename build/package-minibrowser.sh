@@ -140,6 +140,9 @@ if [ -f docs/guide/index.html ]; then
   for f in docs/guide/images/*.png; do [ -f "$f" ] && cp "$f" "$A/Guide/images/$(basename "$f"),b60"; done
 fi
 cp "$PTHTICKER" "$A/PThrTicker,ffa"
+# ARMEABISupport 1.08 (GCCSDK), for computers with none or an older one
+cp module/armeabisupport/ARMEABISupport,ffa "$A/ARMEABISupport,ffa"
+cp licences/ARMEABISupport "$A/Licences/ARMEABISupport,fff"
 # StradaIPC (module/stradaipc): the video overlay's frames and waking
 bash module/stradaipc/build.sh "$WORK/stradaipc" >/dev/null
 cp "$WORK/stradaipc/StradaIPC,ffa" "$A/StradaIPC,ffa"
@@ -210,6 +213,7 @@ riscos-mesa (EGL, OpenGL ES, OSMesa, the GPU library): not included; it's
   loaded from !MesaLibs (MIT; Mesa's licences come with it) by somlink
   (BSD 2-clause, Andrew Youll) through GCCSDK's SOManager module.
 UnixLib (riscos-unixlib-web): the UnixLib licences.
+The ARMEABISupport module: GCCSDK's, MIT (ARMEABISupport).
 Mbed TLS (https connections): Apache 2.0 (MbedTLS).
 DejaVu Sans (fonts): the DejaVu/Bitstream Vera licence (fonts.Licence).
 Noto Color Emoji (fonts): SIL Open Font License 1.1 (Emoji).

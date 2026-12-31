@@ -120,7 +120,7 @@ pre code { background:none; padding:0; }
 <ul>
 <li>RISC OS 5 on an ARMv7 computer or later. It's tested on a Raspberry Pi 4 and an ARMX6. A Pi 4 is about four times as fast at running pages' scripts.</li>
 <li>A few hundred MB of free memory, and a screen mode of 32 thousand or 16 million colours.</li>
-<li>From PackMan: <b>SharedUnixLibrary</b> 1.16 or later, <b>ARMEABISupport</b> 1.08 or later, and <b>CryptRandom</b>.</li>
+<li>From PackMan: <b>SharedUnixLibrary</b> 1.16 or later, and <b>CryptRandom</b>. Strada brings ARMEABISupport 1.08 with it, and offers to update yours if it&rsquo;s older.</li>
 <li><b>!MesaLibs</b> 20.3.5-26 or later in <code>!Boot.Resources</code> (20.3.5-29 or later on an ARMX6).</li>
 </ul>
 <p>These aren't essential, but make Strada better:</p>
@@ -364,7 +364,7 @@ pre code { background:none; padding:0; }
 <h3 class="chapter" id="ch19"><span>19</span> Problems and what to do about them</h3>
 <table>
 <tr><th>What you see</th><th>What to do</th></tr>
-<tr><td>Strada says it needs something</td><td>Install or update what it names with PackMan. After updating ARMEABISupport, restart the computer.</td></tr>
+<tr><td>Strada says it needs something</td><td>Install or update what it names with PackMan. If it offers to update ARMEABISupport, click <b>Continue</b>, then restart the computer.</td></tr>
 <tr><td>The first page takes a long time</td><td>A program this big takes a while to load the first time after a restart. Later starts are quicker.</td></tr>
 <tr><td>Part of a page is missing, or a button does nothing</td><td>Click the padlock and untick <b>Block adverts and trackers</b> (<a href="#ch12">Chapter 12</a>).</td></tr>
 <tr><td>A page looks out of date</td><td><kbd>Ctrl</kbd>+<kbd>F5</kbd> fetches it afresh.</td></tr>
