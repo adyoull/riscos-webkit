@@ -14,8 +14,8 @@ version at that date. The port began on 2.44, moved to 2.52.6 and then to 2.54.
 It uses the graphics chip and video decoder where Strada supports them, and the other
 cores with Multicore's MWC. Without them it does the same work on the processor, more slowly.
 
-**Work in progress.** There has been no release yet, and this repository is
-private. AI (Anthropic's Claude) has been used as a coding assistant on this
+**Public beta.** Downloads are on the [releases page](https://github.com/adyoull/riscos-webkit/releases).
+Please report problems as [issues](https://github.com/adyoull/riscos-webkit/issues). AI (Anthropic's Claude) has been used as a coding assistant on this
 port.
 
 | Read | For |
@@ -102,7 +102,9 @@ are optional: [what changes without them](docs/HOW-STRADA-WORKS.md#without-mwc-o
 
 | | |
 |---|---|
-| **Needed** | SharedUnixLibrary 1.16, CryptRandom, and [riscos-mesa](https://github.com/adyoull/riscos-mesa)'s `!MesaLibs` 20.3.5-26 (20.3.5-38 on an ARMX6: a GPU hang is fixed there), or later |
+| **Needed** | SharedUnixLibrary 1.16, CryptRandom, and [riscos-mesa](https://github.com/adyoull/riscos-mesa)'s `!MesaLibs` 20.3.5-39, or later |
+| **Memory and disc** | About 500 MB of memory free for a page or two, 1 GB or more for several busy ones. About 180 MB of disc space, and more for the cache |
+| **Screen** | 32 thousand or 16 million colours |
 | **Comes with Strada** | ARMEABISupport 1.08 (GCCSDK's, MIT), used if yours is older or missing |
 | **For the GPU** | [RISC3D](https://github.com/adyoull/riscos-risc3d) with [V3DRender](https://github.com/adyoull/riscos-v3drender) (Pi 4) or [EtnaRender](https://github.com/adyoull/riscos-etnarender) (ARMX6). On RISC OS on Linux, RISC3D's own Linux3D |
 | **For the other cores** | [MWC](https://github.com/adyoull/riscos-mwc) |

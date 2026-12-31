@@ -134,7 +134,8 @@ In this build:
    go back to 100%), or choose 50, 75, 100, 125 or 150% from Zoom to there,
    or Zoom in the page's own menu. It's remembered for each site.
  - The tasks share one copy of the program's code (137 MB), and each
-   has memory of its own: allow a few hundred MB of free memory.
+   has memory of its own: allow 500 MB of free memory for a page or two,
+   and 1 GB or more for several busy ones.
 
 If it goes wrong, these files say what happened (please send them):
  <Wimp$ScrapDir>.Strada.Log           the browser
