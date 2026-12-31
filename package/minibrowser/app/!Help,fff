@@ -50,7 +50,8 @@ In this build:
  - Tabs, bookmarks, history and address-bar suggestions.
  - In the media build: <video> and <audio> by riscos-ffmpeg's reelcore,
    Web Audio, and WebRTC: data channels and video calls (H.264 sent and
-   received, VP8 received, the other side heard). Sound needs SharedSound,
+   received, VP8 received, the other side heard): calls have hardly been
+   tested. Sound needs SharedSound,
    StreamManager and SharedSoundBuffer (John Duffell's; not included).
  - Cameras: a phone, over your network: run IP Webcam (or DroidCam) on
    it, start its server, then give its address, e.g.

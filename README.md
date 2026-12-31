@@ -35,8 +35,8 @@ port.
   YouTube and iPlayer send it (Media Source Extensions). The Pi's VideoCore and
   the ARMX6's VPU decode it. Other formats are decoded by the processor, and
   H.265 by the Pi 4's own decoder. Web Audio.
-- **Calls:** WebRTC data channels, video calls, screen sharing, and a phone on
-  the network as the camera.
+- **Calls (experimental):** WebRTC data channels, video calls, screen sharing, and a phone on
+  the network as the camera. They're in place but have hardly been tested.
 - **The browser:** tabs, bookmarks, history, downloads through a Save box,
   Choices, saved passwords (encrypted), private windows, find, print, the web
   inspector, and an advert and tracker blocker.

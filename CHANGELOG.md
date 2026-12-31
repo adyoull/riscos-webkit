@@ -15,7 +15,8 @@ says so in the splash screen, the Info box, about:strada, !Help and the guide.
 - **1.0.0.489** The toolbar menu is as wide as its own items need, not as wide as the longest
   page title in its History. Titles in the Bookmarks and History menus are 45 characters at
   most. The user guide: tasks and tabs, autoplay, video without a decoder, RISC OS on Linux,
-  extra security, more variables, and new pictures.
+  extra security, more variables, and new pictures. Video calls are described as experimental,
+  as they have hardly been tested.
 - **1.0.0.488** The first letter typed no longer overtakes a click that is still waiting.
 - **1.0.0.487** Typing in a page while other tabs load, on an ARMX6 above all: each press and
   release of a key was a trip to the page, one at a time, behind whatever the other tabs were
