@@ -12,6 +12,12 @@ says so in the splash screen, the Info box, about:strada, !Help and the guide.
 
 ## 31 December 2026
 
+- **1.0.0.483** On RISC OS on Linux the processor draws pages by default, and pages run on a
+  worker core: with 482's change everything was on core 0, and the desktop was jerky with four
+  tabs open. `Strada$GPU on` still chooses the GPU there.
+- **1.0.0.482** RISC OS on Linux with a GPU: every page's task stopped at once, leaving a blank
+  tab. The pages' drawing thread was on a worker core, which can't see the 3D driver's memory
+  there; it's on core 0 on Linux now. Seen on a Pi 4 with 481.
 - **1.0.0.481** With no room for another task, a site's service worker was tried again without
   end, each time with RISC OS's "Unable to allocate logical address space" box. Room is looked
   for first now, and a worker that can't start is left alone for a minute: the page carries on
