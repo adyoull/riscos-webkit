@@ -35,5 +35,6 @@ What isn't covered
 - module/hwvideoipu/HWVideoIPU: from riscos-reelhwaccel, under its licence.
 - package/minibrowser/fonts/ and licences/: as the files there say.
 - tests/wasm-draco/ and tests/riscos/octane/: they use other projects' code.
-- !Strada as built also has libraries under the GPL 2 (x264, for calls), so the
-  program as a whole is under the GPL 2. Licences in !Strada lists everything.
+- !Strada as built also has libraries under the GPL (ReelHWAccel, for hardware
+  video, version 2 only; x264, for calls), so the program as a whole is under the
+  GPL version 2. Licences in !Strada lists everything.

@@ -192,8 +192,9 @@ in that folder, and make the patch again with `git diff`.
 
 ## Licence
 
-WebKit's parts are under the GNU LGPL and BSD licences. Some of riscos-ffmpeg's
-libraries are under the GPL version 2, so the program as built is too. The
+WebKit's parts are under the GNU LGPL and BSD licences. Two of riscos-ffmpeg's
+libraries are under the GPL (ReelHWAccel, for hardware video, and x264, for calls), so the
+program as built is under the GPL version 2. The
 `Licences` folder in `!Strada` has the licence of everything in it.
 The RISC OS port is copyright © 2026 Andrew Youll. The port's own files here are
 under the BSD 2-Clause licence: see [LICENSE](LICENSE), which also says what isn't.

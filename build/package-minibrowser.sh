@@ -231,8 +231,9 @@ if [ "${MEDIA:-0}" = 1 ]; then
 
 Video and sound (riscos-ffmpeg's reelcore, FFmpeg, x264, LAME, dav1d, Opus,
   Ogg, Vorbis, the VideoCore and HEVC decoders): see Licences.Media. Some
-  of these are GPL 2 (GPLv2), so this MiniBrowser as a whole is under the
-  GPL 2 or later (Mbed TLS then under its GPL option). The source is at
+  of these are GPL (GPLv2): x264, and ReelHWAccel, which drives the video
+  hardware and is under version 2 only. So Strada as a whole is under the
+  GPL version 2 (Mbed TLS then under its GPL option). The source is at
   https://github.com/adyoull/riscos-webkit
 EOT
 fi
