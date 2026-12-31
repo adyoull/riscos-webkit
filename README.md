@@ -82,7 +82,8 @@ are still 64-bit only.
 ## What it needs
 
 RISC OS 5 on an ARMv7 computer with NEON. It's tested on a Raspberry Pi 4 and an
-ARMX6 (i.MX6). It also runs on RISC OS on Linux, with less testing so far.
+ARMX6 (i.MX6). It also runs on RISC OS on Linux, with less testing so far. MWC and the GPU
+are optional: [what changes without them](docs/HOW-STRADA-WORKS.md#without-mwc-or-risc3d).
 
 | | |
 |---|---|

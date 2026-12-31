@@ -212,6 +212,30 @@ stay blank.
   <img alt="Work on core 0 and on the worker cores" src="diagrams/cores.svg">
 </picture>
 
+## Without MWC or RISC3D
+
+Many ARMv7 computers have neither worker cores that MWC can use nor a graphics driver
+for RISC3D. Strada needs neither: it looks for each as it starts, and does the work
+another way if it isn't there.
+
+- **Without MWC** every thread takes turns on core 0, and all the tabs share one page
+  task. Pages look and work the same, but a heavy one holds up the desktop more. The
+  JITs are as fast as ever; they just don't have a core to themselves.
+- **Without RISC3D and a driver** the processor puts pages together and copies them to
+  the window. Ordinary pages were painted by the processor anyway, so reading and
+  scrolling hardly change on a Pi 4. Moving parts are about half as smooth, and there's
+  no WebGL.
+- **Video** depends on neither, but on a decoder Strada knows: the Pi's VideoCore or the
+  ARMX6's VPU. Elsewhere FFmpeg decodes on the processor, and `*Set Strada$VideoMax 480`
+  helps it to keep up.
+
+`!MesaLibs` is still needed, as Strada is linked to it.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="diagrams/without-dark.svg">
+  <img alt="What changes without MWC and without RISC3D, a page's path with neither, and what it costs" src="diagrams/without.svg">
+</picture>
+
 ## How it's built and started
 
 ### Why Thumb-2, and why it's linked whole

@@ -198,6 +198,40 @@ def cores(t):
     d.arrow([(358, 250), (420, 250)], both=True)
     return d
 
+def without(t):
+    d = D(1120, 846, "Without MWC or RISC3D", "What changes when there are no worker cores or no graphics driver, and the path a page takes with neither.", t)
+    d.para(28, 70, 1060, "Neither is needed. Strada looks for each as it starts, and does the work another way if it isn't there. This is how it's meant to run on other ARMv7 computers with NEON.", 15, False, "soft")
+    def table(x, head, sub, a, b, rows):
+        d.text(x, 126, head, 18, True); d.text(x, 146, sub, 13, False, "soft")
+        d.box(x + 104, 158, 196, 34, "teal", a, hs=14); d.box(x + 308, 158, 208, 34, "off", b, hs=14)
+        y = 200
+        for h, p, q, hh in rows:
+            d.para(x, y + 24, 98, h, 13, True)
+            d.box(x + 104, y, 196, hh, "teal", "", [p], 13, 12); d.box(x + 308, y, 208, hh, "off", "", [q], 13, 12)
+            y += hh + 8
+    table(28, "MWC", "Other cores", "With it", "Without it", [
+        ("Page scripts and layout", "On a worker core", "On core 0, taking turns with the desktop. The JITs work as usual", 72),
+        ("Painting and pictures", "On the worker cores, several at once", "Threads that take turns on core 0", 58),
+        ("Tabs", "Pi 4: a task for each tab. ARMX6: one for all", "One task for all the tabs", 58),
+        ("Video by FFmpeg", "Shared between the worker cores", "On core 0 with everything else", 58)])
+    table(576, "RISC3D and a driver", "The graphics chip", "With them", "Without them", [
+        ("Painting", "By the processor (Skia)", "The same", 72),
+        ("Putting layers together", "By the GPU, for pages that move layers about", "By the processor", 58),
+        ("Into the window", "The GPU copies it", "The processor copies it", 58),
+        ("3D in pages (WebGL)", "Yes", "No. Pages are told there is none", 58)])
+    d.text(28, 512, "A page's path with neither: everything on core 0", 18, True)
+    st = [("Fetch", "Network task", "blue"), ("Scripts, style, layout", "JITs on. One page task for all the tabs", "orange"), ("Paint", "Skia, by the processor", "orange"),
+          ("Shared memory", "The finished picture", "off"), ("Window", "Strada's task copies what changed to the screen", "teal")]
+    x = 28
+    for i, (h, b, c) in enumerate(st):
+        d.box(x, 528, 188, 98, c, h, [b], 13, 15)
+        if i < 4: d.arrow([(x + 188, 575), (x + 219, 575)])
+        x += 219
+    d.box(28, 646, 520, 126, "orange", "Video", ["Decoding hardware is separate from both: a Pi's VideoCore and overlay work without MWC or RISC3D. With no decoder that Strada knows, FFmpeg decodes on the processor. *Set Strada$VideoMax 480 asks sites for smaller pictures."], 13)
+    d.box(572, 646, 520, 126, "road", "What it costs: frames a second, moving boxes / scrolling", ["Pi 4 with both: 61 / 43", "Pi 4, no GPU: 32 / 46", "Pi 4, no GPU, one core: 22 / 40", "ARMX6 with both: 50 / 16. No GPU: 13 / 10.5"], 13, 15)
+    d.para(28, 798, 1060, "Measured with build 0.0.0.474 on Strada's own GPU test page, with the parts switched off, one run each. Not yet tried on a computer that has neither.", 14, False, "soft")
+    return d
+
 def build(t):
     d = D(1120, 622, "How Strada is built and started", "Build steps on Linux and what happens when !Strada is double-clicked.", t)
     def col(x, w, head, st):
@@ -249,6 +283,6 @@ def backports(t):
     d.para(28, 676, 1060, "Build 0.0.0.316 against 0.0.0.322, on the port's own JIT speed page (tests/jitcheck).", 14, False, "soft")
     return d
 
-for f in (tasks, engine, jits, backports, screen, video, cores, build):
+for f in (tasks, engine, jits, backports, screen, video, cores, without, build):
     for suffix, t in THEMES.items():
         f(t).save(f.__name__ + suffix + ".svg")
