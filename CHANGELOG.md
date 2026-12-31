@@ -12,6 +12,8 @@ says so in the splash screen, the Info box, about:strada, !Help and the guide.
 
 ## 31 December 2026
 
+- **1.0.0.484** Not using the GPU (Choices > Performance, and 483's default on RISC OS on Linux)
+  only counted from the second time Strada was started after the computer.
 - **1.0.0.483** On RISC OS on Linux the processor draws pages by default, and pages run on a
   worker core: with 482's change everything was on core 0, and the desktop was jerky with four
   tabs open. `Strada$GPU on` still chooses the GPU there.
