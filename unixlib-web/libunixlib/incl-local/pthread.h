@@ -1,6 +1,7 @@
 /* Internal UnixLib pthread.h
  * Written by Alex Waugh.
  * Copyright (c) 2002-2019 UnixLib Developers.
+ * Copyright (c) 2026 Andrew Youll.
  */
 
 #ifdef __TARGET_SCL__
@@ -336,8 +337,18 @@ struct __pthread_callevery_block
      isn't loaded.  OS_CallEvery runs the handler from
      here: the ticker can fire while another task is paged in, when the
      application's own copy isn't there.  */
-  unsigned ticker_code[160];	/* 2026: was 119; the last field, so not
-				   part of the interface with the module.  */
+  unsigned ticker_code[160];	/* 2026: was 119; after post_switches, so
+				   not part of the interface with the module.  */
+  /* 2026 (P183): the guard in front of the callback handler
+     (__ul_cback_guard in _context.s).  At the end: only UnixLib claims and
+     frees this block, and the PThreadTicker module looks no further than
+     post_switches.  */
+  unsigned guard_ready;		/* It's in place.  */
+  void *guard_global;		/* &__ul_global.pthread_callevery_rma.  */
+  const void *guard_handler;	/* __h_cback.  */
+  const void *guard_pvops;	/* __ul_global.pvops.  */
+  volatile unsigned guard_skipped;	/* Callbacks turned away.  */
+  unsigned guard_code[35];
 };
 
 /* pthread/ticker.c (2026).  */

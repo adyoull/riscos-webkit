@@ -285,11 +285,34 @@ JoinGap     (5.0.3.17, P178) The same fault, made to happen every time,
 PollWait    (5.0.3.17, P179, from Strada) With MWC: poll and select on a
             worker core keep time, and an eventfd's or a pipe's write
             ends the wait at once.
+ExitMWC     (5.0.3.22, P194 to P197, from Multicore) a program quits 15 times
+            while its threads on other cores are in malloc, mmap, a SWI and
+            so on; from another core; and with exec. Load MWC first. Each
+            run prints a line and "rc 0". With older versions it can freeze
+            the desktop.
+Select      (5.0.3.22, P192 and P193) select and poll with 60 sockets: only the
+            one written to is ready, on the main thread and (with MWC) on
+            another core; duplicated sockets; and after a vfork child has
+            closed its own. Needs the Internet module. Must print PASS.
 SigSusp     (5.0.3.17, P180, found by Multicore) sigsuspend isn't left
             waiting by a signal that came just before the wait.
 StartFlt    (5.0.3.18, P182, from riscos-ffmpeg) With MWC: threads that
             fault on their first instruction on another core must all be
             reported. Prints a line for each of 600; must end with PASS.
+CBGuard     (5.0.3.19, P183, from Strada) A callback that comes while the
+            program isn't mapped in must be turned away (played by the
+            test: nothing is really unmapped). 4 seconds; PASS.
+EndEarly    (5.0.3.19, P185, from Multicore) With MWC: joins of threads
+            that end by themselves without pthread_exit, or are killed.
+            It hung before. Must say PASS and then end, in 15 seconds.
+DirList     (5.0.3.20, P189, from fheroes2) Makes a directory of 300 files
+            on the drive the tests are on, lists it whole, and deletes it.
+            Of most interest on a FAT32 drive (Fat32FS): before, every
+            directory there was listed as empty. Must print PASS; please
+            send its lines, the OS_GBPB one above all.
+GetEnv      (5.0.3.19, P186, from Strada) getenv keeps a thread's last 8
+            values of RISC OS variables; and (P187, from QEMU)
+            pthread_mwc_workers_np counts MWC's cores. Must print PASS.
 TouchRead   (5.0.3.13) Information only: for 40 fresh stack pages each,
             whether the LDRB, LDR or NEON load that first touches the
             page gets what a second read then finds. With ARMEABISupport
@@ -299,6 +322,12 @@ Search      (5.0.3.11, C8) strstr, strrchr, strspn, strcspn, strpbrk
             and memmem give exactly the old results for every alignment
             and many near matches, then old and new are timed on a line
             of text. Must print PASS; please say the times.
+StackArea   a program whose threads ran on MWC's worker cores (load MWC
+            first) leaves no "mmap#0" dynamic area behind. Must print
+            PASS. Without P191 it left one of 100 MB for each set of
+            threads on some machines (FAIL; not on RISC OS 5.31 with
+            ARMEABISupport 1.08 and MWC 1.27), until programs couldn't
+            get the address space they needed.
 Strings     (5.0.3.11, C5) strcmp, strncmp, memcmp, strchr, memchr,
             strcasecmp and strncasecmp give exactly the old results for
             every alignment, length and difference, then old and new are

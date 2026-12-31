@@ -1,4 +1,5 @@
 #!/bin/sh -e
+# Copyright (c) 2026 Andrew Youll.
 # Check that a libunixlib.a, or a program linked with it, was built
 # consistently: the start-up code (sys/_syslib.s) must claim the whole
 # pthread RMA block, including the room for the ticker handler that
@@ -19,7 +20,7 @@ GCCSDK_ENV=${GCCSDK_ENV:-$HOME/gccsdk/env}
 OBJDUMP=$GCCSDK_ENV/bin/arm-riscos-gnueabihf-objdump
 NM=$GCCSDK_ENV/bin/arm-riscos-gnueabihf-nm
 # sizeof (struct __pthread_callevery_block); pthinit.c asserts the same.
-EXPECTED=${EXPECTED:-804}	# 640 before 5.0.3.7-rc2-web5 (a larger ticker code copy)
+EXPECTED=${EXPECTED:-964}	# upstream 800: a larger ticker code copy here (web5), 164 bytes
 [ $# -gt 0 ] || set -- "$REPO/build/work/build/.libs/libunixlib.a"
 
 bad=0

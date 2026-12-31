@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Andrew Youll.
 """mkrozip.py OUT.zip DIR: zip DIR with RISC OS filetypes.
 
 Names ending ,xxx (hex) lose the suffix and get the type in the Acorn
@@ -21,6 +22,9 @@ def main(out, top):
             dirs.sort()
             rel = os.path.relpath(root, base)
             zi = zipfile.ZipInfo(rel + "/", time.localtime(os.path.getmtime(root))[:6])
+            # (drwxr-xr-x: ZipInfo's own default is rw-------, and Linux and
+            # macOS then can't open the folder; from riscos-crossdev)
+            zi.external_attr = (0o40755 << 16) | 0x10
             zi.extra = struct.pack("<HH", 0x4341, 20) + b"ARC0" + struct.pack("<IIII", 0, 0, 0x33, 0)
             z.writestr(zi, b"")
             for f in sorted(files):

@@ -44,7 +44,6 @@ __unixlib_socket_release (int fd)
 
   int sd = (int) h->handle;
 
-  FD_CLR (fd, &__socket_fd_set);
   if (__atomic_modify (&h->refcount, -1) == 0)
     {
       /* The last descriptor: free the handle record, but don't call the
@@ -98,7 +97,6 @@ __unixlib_socket_adopt (int sd)
   file_desc->devicehandle->handle = (void *) sd;
   file_desc->devicehandle->type = DEV_SOCKET;
   file_desc->devicehandle->refcount = 1;
-  FD_SET (fd, &__socket_fd_set);
 
   return fd;
 }

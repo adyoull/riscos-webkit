@@ -1,9 +1,9 @@
 # riscos-unixlib-web
 
-> **Private and experimental. For the RISC OS web browser port only.**
+> **Experimental. For Strada, the RISC OS web browser, only.**
 > This is a separate copy of [riscos-unixlib](https://github.com/adyoull/riscos-unixlib)
 > (itself an unofficial fork of GCCSDK's UnixLib) where the changes the
-> browser engine needs are tried first. The repository is private. It is linked statically into the browser and nothing else: it
+> browser engine needs are tried first. It is linked statically into the browser and nothing else: it
 > is never installed in a toolchain, and never goes into riscos-crossdev
 > (`make install` refuses). Other programs use riscos-unixlib. What's here
 > and why: [WEB.md](WEB.md).
@@ -23,7 +23,7 @@ changes, so every port links against the same library.
 
 AI (Anthropic's Claude) has been used as a coding assistant on this fork.
 
-**Version: UnixLib 5.0.3.18-rc1-web78 (experimental, browser only; see WEB.md), on riscos-unixlib 5.0.3.18-rc1 (MWC: threads on the other cores, suspend, priorities on worker cores; GPU waits through UpCall 6; select/poll sleep on an aux thread).** Base: UnixLib 5.0, `gcc4/recipe/files/gcc/libunixlib`
+**Version: UnixLib 5.0.3.22-web94 (experimental, browser only; see WEB.md), on riscos-unixlib 5.0.3.22 (MWC: threads on the other cores, suspend, priorities on worker cores; GPU waits through UpCall 6; select/poll sleep on an aux thread).** Base: UnixLib 5.0, `gcc4/recipe/files/gcc/libunixlib`
 from [jhamby/riscos-gccsdk](https://github.com/jhamby/riscos-gccsdk) at
 `64c6f81` (2023-08-11). The first commit is that copy, unchanged; every change
 after it is a separate commit.
@@ -158,7 +158,8 @@ module for RISC OS users (see its ReadMe).
   makes (rc9), or set `UnixLib$MWC` to 1 for every program started while
   it's set. With MWC 0.06 or later, the program's own core sleeps while
   its threads wait for these (rc10), and timed waits are accurate to
-  about a millisecond or better once such a thread exists (rc11). `pthread_attr_setmwc_np (&attr, 0)` keeps a thread on the
+  about a millisecond or better once such a thread exists (rc11). `pthread_mwc_workers_np ()` says how
+  many other cores there are (5.0.3.19). `pthread_attr_setmwc_np (&attr, 0)` keeps a thread on the
   program's own core whatever else asked (rc9): useful for threads that
   call many SWIs (sockets, sound). Give the program a fixed
   WimpSlot and reserve its heap up front, so its memory rarely changes
@@ -199,5 +200,6 @@ module for RISC OS users (see its ReadMe).
 
 UnixLib is © UnixLib Developers and others under the licences in
 [libunixlib/COPYING](libunixlib/COPYING) (mainly BSD-style, with some
-LGPL/GPL-with-exception parts). The changes here are offered under the same
-terms as the files they change.
+LGPL/GPL-with-exception parts). The changes here are Copyright (c) 2026
+Andrew Youll (and David Sharp, for the parts that name him), and are offered
+under the same terms as the files they change.

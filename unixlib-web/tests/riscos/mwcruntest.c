@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Youll.  */
 /* mwcruntest: threads on the other cores (5.0.3.13, P17, gate 5).
    With MWC loaded, threads asked for MWC run on the worker cores ("aux"
    threads).  This checks what they do through UnixLib: they really run
@@ -113,6 +114,12 @@
      workerfault (P90, P91) uname on an aux thread; a udf and a PROT_NONE
                load on aux threads: core 0's handler gets their pc, address
                and si_code (the threads end; moving arm_pc does nothing).
+     cbguard   (P183) a callback that comes while the program isn't mapped in
+               is turned away, and nothing else changes.
+     endearly  (P185) joins, here and on another core, of threads that end
+               without pthread_exit: a bare OS_Exit, MWC_Kill.  The last,
+               detached, must not keep the program from ending after the
+               main thread's pthread_exit.
      startfault (P182) threads that fault on their first instruction on
                another core: core 0 must report every one.
      workerresume (P92) with MWC level 14 and UnixLib$MWCFaults 1 (opt-in):
@@ -214,6 +221,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <swis.h>
+#include "onlinux.h"
 #include <ucontext.h>
 #include <pthread.h>
 #include <sched.h>
@@ -262,12 +270,21 @@ now_ns (void)
   return ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
 
-/* The thread pointer MWC put in TPIDRURO (0 on this core).  */
+/* The thread pointer MWC put in TPIDRURO, or in TPIDRURW on RISC OS on
+   Linux, where TPIDRURO is the HAL's (MWC_Info says which).  NULL on this
+   core.  */
+extern int __ul_mwc_tpreg;	/* -1 until MWC is used */
+
 static void *
 tp (void)
 {
   void *t;
-  __asm__ volatile ("mrc p15, 0, %0, c13, c0, 3" : "=r" (t));
+  if (__ul_mwc_tpreg < 0)
+    return NULL;
+  if (__ul_mwc_tpreg == 0)
+    __asm__ volatile ("mrc p15, 0, %0, c13, c0, 3" : "=r" (t));
+  else
+    __asm__ volatile ("mrc p15, 0, %0, c13, c0, 2" : "=r" (t));
   return t;
 }
 
@@ -5467,6 +5484,104 @@ ft_counter (void *arg)
   return NULL;
 }
 
+/* cbguard (P183, from Strada): RISC OS calls the guard in the program's RMA
+   block for a callback, and the guard goes on to UnixLib's handler only if
+   the program is there.  "Not there" is played here by giving the guard a
+   word that isn't: switching between core-0 threads must stop, with no harm
+   to the thread that runs, and go on again after.  (Offsets in UnixLib's own
+   block, struct __pthread_callevery_block.)  */
+#define CG_GLOBAL 161
+#define CG_SKIPPED 164
+#define CG_CODE 165
+
+/* Every register busy, for CS centiseconds: the times round, and 0 in *BAD
+   if each gave the same.  */
+static unsigned int
+cg_work (int cs, int *bad)
+{
+  unsigned int t0, t, rounds = 0, first = 0;
+  double dfirst = 0;
+  _swix (OS_ReadMonotonicTime, _OUT(0), &t0);
+  do
+    {
+      unsigned int a = 1, b = 2, c = 3, d = 4, e = 5, f = 6, g = 7, h = 8;
+      double x = 1.25, y = 0.5;
+      for (int i = 0; i < 20000; i++)
+	{
+	  a += b ^ (h << 3), b += c * 5, c ^= d + i, d += e >> 2;
+	  e += f * 3, f ^= g, g += h + a, h = (h << 7 | h >> 25) + b;
+	  x = x * 1.0000001 + y, y = y * 0.999999 + 0.25;
+	}
+      unsigned int r = a ^ b ^ c ^ d ^ e ^ f ^ g ^ h;
+      if (rounds++ == 0)
+	first = r, dfirst = x + y;
+      else if (r != first || x + y != dfirst)
+	++*bad;
+      _swix (OS_ReadMonotonicTime, _OUT(0), &t);
+    }
+  while (t - t0 < (unsigned int) cs);
+  return rounds;
+}
+
+static int
+cbguard_mode (void)
+{
+  int bad = 0;
+  unsigned int handler = 0, *blk = NULL;
+  _swix (OS_ChangeEnvironment, _INR(0,3) | _OUTR(1,2), 7, 0, 0, 0, &handler,
+	 &blk);
+  int in_place = blk != NULL && handler == (unsigned int) (blk + CG_CODE);
+  printf ("cbguard: the callback handler is &%X, the block &%X: %s\n", handler,
+	  (unsigned int) blk, in_place ? "the guard" : "WRONG: not the guard");
+  if (!in_place)
+    {
+      printf ("FAIL\n");
+      return 1;
+    }
+  pthread_attr_t c0;
+  pthread_attr_init (&c0);
+  pthread_attr_setmwc_np (&c0, 0);
+  pthread_t c;
+  static volatile unsigned int spins;
+  static unsigned int other = 0x1234;
+  pthread_create (&c, &c0, ft_counter, (void *) &spins);
+  const unsigned int word = blk[CG_GLOBAL];
+  /* An address that isn't there: the first of these RISC OS says so of.  */
+  unsigned int nowhere = 0;
+  for (unsigned int a = 0x7FFFF000; a > 0x10000000 && !nowhere; a -= 0x1000000)
+    {
+      int flags;
+      _swix (0x3A /* OS_ValidateAddress */, _INR(0,1) | _OUT(_FLAGS), a, a + 4,
+	     &flags);
+      if (flags & _C)
+	nowhere = a;
+    }
+  static const char *const what[] = { "there", "not there", "another program's",
+				      "there again" };
+  for (int k = 0; k < 4; k++)
+    {
+      if (k == 1)
+	blk[CG_GLOBAL] = nowhere;
+      else if (k == 2)
+	blk[CG_GLOBAL] = (unsigned int) &other;
+      unsigned int s0 = spins, g0 = blk[CG_SKIPPED];
+      int wrong = 0;
+      unsigned int n = cg_work (100, &wrong);
+      unsigned int s = spins - s0, g = blk[CG_SKIPPED] - g0;
+      blk[CG_GLOBAL] = word;
+      int here = k == 0 || k == 3;
+      int ok = !wrong && (here ? s > 0 && g == 0 : s == 0 && g >= 10);
+      printf ("cbguard: %s: the other thread counted %u, %u callbacks turned"
+	      " away, %u sums, %d wrong%s\n", what[k], s, g, n, wrong,
+	      ok ? "" : ": WRONG");
+      bad += !ok;
+    }
+  ft_stop = 1;
+  pthread_join (c, NULL);
+  printf ("%s\n", bad ? "FAIL" : "PASS");
+  return bad;
+}
+
 static int
 faultthreads_mode (int aux, int one)
 {
@@ -5820,6 +5935,145 @@ sf_yield (void *arg)
   while (!sf_stop)
     sched_yield ();
   return NULL;
+}
+
+/* endearly (P185, from Multicore).  A core-0 thread watches: 5.0.3.18
+   hung, and the desktop with it.  */
+static volatile int ee_started, ee_done, ee_step;
+static volatile unsigned int ee_last;
+
+static void *
+ee_watch (void *arg)
+{
+  (void) arg;
+  for (;;)
+    {
+      unsigned int t;
+      _swix (OS_ReadMonotonicTime, _OUT(0), &t);
+      if (ee_done)
+	return NULL;
+      /* (Signed: ee_last may have moved on since T was read.)  */
+      if ((int) (t - ee_last) > 300)
+	{
+	  char m[80];
+	  write (1, m, snprintf (m, sizeof m, "WRONG: stuck for 3 s at step"
+				 " %d\nFAIL\n", ee_step));
+	  _exit (1);
+	}
+      sched_yield ();
+    }
+}
+
+/* ARG microseconds, then a bare OS_Exit (0: spin, to be killed).  */
+static void *
+ee_end (void *arg)
+{
+  struct timespec a, b;
+  ee_started = 1;
+  clock_gettime (CLOCK_MONOTONIC, &a);
+  do
+    clock_gettime (CLOCK_MONOTONIC, &b);
+  while (arg == NULL || (b.tv_sec - a.tv_sec) * 1000000L
+	 + (b.tv_nsec - a.tv_nsec) / 1000 < (long) arg);
+  register int r0 __asm__ ("r0") = 0;
+  register int r1 __asm__ ("r1") = 0;
+  register int r2 __asm__ ("r2") = 0;
+  __asm__ volatile ("svc 0x11" : : "r" (r0), "r" (r1), "r" (r2) : "memory");
+  return (void *) 99;
+}
+
+static void *
+ee_joiner (void *arg)
+{
+  void *r = (void *) 99;
+  int e = pthread_join (*(pthread_t *) arg, &r);
+  return e ? (void *) 98 : r;
+}
+
+static void
+ee_kill_all (void)
+{
+  int num = 0;
+  _swix (0x39 /* OS_SWINumberFromString */, _IN(1) | _OUT(0), "MWC_Kill",
+	 &num);
+  _swix (num, _IN(0), 0);
+}
+
+static void *
+ee_killer (void *arg)
+{
+  (void) arg;
+  while (!ee_started)
+    sched_yield ();
+  usleep (20000);
+  ee_kill_all ();
+  return NULL;
+}
+
+static int
+endearly_mode (void)
+{
+  int bad = 0;
+  if (!mwc)
+    {
+      printf ("endearly: needs MWC\nPASS\n");
+      return 0;
+    }
+  pthread_attr_t c0;
+  pthread_attr_init (&c0);
+  pthread_attr_setmwc_np (&c0, 0);
+  pthread_t w, t, j, k;
+  void *r;
+  _swix (OS_ReadMonotonicTime, _OUT(0), &ee_last);
+  pthread_create (&w, &c0, ee_watch, NULL);
+  static const long us[] = { 1, 5, 20, 5000 };
+  for (int where = 0; where < 2; where++)
+    for (int i = 0; i < 400; i++)
+      {
+	ee_step = where * 1000 + i;
+	_swix (OS_ReadMonotonicTime, _OUT(0), &ee_last);
+	make (&t, ee_end, (void *) us[i & 3]);
+	r = (void *) 97;
+	if (where == 0)
+	  pthread_join (t, &r);
+	else
+	  {
+	    make (&j, ee_joiner, &t);
+	    pthread_join (j, &r);
+	  }
+	if (r != NULL && bad++ < 5)
+	  printf ("WRONG: joined from %s: result %p\n",
+		  where ? "another core" : "here", r);
+      }
+  printf ("endearly: 800 threads that ended by themselves joined\n");
+  for (int i = 0; i < 50; i++)
+    {
+      ee_step = 2000 + i;
+      _swix (OS_ReadMonotonicTime, _OUT(0), &ee_last);
+      ee_started = 0;
+      make (&t, ee_end, NULL);
+      pthread_create (&k, &c0, ee_killer, NULL);
+      r = (void *) 97;
+      pthread_join (t, &r);
+      pthread_join (k, NULL);
+      if (r != PTHREAD_CANCELED && bad++ < 5)
+	printf ("WRONG: killed: result %p\n", r);
+    }
+  printf ("endearly: 50 killed ones joined\n");
+  /* The end: the main thread goes first, a detached one ends itself.  */
+  ee_step = 3000;
+  _swix (OS_ReadMonotonicTime, _OUT(0), &ee_last);
+  pthread_attr_t det = aux_attr;
+  pthread_attr_setdetachstate (&det, PTHREAD_CREATE_DETACHED);
+  pthread_create (&t, &det, ee_end, (void *) 20000L);
+  printf ("%s if this program now ends\n", bad ? "FAIL" : "PASS");
+  fflush (stdout);
+  if (bad)
+    _exit (1);
+  /* (The watch ends only if it is stuck: detached and cancelled last.)  */
+  ee_done = 1;
+  pthread_join (w, NULL);
+  pthread_exit (NULL);
 }
 
 static int
@@ -7027,6 +7281,10 @@ main (int argc, char **argv)
     return faultnest_mode (0);
   if (strcmp (mode, "faultnestmax") == 0)
     return faultnest_mode (1);
+  if (strcmp (mode, "cbguard") == 0)
+    return cbguard_mode ();
+  if (strcmp (mode, "endearly") == 0)
+    return endearly_mode ();
   if (strcmp (mode, "startfault") == 0)
     return startfault_mode (argc > 2 ? atoi (argv[2]) : 300);
   if (strcmp (mode, "workerfault") == 0)
@@ -7416,26 +7674,33 @@ main (int argc, char **argv)
   /* Identity: an aux thread finds itself.  */
   CHECK (make (&t[0], whoami, NULL) == 0 && pthread_join (t[0], &r) == 0, "whoami made and joined");
   if (mwc)
-    CHECK (r == (void *) 1, "aux thread: TPIDRURO is its pthread_t (%d)", (int) r);
+    CHECK (r == (void *) 1, "aux thread: its thread register is its pthread_t (%d)", (int) r);
   CHECK (__ul_mwc_on == (mwc ? 1 : 0), "aux threads in use: %d", __ul_mwc_on);
 
   STAGE ("parallel");
-  /* Speed: 3 threads at once against one after another.  */
+  /* Speed: 3 threads at once against one after another.  (Up to 5 tries on
+     RISC OS on Linux: the first aux threads also start MWC's helper process
+     there, about 50 ms in QEMU, as long as the work.)  */
   unsigned int n = 40000000;
-  long long t0 = now_ns ();
+  long long t0, serial, par;
+  int nt = mwc && __ul_mwc.workers < 3 ? (int) __ul_mwc.workers : 3;
+  int tries = on_linux () ? 5 : 1;
+again:
+  t0 = now_ns ();
   for (int i = 0; i < 3; i++)
     spin ((void *) n);
-  long long serial = now_ns () - t0;
+  serial = now_ns () - t0;
   t0 = now_ns ();
-  int nt = mwc && __ul_mwc.workers < 3 ? (int) __ul_mwc.workers : 3;
   for (int i = 0; i < nt; i++)
     make (&t[i], spin, (void *) n);
   for (int i = 0; i < nt; i++)
     pthread_join (t[i], NULL);
-  long long par = now_ns () - t0;
+  par = now_ns () - t0;
   printf ("%d spins: %lld ms on this core one after another, %lld ms in %d aux threads (x%lld.%02lld)\n",
 	  nt, serial * nt / 3 / 1000000, par / 1000000, nt,
 	  (serial * nt / 3) / (par ? par : 1), ((serial * nt / 3) * 100 / (par ? par : 1)) % 100);
+  if (mwc && nt >= 2 && par >= serial * nt / 3 * 2 / 3 && --tries > 0)
+    goto again;
   if (mwc && nt >= 2)
     CHECK (par < serial * nt / 3 * 2 / 3,
 	   "aux threads run in parallel (%lld ms against %lld ms)", par / 1000000, serial * nt / 3 / 1000000);

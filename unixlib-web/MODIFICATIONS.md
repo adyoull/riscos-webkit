@@ -93,7 +93,7 @@ the commits are named below.
 
 The modified files keep their original copyright lines. Code added to them
 is marked with a `2026:` comment. The 9 new files carry
-"Copyright (c) 2026 UnixLib Developers" and are under UnixLib's licence,
+"Copyright (c) 2026 UnixLib Developers" and "Copyright (c) 2026 Andrew Youll", and are under UnixLib's licence,
 like the rest of the library.
 
 **SharedUnixLibrary is not changed.** `module/sul.s` is GCCSDK's 1.16,
@@ -4304,6 +4304,135 @@ New test: `mwcruntest startfault` (`StartFlt`).
 RB, `workerfault`, `handlerlock`, `faultthreadsmwc`, `mutexes` and `jointest` pass on both.
 
 **Tests only:** `joingap`'s "the joiner was never woken" (the failure under P180) was a fault in the test. Its watchdog compared times unsigned, so a start time newer than its own reading looked like a long wait. The states it printed show that nothing was waiting. With that put right, 60 runs of 60 pass on each machine.
+
+### P183. A callback while the program isn't mapped in stopped the desktop (`pthread/_context.s`, `pthread/pthinit.c`, `sys/_syslib.s`) - commit `8519e86`
+**Found by Strada** (ARMX6, twice, 25 Dec 2026). As Strada started its other tasks with `Wimp_StartTask`, RISC OS called `__h_cback` with Strada's slot not mapped in. The handler read the program's data and aborted. The handlers were still Strada's, so every later callback did the same, and the machine had to be switched off.
+
+Strada's code is in a dynamic area, so its handler was at least there. A program in its slot would have lost the handler as well.
+
+**Change.** RISC OS now calls a short guard, copied into the program's RMA block, which is always mapped. It asks `OS_ValidateAddress` whether the word `__ul_global.pthread_callevery_rma` is there, and checks that it holds this block's address. If so it goes on to `__h_cback` as before. If not, it goes straight on with the registers RISC OS saved: a thread switch comes at the next tick, and a signal's flag waits in the block for the next callback.
+
+- **Which handlers are installed isn't enough to tell** (the ticker's test, and Strada's suggestion): here they were the program's own.
+- The RMA block grows from 640 to 800 bytes, at its end. UnixLib claims and frees it itself; SharedUnixLibrary is unchanged, and the PThreadTicker module doesn't look at the new part.
+- **Not covered:** the error, escape, event and exit handlers. None has been seen to need it.
+
+New test: `mwcruntest cbguard` (`CBGuard`), which plays "not there" by giving the guard another word to look at; and `tests/emu/ticker_test.py` runs the guard's machine code, for RISC OS on Linux too.
+
+**Verification.** Pi 4 and ARMX6 (MWC 1.21): `cbguard`: 50 callbacks a second turned away, the running thread's registers unharmed, and switching goes on after. RA, RB, the thread, fault, lock and join tests pass on both. **It didn't cure Strada's case,** which it was written for: the program's memory had gone for good (P184).
+
+### P184. An error left its handler as RISC OS's currently active object (`signal/_signal.s`) - commit `7a82c2b`
+**Found by Strada** (ARMX6, 25 Dec 2026); **cause found by Multicore**. A child of `Wimp_StartTask` repaired a fault and then called `Wimp_Initialise`, which came back without an error and without the child's slot. The next store aborted and the desktop died.
+
+A fault that reaches the program as a RISC OS error (a data abort, not an undefined instruction, which has a handler of its own) makes the error handler's address the currently active object (`OS_ChangeEnvironment` 15). A program that carried on afterwards never put it back. If that address is outside the slot, as with Strada's code in a dynamic area, `Wimp_Initialise` takes application space for unused.
+
+**Change.** `__h_error` puts back the active object the program was started with (`__calling_environment`), as soon as it is in SVC mode with thread switching off. That covers a repaired fault, a handler that moves the pc or leaves by `siglongjmp`, and any other error. One SWI for each error. EABI only, not in the SharedCLibrary build.
+
+New test: `starttest`. `starttest safe` needs no desktop: 5.0.3.18 leaves the active object at the error handler after a repaired LDRD or PROT_NONE load; now it is &8000 again.
+
+**Verification.** Pi 4 and ARMX6 (MWC 1.21): `starttest` cases 0 to 6 keep their slot. 5.0.3.18 with case 6 stopped the Pi 4 altogether. RA, RB, the thread, fault, lock and join tests pass on both, but for one clock check on the ARMX6 that 5.0.3.18 fails the same way there; `faultone` 20 times on the ARMX6. Strada, with the order that crashed, then started twice of twice on the ARMX6 with 5.0.3.19-rc2 (26 Dec).
+
+### P185. A join waited for ever for a thread on another core that ended without `pthread_exit` (`pthread/mwcrun.c`) - commit `9a03e89`
+**Found by Multicore** (26 Dec 2026, 5 of 120 runs of its `exitw`). A core-0 thread that joins one on another core sleeps until that thread's `pthread_exit` wakes it. A thread that ended another way, by a bare `OS_Exit` (MWC makes it the end of the thread) or by `MWC_Kill`, woke nobody: the join never came back, and the desktop stopped. Such threads also stayed in the count of running threads, so a program whose main thread called `pthread_exit` never ended.
+
+**Change.** While a core-0 thread waits in a join, or the main thread after its `pthread_exit`, the idle thread asks `MWC_ThreadInfo` about the threads they wait for (`find_ended_early`). One that has ended without `pthread_exit`, or that MWC no longer knows, is counted out and its joiner woken (`aux_ended_early`): a killed thread gives `PTHREAD_CANCELED`, a bare `OS_Exit` NULL. MWC is asked rather than its state word read, as that is freed memory after `Wimp_CloseDown`. Nothing is asked when nobody waits. Faults are handled as before.
+
+New test: `mwcruntest endearly` (`EndEarly`).
+
+### P186. `getenv` keeps a thread's last 8 values (`unix/ul_getenv.c`) - commit `03dcf1c`
+**Asked for by Strada** (26 Dec 2026). For a RISC OS variable (a name with `$`) each `getenv` freed the thread's previous value (P124). C allows that, but a ported program that reads two variables and then uses the first read freed memory; Strada had three such places.
+
+**Change.** Each thread keeps its last 8 values in a ring, freed when it ends; before threads, there is one ring for the program, whose values are then left alone, as another thread may be using them. A variable that isn't set takes no place.
+
+New tests: `tests/host/getenv` (AddressSanitizer: the old code used freed memory) and `getenvtest` (`GetEnv`).
+
+### P187. `pthread_mwc_workers_np` (`pthread/mwc.c`, `pthread/mwcrun.c`, `<pthread.h>`) - commit `70178ac`
+**Asked for by the QEMU port** (26 Dec 2026). `sysconf (_SC_NPROCESSORS_ONLN)` counts MWC's worker cores only if every new thread asks for one (`UnixLib$MWC` or `pthread_mwc_default_np (1)`): a program that starts "processors - 1" threads without asking would put them all on core 0. So a program that asks thread by thread, with `pthread_attr_setmwc_np`, was told 1 and couldn't find out more. QEMU thought it was on one core, and so did Folio.
+
+**Change.** `int pthread_mwc_workers_np (void)` gives the number of worker cores, 0 without MWC, and changes nothing. `sysconf` is as it was, and `<pthread.h>` now says so. New public symbol: libtool `-version-info` 24:0:19 (still `libunixlib.so.5`). Test: `getenvtest`.
+
+### P188. RISC OS on Linux: core 0 could miss the big lock (`internal/unix.h`, `pthread/mwcrun.c`, `pthread/ticker.c`, `pthread/_yield.s`) - commit `9581106`
+**Found by the QEMU port** from Chris Gransden's log (Windows Dev Kit 2023, 27 Dec 2026); the fix for the first two places is QEMU's. Core 0 takes the big lock only in USR mode with IRQs on, which it read with an `MRS`. On RISC OS on Linux everything runs in the processor's own user mode, where those bits are UNKNOWN: a Cortex-A72 gives USR, a newer core may not. Core 0 then took the semaphore but not the lock, and a thread on another core could be in a `PTHREAD_UNSAFE` function at the same time. Both keep their return address in one word, so one returned to the other's caller.
+
+**Change.** `__ul_in_usr_mode` asks the port's HAL (`PV_GETCPSR`) when there is one; also in `__ul_hold_released`. `pthread_yield` had the same mistake: the PSR it saved for the thread to go on with had those bits as they were read. On RISC OS on Linux they are now set to USR with IRQs on. Nothing changes on native RISC OS.
+
+New test: `tests/emu/rolpsr_test.py` gives `MRS` other values, as an emulator otherwise can't show it: 5.0.3.19 fails, this passes. **Not run on RISC OS on Linux.**
+
+### P189. `readdir` listed nothing on Fat32FS (`unix/dirent.c`, `incl-local/dirent.h`) - commit `dc6705e`
+**Reported by André Timmermans** (fheroes2, and !DOSBox, on a FAT32 drive); **cause found by the fheroes2 port** (26 Dec 2026). `readdir` stopped, and threw away what it had read, when `OS_GBPB` 10's next offset wasn't the last one plus the number of entries. The PRMs promise only that 0 starts and -1 ends.
+
+**Change.** The offsets are followed whatever they are. `telldir` gives a count of entries. `seekdir` starts at that offset if the offsets are known to count entries (FileCore, as before), else starts again and passes over that many. The limit of 65,535 entries is as it was. An offset that comes back unchanged with entries ends the list.
+
+New tests: `tests/emu/dirent_test.py` (six ways of counting, suffix directories too: 5.0.3.19 fails all but FileCore's) and `dirtest` (`DirList`), to run on a FAT32 drive. **Not run on Fat32FS yet.**
+
+### P190. `UnixLib$CtxCheck`: a PSR no program has (`pthread/context.c`) - commit `1b0379c`
+**Asked for by Multicore** (26 Dec 2026), for a crash seen once: a core-0 thread went on in SYS mode, in Thumb state with the J bit set. With `UnixLib$CtxCheck` set, a thread switched out with a PSR that isn't USR mode with IRQs on, or has J set, is stopped with a report. Native RISC OS only.
+
+Also: `PThreadTicker`'s zip has folders that Linux and macOS can open (from riscos-crossdev).
+
+### P191. The stack of a thread on another core comes from UnixLib's own mmap area (`pthread/mwc.c`, `pthread/np.c`, `sys/mman-pmp.c`) - commits `fe9b2d0`, `b6803f3`
+**By David Sharp** (pull request 8, 26 Dec 2026), with one change of ours.
+
+**What he found.** These stacks came from `ARMEABISupport_MMapOp`, which makes a 100 MB "mmap#0" area for the first one. On his machine the empty area stayed after the last thread had ended, one more for each set of threads, until programs couldn't get the address space they needed.
+
+**Change.** `__ul_mwc_new_stack` takes the stack from UnixLib's own mmap area, which is removed when the program exits, and keeps the pages of a stack that has gone for the next one. ARMEABISupport still makes it if ours can't. Ours: `__ul_own_stack_free` makes the guard page read/write again before the stack is freed, so that page is kept too, instead of being given back to RISC OS and claimed for the next thread.
+
+**Measured** (28 Dec 2026; Pi 4 and ARMX6, both RISC OS 5.31, ARMEABISupport 1.08, MWC 1.27). Making and joining a thread on another core, in microseconds:
+
+| | 5.0.3.20 | pull request 8 | with the guard kept |
+|---|---|---|---|
+| Pi 4, one at a time | 1487-1489 | 33-34 | 27-30 |
+| Pi 4, eight at a time | 1479 | 31 | 25 |
+| ARMX6, one at a time | 14498-14532 | 127-128 | 113 |
+| ARMX6, eight at a time | 14522-14552 | 121 | 107-118 |
+
+The leak did **not** happen on these two machines: with 5.0.3.20 ARMEABISupport removed its area after the last join on both, and on the ARMX6 also after an exit, an abort or a crash with the threads running. So the cause on David Sharp's machine isn't known.
+
+**Cost.** Pages of finished stacks stay claimed until the program exits, up to the mmap area's page cache limit (32 MB by default): about 9.5 MB after eight threads with the default 1 MB stacks.
+
+**Test.** `StackArea` (`mwcstktest`, David Sharp's). Strada 0.0.0.455 (28 Dec 2026, both machines) uses no more free memory than with 5.0.3.20-rc1 and gives it back at exit.
+
+### P192. `select` and `poll` with a descriptor of 32 or more (`unix/ul_select.c`) - commit `6f79534`
+**Found and first fixed by Strada** (29 Dec 2026). In GCCSDK too.
+
+**Problem.** `__return_fd_set` goes through the fd_sets a word (32 descriptors) at a time and looked at `nfds % 32` bits of every word, which is right for the last word only. The sockets it left out kept the bit the caller had set, so whenever `select` returned with something ready (or timed out) they were given as ready too. `poll` is built on `select`. Strada's network task never rested once it had 33 descriptors, and pages stopped part way. A program with blocking sockets could block in `read`. `__convert_fd_set` had the same fault; it had been put right for EABI only.
+
+**Change.** Both go through the bits set below `nfds`, in every word. Bits a caller leaves at `nfds` or above in the last word are no longer looked at either.
+
+### P193. `select` on a duplicated socket, and after a `vfork` child's `close` (`unix/ul_select.c`, `unix/ul_close.c`, `netlib/socket.c`, `netlib/accept.c`, `internal/dev.h`) - commit `6f79534`
+**Problem.** Found while checking P192, by reading. Which descriptors are sockets was kept in a set of its own, `__socket_fd_set`:
+- `dup`, `dup2` and `fcntl (F_DUPFD)` didn't add to it. After the program's first `select`, a duplicated socket was never asked about: a wait for it alone never ended, and beside other sockets it was given as ready.
+- A `vfork` child shares the variable with its parent. Each socket the child closed (as most do before `exec`) was taken out of the parent's set too, with the same results.
+
+**Change.** The set has gone. The two functions read each descriptor's type instead, which `select` already did for every descriptor in its main loop.
+
+**Verification (both).** `tests/host/selectset` (in `tests/check.sh`): 0 to 256 descriptors against the plain way of doing it, 10,280 cases, 0 wrong; 5.0.3.21's code gets 167,848 bits wrong. On RISC OS, `Select` (`selecttest`): on the Pi 4 and the ARMX6 (29 Dec 2026, RISC OS 5.31), linked with 5.0.3.21 it gets 136 of 465 right on the main thread and on another core, and the duplicated socket and the parent after the `vfork` wrong; with this change it passes.
+
+### P194. The exit's stack was written over by a thread switch (`unix/unix.c`) - commit `c34d7fe`
+**Found and first fixed by the Multicore project** (29 Dec 2026), looking into Chris Gransden's report of Aladin on OpenJDK (RISC OS on Linux): quitting took other programs down.
+
+**Problem.** P106 moves an exit on a stack in UnixLib's own mmap area to the signal handler stack, as the area is removed on the way. When a thread on another core calls `exit`, core 0's idle thread does it, and with `__unixlib_mmap_stacks` its stack is one of those. The thread switcher starts at the top of the same signal handler stack, and was held off only after `MWC_TaskExit`. A tick before then wrote over the exit's frames, and core 0 went on at any address.
+
+**Change.** Thread switching is held off at the start of `__exit_status`, for every exit, before the move (not in a fork or vfork child, and not the second time round). The exit starts 16 KB below the top, for a callback that delivers a signal. The hold is also the big lock, so no thread on another core is ended inside `malloc` or anything else that keeps it. Core 0 takes the lock over from a thread that has died (P94, P125).
+
+### P195. An exit waited for ever for a page being given back (`sys/mman-pmp.c`) - commit `c34d7fe`
+**Found and first fixed by the Multicore project.**
+
+**Problem.** A thread on another core marks pages BUSY and lets the big lock go for its SWIs (P78). `MWC_TaskExit` can end it there. The exit's removal of the area then waited for those pages with no limit, and the desktop froze.
+
+**Change.** Once those threads have been ended (or the area is being removed), `pmp_settle` takes a BUSY page as MAPPED, so it is mapped out and given back. That does nothing to a page that isn't there.
+
+### P196. A shared file mapping half made at exit (`sys/mman-armeabi.c`) - commit `c34d7fe`
+**From Multicore's review; by reading.** `own_file_map` marked its slot taken (address 1) and left the length and descriptor of the slot's last use. A thread on another core ended before it had filled them in made the exit write from address 1 to whatever file had that descriptor. The length is now 0 until the rest is in place, and nothing is written for a length of 0.
+
+### P197. `exec` from a stack in the own mmap area (`sys/exec.c`) - commit `c34d7fe`
+**From Multicore's review; by reading.** P106's fault, for `execve`: the area was removed under the thread's own stack. The end of `execve` is now a function of its own, called on the signal handler stack when needed. Switching is held off with the big lock before the other threads are ended, as in P194: the heap is trimmed afterwards, and one of them could have been changing it. A fork or vfork child is as before.
+
+**Not taken from the review:** touching the exit's new stack page at start-up, in case there is no memory left by then. It would cost every program a page.
+
+**Verification (P194 to P197).** Multicore, in QEMU with RISC OS on Linux: 5.0.3.22-rc1 froze within 4 quits in 7 boots of 8, or broke at the first or second; with their patch 36 and 22 quits were clean. `ExitMWC` (`exitmwctest`, after their MWCL10) with this version, on the Pi 4 and the ARMX6: 60 quits each, all clean, and `exec` worked each time. On RISC OS on Linux in QEMU: 116 quits, all clean, where 5.0.3.22-rc1 froze at the third.
+
+### Copyright lines
+The files changed or added in this fork have "Copyright (c) 2026 Andrew Youll." after the copyright lines they had. Comments only: all 958 objects are identical without debug information.
 
 ### C1. The DDEUtils prefix is measured correctly (`common/prefix.c`) - commit `b36e287`
 

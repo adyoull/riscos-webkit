@@ -5,6 +5,129 @@ Versions are UnixLib version numbers, continuing from GCCSDK's UnixLib 5.0
 repo were numbered 0.1.x: 0.1.0, and 0.1.1-rc1, the pre-release of 5.0.1.
 How to release: docs/MAINTAINING.md.
 
+## 5.0.3.22-web94 (unreleased, experimental, browser only; branch mwc)
+
+- **A thread on another core that crashed could leave the program stuck.** The signal's
+  handler runs on core 0 for it. One that doesn't want the fault puts the default action
+  back and returns, for the instruction to fault again (JavaScriptCore's does); but the
+  thread has gone, so nothing did, and the program went on without it. The signal is
+  raised again when the handler left the default action, which ends the program.
+- The first such crash's registers, and the code addresses on its stack, go to stderr.
+
+## 5.0.3.22-web93 (unreleased, experimental, browser only; branch mwc)
+
+- **Merged riscos-unixlib 5.0.3.22:** the same code as rc2; only the tests changed.
+
+## 5.0.3.22-rc2-web92 (unreleased, experimental, browser only; branch mwc)
+
+- **Merged riscos-unixlib 5.0.3.22-rc2:** P194 to P197, a program that quits or execs
+  while its threads on other cores are busy (Strada's page tasks do).
+- Conflicts: version strings, the test list, CHANGELOG; patches regenerated.
+
+## 5.0.3.22-rc1-web91 (unreleased, experimental, browser only; branch mwc)
+
+- **Merged riscos-unixlib 5.0.3.21 and 5.0.3.22-rc1:** P192 as they have it, in place
+  of web90's, and P193 (`select` and `poll` on a duplicated socket, and after a `vfork`
+  child closed its sockets).
+- `__unixlib_socket_release` and `__unixlib_socket_adopt` (this branch's) no longer keep
+  the set of sockets, which has gone: `select` reads each descriptor's type.
+- Conflicts: version strings, the test lists, CHANGELOG; patches regenerated.
+
+## 5.0.3.21-rc1-web90 (unreleased, experimental, browser only; branch mwc)
+
+- **`select` and `poll` with a file descriptor of 32 or more (P192):** sockets among
+  the first 32 that had nothing to read or no room to write were given as ready, all
+  the time. The results were copied back a word of 32 at a time, and the last word's
+  number of descriptors was used for every word. From GCCSDK's UnixLib. A program with
+  that many never rested in its main loop (Strada's network task, with HTTP/2: pages
+  stopped part way). For riscos-unixlib too.
+
+## 5.0.3.21-rc1-web89 (unreleased, experimental, browser only; branch mwc)
+
+riscos-unixlib 5.0.3.20 and 5.0.3.21-rc1 merged (their notes are further down):
+P191, the stacks of threads on other cores from UnixLib's own mmap area.
+
+## 5.0.3.20-rc1-web88 (unreleased, experimental, browser only; branch mwc)
+
+- **Merged riscos-unixlib 5.0.3.20-rc1:** P188 (on RISC OS on Linux core 0
+  could miss the lock that keeps threads on other cores apart, on processors
+  newer than the Pi 4's), P189 (folders on Fat32FS were listed as empty) and
+  P190 (`UnixLib$CtxCheck` stops a thread in an impossible state).
+- Conflicts: version strings, the test list, CHANGELOG; patches regenerated.
+
+## 5.0.3.19-web87 (unreleased, experimental, browser only; branch mwc)
+
+- malloc's cache for each thread (P39, P43, P103) fills by 2 blocks of a size the
+  first time, then 4, 8 and so on to half of what it may keep. It took half at once,
+  up to 32 blocks of 16 KB, so about a dozen threads that hardly allocate held 17 MB
+  in each of Strada's page tasks.
+
+## 5.0.3.19-web86 (unreleased, experimental, browser only; branch mwc)
+
+- **`int __ul_mmap_slot_info (unsigned int out[4])`**: how full the slot of a
+  program that called `__ul_mmap_in_slot` is (limit, mapped, with memory,
+  longest free run, in pages). Strada frees caches before a tab's slot is full.
+
+## 5.0.3.19-web85 (unreleased, experimental, browser only; branch mwc)
+
+- **"UnixLib shared memory 2" has 128 MB of addresses, not 64** (W50). Three
+  tabs' pictures filled it on the ARMX6. The last 8 MB are for objects of up to
+  1 MB, so large ones can't leave a message without room.
+
+## 5.0.3.19-web84 (unreleased, experimental, browser only; branch mwc)
+
+- **Shared memory is safe between programs on different cores** (W49,
+  sys/shm-own.c). The table in "UnixLib shared memory 2" was only protected
+  against the program's own threads, as other programs were thought to run only
+  after a `Wimp_Poll`. With MWC a thread on a worker core runs at the same moment
+  as another task on core 0, and the two could be given the same object or the
+  same pages: contents overwritten, or `ftruncate` failing with `EBUSY`. In
+  Strada: a page that stayed blank (its data never sent). The table now has a
+  lock for all programs, held only for changes to it and never across a SWI.
+  New host test: tests/host/shm.
+
+## 5.0.3.19-web83 (unreleased, experimental, browser only; branch mwc)
+
+- **Merged riscos-unixlib 5.0.3.19:** P185 (`pthread_join` could wait for ever
+  for a thread on another core that ended without `pthread_exit`), P186
+  (`getenv` keeps a thread's last 8 values) and P187
+  (`pthread_mwc_workers_np`).
+- web82's own `getenv` ring is gone: P186 does the same.
+
+## 5.0.3.19-rc2-web82 (unreleased, experimental, browser only; branch mwc)
+
+- **`int __ul_mmap_in_slot (unsigned mb)`**: called early in main, it puts the
+  program's anonymous mappings, and with them malloc's heap once its first
+  dynamic area is full, in the application slot, up to MB megabytes. For
+  Strada's page tasks, which ran out of the addresses all programs share. Off
+  unless called. Thread stacks, reservations and executable mappings stay in
+  dynamic areas (sys/mman-pmp.c). Several such programs need an MWC whose
+  futex wakes match the task.
+
+## 5.0.3.19-rc2-web81 (unreleased, experimental, browser only; branch mwc)
+
+- **A thread's first file read into a buffer on its own stack no longer
+  aborts.** P136 (merged in web59) asked ARMEABISupport for the bounds of the
+  thread's stack, but this branch's stacks (W30) aren't ARMEABISupport's.
+  Strada's page task stopped as the ARMX6's video hardware read its firmware.
+
+## 5.0.3.19-rc2-web80 (unreleased, experimental, browser only; branch mwc)
+
+- **Merged riscos-unixlib 5.0.3.19-rc2:** P184 (from Strada; cause found by
+  Multicore: after a repaired fault, RISC OS could take back a started task's
+  memory in its Wimp_Initialise, and the desktop died).
+- Conflicts: version strings, the test list, CHANGELOG; patches regenerated.
+
+## 5.0.3.19-rc1-web79 (unreleased, experimental, browser only; branch mwc)
+
+- **Merged riscos-unixlib 5.0.3.18 and 5.0.3.19-rc1:** P183 (asked for by
+  Strada: a callback that comes while the program isn't mapped in is turned
+  away, instead of stopping the desktop).
+- Conflicts: version strings, CHANGELOG, heap_test, and the RMA block: the
+  guard's fields follow this branch's larger ticker code copy, so the block is
+  964 bytes (upstream 800) and the count of callbacks turned away is at +820
+  (upstream +656).
+
 ## 5.0.3.18-rc1-web78 (unreleased, experimental, browser only; branch mwc)
 
 - **`__ul_last_exit`**: a function pointer a program can set, called once as it
@@ -559,6 +682,168 @@ How to release: docs/MAINTAINING.md.
     Strada needed D2 too. The check passes on the web build's library,
     `crt0.o` and `gcrt0.o`, its own assembler files included.
 - Conflicts: version strings only.
+## 5.0.3.22 (2026-12-30, tag v5.0.3.22)
+
+The same library code as 5.0.3.22-rc2. libtool `-version-info` 24:5:19 (no new functions; the shared library is still `libunixlib.so.5`). No public header has changed since 5.0.3.21.
+
+**`select` and `poll`** (in every version so far, and in GCCSDK's):
+- **With more than 32 files and sockets open, idle sockets were given as ready** (P192): a program could use a core for nothing, block in `read`, or starve its other work. Found and first fixed by Strada.
+- **A socket made by `dup` or `dup2`** could be waited for for ever (P193).
+- **After a `vfork` child closed its sockets,** its parent's `select` and `poll` no longer saw them (P193).
+
+**Quitting while threads on other cores are busy** (MWC only; found by the Multicore project):
+- **It could crash other programs** (P194), when a thread on another core quits a program that keeps its thread stacks in UnixLib's memory area, as OpenJDK does.
+- **It could freeze the desktop** (P195), if a thread was in the middle of `mmap`, `munmap` or a large `malloc` or `free`.
+- **It could write rubbish to an open file** (P196), and **`exec` could crash** (P197). Both found by reading; not seen.
+
+**Tests:** `Select` and `ExitMWC` are new. `UpCall6`, `PollWait`, `MWCStack` and `MWCRun` allow for RISC OS on Linux.
+
+**Tested:**
+- **On the Pi 4 and the ARMX6 (RISC OS 5.31, MWC 1.27):** 60 quits on each with busy threads, all clean. `Select` gets 465 answers of 465 right (5.0.3.21: 136). The thread, fault and join tests and the regression sets RA and RB pass, but for one clock check on the Pi that rc1 fails too (its centisecond was 9,999 us long that day; the check allows for no difference).
+- **On RISC OS on Linux (in QEMU; ROM 5.31-60, MWC 1.27):** 116 quits with busy threads, all clean, where rc1 froze at its third. The other tests run there pass.
+- **In programs:** Strada on both machines, with pages, video and quits. OpenJDK on the Pi 4, where it quit cleanly each time.
+- **Not yet:** quitting Aladin (OpenJDK) on a real RISC OS on Linux machine, which is where the crash was reported.
+
+## 5.0.3.22-rc2 (2026-12-29, pre-release, tag v5.0.3.22-rc2)
+
+5.0.3.22-rc1 with four more changes. libtool `-version-info` 24:4:19 (no new functions; the shared library is still `libunixlib.so.5`). All four are for programs with threads on other cores (MWC); others are unaffected. Found by the Multicore project.
+
+- **Quitting could crash other programs** (P194), when a thread on another core quits a program that keeps its thread stacks in UnixLib's memory area, as OpenJDK does. Seen on RISC OS on Linux (Chris Gransden's report about Aladin fits it); the Pi and the ARMX6 could be hit too, but less easily.
+- **Quitting could freeze the desktop** (P195), if a thread on another core was in the middle of `mmap`, `munmap` or a large `malloc` or `free`.
+- **Quitting could write rubbish to an open file** (P196), if such a thread was just making a shared file mapping. Found by reading; not seen.
+- **`exec` from a thread whose stack is in that memory area** could crash (P197). Found by reading; not seen.
+- **New test:** `ExitMWC`.
+
+**Tested on the Pi 4 and the ARMX6 (RISC OS 5.31, MWC 1.27):**
+- 60 quits on each with threads busy in every way above, all clean, with no memory areas left behind. The old version wasn't run there, as it can freeze the machine; Multicore showed both faults, and a first version of these fixes, in QEMU.
+- The thread, fault and join tests, and the regression sets RA and RB. One check of `Clock` failed on the Pi, with 5.0.3.22-rc1 too: that day its centisecond was 9,999 us long by its own timer, not 10,000, and the check allows for no difference.
+- rc1's changes, in Strada 0.0.0.463 on both: no problem found.
+
+**Not run before its release:** on RISC OS on Linux, or in OpenJDK. Both have been since: see 5.0.3.22.
+
+## 5.0.3.22-rc1 (2026-12-29, pre-release, tag v5.0.3.22-rc1)
+
+libtool `-version-info` 24:3:19 (no new functions; the shared library is still `libunixlib.so.5`).
+
+- **`select` and `poll` were wrong in a program with more than 32 files and sockets open** (P192): idle sockets were given as ready, so a program could use a core for nothing, block in `read`, or starve its other work. Found and first fixed by Strada, whose pages stopped part way. In every version so far, and in GCCSDK's.
+- **`select` and `poll` on a socket made by `dup` or `dup2`** could wait for ever (P193).
+- **After a `vfork` child closed its sockets,** its parent's `select` and `poll` no longer saw them (P193).
+- **New test:** `Select`.
+
+**Tested:**
+- **On the Pi 4 and the ARMX6:** `Select` fails with 5.0.3.21 and passes with this. The thread, fault and join tests and the regression sets RA and RB pass.
+- **In Strada:** 0.0.0.462 has its own fix for P192, and its pages load whole. This version, with P193, hasn't been run in Strada yet.
+
+## 5.0.3.21 (2026-12-28, tag v5.0.3.21)
+
+The same library code as 5.0.3.21-rc1. libtool `-version-info` 24:2:19 (no new functions; the shared library is still `libunixlib.so.5`).
+
+- **Starting threads on other cores is much faster** (P191, by David Sharp, pull request 8): about 0.03 ms instead of 1.5 ms on a Pi 4, and about 0.11 ms instead of 14.5 ms on an ARMX6. Their stacks come from UnixLib's own memory area, which keeps the pages for the next thread. A program that has used such threads can keep up to 32 MB claimed until it exits.
+- **Empty 100 MB "mmap#0" areas** could be left behind by such programs until a restart (also P191). David Sharp saw this; it doesn't happen on our two test machines.
+- **Copyright lines** in the files changed or added here. No code changes.
+- **New test:** `StackArea`.
+
+**For ports that keep old objects:** 35 public headers have a new copyright line, `<stdio.h>`, `<stdlib.h>` and `<string.h>` among them, so `make` or `ninja` may rebuild everything. Only comments changed in them since 5.0.3.20.
+
+**Tested (rc1's code, RISC OS 5.31, MWC 1.27):**
+- **On the Pi 4 and the ARMX6:** the thread, fault and join tests and the regression sets RA and RB pass.
+- **In Strada 0.0.0.455, on both:** Wikipedia, BBC News, YouTube and Sky News. It uses no more memory than with 5.0.3.20-rc1, and gives it back when it quits. Its speed is the same, as it keeps its threads.
+- **Not run:** on RISC OS on Linux. The shared library passes the check against GCCSDK's symbols only.
+
+## 5.0.3.21-rc1 (2026-12-28, pre-release, tag v5.0.3.21-rc1)
+
+- **Starting threads on other cores is much faster** (P191, by David Sharp, pull request 8): about 0.03 ms instead of 1.5 ms on a Pi 4, and 0.12 ms instead of 14.5 ms on an ARMX6. Their stacks come from UnixLib's own memory area, which keeps the pages for the next thread. A program that has used such threads keeps up to 32 MB claimed until it exits.
+- **Empty 100 MB "mmap#0" areas** could be left behind by such programs until a restart (also P191). David Sharp saw this; it doesn't happen on our two test machines.
+- **Copyright lines** in the files changed or added here. No code changes.
+- **New test:** `StackArea`.
+
+**Tested:** the thread, fault and join tests and the regression sets RA and RB, on the Pi 4 and the ARMX6 (RISC OS 5.31, MWC 1.27). Not yet in a program such as Strada.
+
+## 5.0.3.20 (2026-12-28, tag v5.0.3.20)
+
+The same library code as 5.0.3.20-rc1. libtool `-version-info` 24:1:19 (no new functions; the shared library is still `libunixlib.so.5`).
+
+- **Folders on FAT32 drives (Fat32FS) were listed as empty** (P189), so fheroes2 found no maps and !DOSBox no files. Reported by André Timmermans; the cause was found by fheroes2. In every version so far.
+- **RISC OS on Linux: a program with threads on other cores could crash** (P188), on processors newer than the Pi 4's. Found by the QEMU port from Chris Gransden's log. In every version that uses MWC. Nothing changes on native RISC OS.
+- **`UnixLib$CtxCheck`** also stops a thread that is switched out in an impossible state (P190). Asked for by Multicore.
+- **`PThreadTicker`'s zip** can be opened on Linux and macOS. From riscos-crossdev.
+- **New test:** `DirList`, best run on a FAT32 drive.
+
+**Tested (rc1's code):**
+- **In an emulator:** the FAT32 and RISC OS on Linux faults, which 5.0.3.19 shows and this doesn't.
+- **On the Pi 4 and the ARMX6 (MWC 1.24):** the regression sets RA and RB, and the thread, fault, lock, join and folder tests pass. `HeapCheck` couldn't run on the Pi, which had no address space left; 5.0.3.19 failed the same way then.
+- **In programs:** QEMU on both machines, and Strada on the ARMX6.
+- **On a FAT32 drive:** fheroes2, built with rc1, finds its files. It lists folders with code of its own that works the same way, so `readdir` itself hasn't been run there yet.
+- **Not run:** on RISC OS on Linux. The shared library passes the check against GCCSDK's symbols only.
+
+## 5.0.3.20-rc1 (2026-12-27, pre-release, tag v5.0.3.20-rc1)
+
+- **RISC OS on Linux: a program with threads on other cores could crash** (P188), on processors newer than the Pi 4's: core 0 could miss the lock that keeps them apart, and `pthread_yield` could save a bad state for the thread. Found by the QEMU port from Chris Gransden's log. Nothing changes on native RISC OS.
+- **Folders on FAT32 drives (Fat32FS) were listed as empty** (P189), so fheroes2 found no maps and !DOSBox no files. Reported by André Timmermans; the cause was found by fheroes2.
+- **`UnixLib$CtxCheck`** also stops a thread that is switched out in an impossible state (P190). Asked for by Multicore.
+- **`PThreadTicker`'s zip** can be opened on Linux and macOS. From riscos-crossdev.
+- **New test:** `DirList`, best run on a FAT32 drive.
+
+**Tested:**
+- **In an emulator:** both faults, which 5.0.3.19 shows and this doesn't.
+- **On the Pi 4 and the ARMX6 (MWC 1.24):** the regression sets RA and RB, and the thread, fault, lock, join and folder tests pass. On the Pi, `HeapCheck` couldn't run: the machine had no address space left, and 5.0.3.19 failed the same way then.
+- **Not yet run where it matters:** on RISC OS on Linux, and on a FAT32 drive.
+
+## 5.0.3.19 (2026-12-26, tag v5.0.3.19)
+
+5.0.3.19-rc2 with three more changes (P185, P186, P187). libtool `-version-info` 24:0:19 (one new function; the shared library is still `libunixlib.so.5`).
+
+**Fixed since 5.0.3.18:**
+- **A program could lose all its memory as it joined the desktop, and the desktop died with it** (P184). It took a memory fault, repaired by the program, before `Wimp_Initialise`, in a program whose code is outside its slot. Found by Strada; the cause was found by Multicore. In every version so far.
+- **A callback that came while the program wasn't mapped in stopped the desktop** (P183). Found by Strada. In every version so far.
+- **`pthread_join` could wait for ever** (P185) for a thread on another core that ended without `pthread_exit` (a bare `OS_Exit`, or `MWC_Kill`), and the desktop stopped. Found by Multicore. In every version that uses MWC.
+
+**New:**
+- **`getenv` keeps each thread's last 8 values** of RISC OS variables (P186); before, the next call freed the last one. Asked for by Strada.
+- **`pthread_mwc_workers_np ()`** says how many other cores a thread can ask for, 0 without MWC (P187). `sysconf` counts them only for programs that ask for them all. Asked for by QEMU.
+- **New tests:** `CBGuard`, `EndEarly`, `GetEnv`, `starttest`.
+
+**Tested** on the Pi 4 and the ARMX6 with MWC 1.24 test 1:
+- **With P185 and P186:** the regression sets RA and RB, the thread, fault, lock and join tests, `EndEarly` (5.0.3.18 stuck every time) and `GetEnv` pass on both.
+- **The release's own code** (P187 as well): `GetEnv`, `EndEarly` and the join and thread tests pass on both.
+- **Strada ran 5.0.3.19-rc2** on both, and its crash is gone; it hasn't been run with the three later changes.
+- **Seen once, not explained:** a test program ended with "Illegal Instruction" on the ARMX6 at a read of the clock counter, which MWC answers there. 36,000 more joins didn't bring it back. Multicore has the details.
+- **Shared library:** passes the check against GCCSDK's symbols. Not run on RISC OS.
+
+## 5.0.3.19-rc2 (2026-12-25, pre-release, tag v5.0.3.19-rc2)
+
+- **P184:** a program that repaired a memory fault and then joined the desktop could lose all its memory there, and the desktop died with it. It happened when the program's code is outside its slot, as Strada's is. Found by Strada on the ARMX6; the cause was found by Multicore. In every version so far.
+- **5.0.3.19-rc1 didn't cure this**, as its notes hoped. Its own fix (P183) stays.
+- **New test:** `starttest`.
+
+**Tested** on the Pi 4 and the ARMX6 with MWC 1.21:
+- **The new test:** a started task keeps its memory in all seven cases, on both. 5.0.3.18 stopped the whole Pi 4 in the case like Strada's.
+- **The regression sets RA and RB, and the thread, fault, lock and join tests** pass, but for one clock check on the ARMX6, which 5.0.3.18 fails in the same way there.
+- **Not run yet:** Strada itself. The shared library passes the symbol check only.
+
+## 5.0.3.19-rc1 (2026-12-25, pre-release, tag v5.0.3.19-rc1)
+
+- **P183:** a program could stop the desktop for good if RISC OS called its callback handler while its memory wasn't mapped in, for instance as it started another task with `Wimp_StartTask`. The callback is now turned away, and everything goes on. Found by Strada on the ARMX6. In every version so far.
+- **New test:** `CBGuard`.
+- Built with riscos-crossdev 1.20's toolchain (5.0.3.18 and before: an older copy, which gives the same code).
+
+**Tested** on the Pi 4 and the ARMX6 with MWC 1.21: the new test, the regression sets RA and RB, and the thread, fault, lock and join tests pass. It didn't cure the case that stopped Strada: see rc2. The shared library passes the symbol check.
+
+## 5.0.3.18 (2026-12-25, tag v5.0.3.18)
+
+The same library code as 5.0.3.18-rc1. libtool `-version-info` 23:3:18 (no new functions; the shared library is still `libunixlib.so.5`).
+
+**Please use this in place of 5.0.3.17 if your program uses other cores (MWC).**
+
+- **A fault in a thread on another core is always reported** (P182). About once in 2,000 in our test it wasn't, and a program that waited for that thread then stopped the desktop. It now ends with a message. Found by riscos-ffmpeg. In every earlier version that uses MWC.
+- **A fault left behind by an earlier access is described as one** (P182): the thread named may not be to blame.
+- **A signal handler that waits for a lock it can't get** (P181): the message that ends the program now says which lock, and who asked for it. Asked for by OpenJDK.
+- **New test:** `StartFlt`. `JoinGap` no longer fails now and then for no reason: that was the test, not `pthread_join`.
+
+**Tested (rc1's code):**
+- **Pi 4 and ARMX6, MWC 1.20:** 11,200 threads that fault as they start, on each, and every one was reported. The fault, mutex and join tests pass, and RB gives the same results as before.
+- **MWC 1.21** isn't out yet, and this hasn't been run with it here.
+- **Shared library:** passes the check against GCCSDK's symbols. Not run on RISC OS.
 
 ## 5.0.3.18-rc1 (2026-12-25, pre-release, tag v5.0.3.18-rc1)
 

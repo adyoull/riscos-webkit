@@ -1,5 +1,6 @@
 /* 2026 (P14): asking for threads on other cores (MWC).
    Copyright (c) 2026 UnixLib Developers.
+   Copyright (c) 2026 Andrew Youll.
 
    A program asks with pthread_attr_setmwc_np, for one thread, or with the
    system variable UnixLib$MWC set to 1 before it starts, for every thread
@@ -114,7 +115,21 @@ __ul_commit_stack (void *handle)
    touch, and running out of memory is an error, so pthread_create can
    give EAGAIN), and the lowest page is made PROT_NONE as the guard (a
    stack overflow faults there, as with an ordinary stack).  The block's
-   contents are left as they come: a stack needs no zeroing.  */
+   contents are left as they come: a stack needs no zeroing.
+
+   P191 (David Sharp): from UnixLib's own mmap area (sys/mman-pmp.c)
+   first, which keeps the pages of a stack that has gone for the next one
+   and is removed when the program exits.  ARMEABISupport gives them back
+   and claims them again, a page at a time: 1.5 ms a thread on a Pi 4 and
+   14.5 ms on an ARMX6, against 0.03 and 0.12 ms.  It also makes a 100 MB
+   area for the first stack and removes it after the last, and where RISC OS
+   refuses the removal an empty "mmap#0" is left each time, until programs
+   can't get the address space they need.
+   ARMEABISupport still makes the stack if ours can't.  */
+extern void *__pmp_mmap_nozero (size_t len);
+extern int __pmp_munmap (void *addr, size_t len, int *result);
+extern int __pmp_mprotect (void *addr, size_t len, int prot, int *result);
+
 int
 __ul_mwc_new_stack (pthread_t thread)
 {
@@ -122,7 +137,21 @@ __ul_mwc_new_stack (pthread_t thread)
   if (thread->stack_size > (size_t) -1 - 0x2000)
     return 0;
   size_t len = ((thread->stack_size + 0xFFF) & ~(size_t) 0xFFF) + 0x1000;
-  void *p = NULL;
+  void *p = __pmp_mmap_nozero (len);
+  if (p != (void *) -1 && p != (void *) -2)
+    {
+      int r;
+      if (__pmp_mprotect (p, 0x1000, PROT_NONE, &r) && r == 0)
+	{
+	  thread->mmap_stack = p;
+	  thread->mmap_len = len;
+	  thread->own_stack = 2;	/* (reported as before: np.c) */
+	  thread->own_stack_guard = 0x1000;
+	  return 1;
+	}
+      (void) __pmp_munmap (p, len, &r);
+    }
+  p = NULL;
 
   /* ARMEABISupport 1.08 leaves a phantom block in its allocator when MAP
      fails for want of memory, and that dynamic area can then never be
@@ -222,6 +251,21 @@ pthread_mwc_default_np (int on)
   return 0;
 #else
   return on ? ENOTSUP : 0;
+#endif
+}
+
+/* 2026 (P187, asked for by the QEMU port): how many other cores a thread
+   can ask for.  Only asks: nothing is set, and no thread is made.  */
+int
+pthread_mwc_workers_np (void)
+{
+#if defined(__ARM_EABI__) && !defined(__TARGET_SCL__)
+  int saved = errno;
+  int n = __ul_mwc_workers ();
+  errno = saved;
+  return n;
+#else
+  return 0;
 #endif
 }
 

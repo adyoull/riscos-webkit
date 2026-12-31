@@ -1,5 +1,6 @@
 /* Doug Lea's malloc, modified for UnixLib.
-   Copyright (c) 2005-2008 UnixLib Devlopers.  */
+   Copyright (c) 2005-2008 UnixLib Devlopers.
+   Copyright (c) 2026 Andrew Youll.  */
 
 /* Original version is public domain.  */
 
@@ -4285,6 +4286,7 @@ struct __ul_tcache
   void *head[TC_BINS + TC_LBINS];
   unsigned char count[TC_BINS + TC_LBINS];
   unsigned int bytes;		/* (P43) the chunk sizes kept, in all */
+  unsigned char misses[TC_BINS + TC_LBINS];	/* (web87) refills, to 7 */
 };
 
 static int tc_state;		/* 0 not read, 1 off, 2 on */
@@ -4481,12 +4483,22 @@ tc_make_unlocked (mstate av, pthread_t t)
 }
 
 /* With the lock held, after a miss on IDX: take half a size's worth of
-   blocks of REQ bytes from the heap for the cache.  */
+   blocks of REQ bytes from the heap for the cache.
+
+   (web87, from Strada, 27 Dec) Half a size's worth only once the thread has
+   missed on that size a few times: 2 blocks, then 4, 8 and so on.  Each
+   first use took the lot (up to 32 blocks of 16 KB), so a dozen threads
+   that hardly allocate held 17 MB in a web page's task with next to
+   nothing in it, and there is a task for each tab.  */
 static void
 tc_refill_unlocked (mstate av, struct __ul_tcache *tc, int idx, size_t req)
 {
   tc_depth_update ();	/* (P114) */
   unsigned int want = tc_limit (idx) / 2;
+  if (want > 2u << tc->misses[idx])
+    want = 2u << tc->misses[idx];
+  if (tc->misses[idx] < 7)
+    tc->misses[idx]++;
   for (unsigned int i = 0; i < want; i++)
     {
       void *m = malloc_unlocked (av, req);

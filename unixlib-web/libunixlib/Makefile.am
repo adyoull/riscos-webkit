@@ -1,5 +1,6 @@
 # Automake style makefile for UnixLib
 # Copyright (c) 2005-2019 UnixLib developers
+# Copyright (c) 2026 Andrew Youll.
 # Written by Nick Burrett <nick@sqrt.co.uk>
 
 # Directory where headers will be installed.
@@ -1590,7 +1591,7 @@ unixlib_asm_deps = $(top_srcdir)/incl-local/internal/asm_dec.s \
 unixlib_asm_objs = $(patsubst %.s,%.lo,$(notdir $(filter %.s,$(libunixlib_la_SOURCES))))
 $(unixlib_asm_objs) crt0.o gcrt0.o sul.o pthticker.o: $(unixlib_asm_deps)
 
-libunixlib_la_LDFLAGS = -Wc,-lgcc_s -Wc,-nostdlib -version-info 23:2:18 -Wl,--version-script -Wl,$(top_srcdir)/vscript
+libunixlib_la_LDFLAGS = -Wc,-lgcc_s -Wc,-nostdlib -version-info 24:5:19 -Wl,--version-script -Wl,$(top_srcdir)/vscript
 
 libm_la_SOURCES = libm-support/libm.c
 

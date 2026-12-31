@@ -5,9 +5,10 @@
 Runs everything that doesn't need RISC OS or the cross compiler: the host
 tests below, a check that `patches/` matches the git history, a dry run of
 both patches against unchanged GCCSDK UnixLib, and a syntax check of the
-scripts. GitHub Actions runs it on every push, but without the cross
-compiler or the `unicorn` module, so there the emulator and ABI checks
-say SKIP; they run on a machine that has them.
+scripts. The emulator and ABI checks need a library build, the cross
+compiler (`GCCSDK_ENV`) and Python's `unicorn` module, and say SKIP without
+them. GitHub runs them all in `riscos-build.yml`, and the rest alone in
+`check.yml`.
 
 ## `host/`: UnixLib code on a PC with a fake RISC OS
 
@@ -17,6 +18,7 @@ say SKIP; they run on a machine that has them.
 | `host/midi` | `sound/midi.c`: MIDISynth module and MIDI module paths, sharing, exit (and a fork child's exit), env overrides, a full MIDISynth (`EAGAIN`, waiting, `EIO`), close not resetting hardware it never used | 28 |
 | `host/ticker` | `pthread/ticker.c`: the PThreadTicker module's routines (found by name, attach/detach, a wrong magic ignored) or the RMA copy, the Wimp filters following the task handle (and removed with the handle they were registered with), threads before `Wimp_Initialise`, registration failures, the `UnixLib$TickerStats` line, a fork child not detaching. Has its own `fake/` for the few UnixLib internals used | 38 |
 | `host/wchar` | `swprintf`/`wcsftime` and the `wcsto*` conversions from `wchar/wmissing.c`, compiled for the PC with their names changed: formats, truncation, a large `n`, formats with characters above 0xFF refused, numbers longer than 127 characters | 12 |
+| `host/shm` | `sys/shm-own.c`: two programs at the same moment in the shared memory area (as with MWC): objects made, sized, filled, checked and let go, one object shared by both, no page given out twice, everything given back at the end | 200,000 rounds each |
 | `host/fake` | The fake RISC OS, shared by both: `swis.h`/`kernel.h` (a variadic `_swix`), `internal/*.h` (the few UnixLib internals used), `DRender.h` (fake DigitalRenderer), `riscos.c`/`riscos.h` (SharedSoundBuffer and StreamManager playing in simulated time, `clock`, `pthread_yield`, `getenv`, `getpid`, the `UnixLib$DSPOwner` system variable), `sys/soundcard.h` (UnixLib's own, not the PC's), `prelude.h` (renames those calls to the fakes) | |
 
 Run one with `host/dsp/run.sh`, `host/midi/run.sh`, `host/ticker/run.sh` or `host/wchar/run.sh`. The midi test has its

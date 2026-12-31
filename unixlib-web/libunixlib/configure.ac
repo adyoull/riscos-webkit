@@ -1,3 +1,4 @@
+dnl Copyright (c) 2026 Andrew Youll.
 dnl UnixLib RISC OS C Runtime Library
 dnl Derived from libgfortran and designed to fit into the GCC build
 dnl structure and be automatically built as it is.
@@ -5,7 +6,7 @@ dnl Process this file with autoconf to produce a configure script
 dnl Written by Nick Burrett <nick@sqrt.co.uk>
 
 AC_PREREQ(2.64)
-AC_INIT([RISC OS UnixLib C Runtime Library], 5.0.3.18-rc1-web78, [riscos-unixlib-web (private): not for public reports], [libunixlib])
+AC_INIT([RISC OS UnixLib C Runtime Library], 5.0.3.22-web94, [riscos-unixlib-web (private): not for public reports], [libunixlib])
 AC_CONFIG_SRCDIR([assert/assert.c])
 AC_CONFIG_HEADER(config.h)
 

@@ -1,5 +1,6 @@
 /* Anonymous memory mappings in UnixLib's own dynamic area.
    Copyright (c) 2026 UnixLib Developers.
+   Copyright (c) 2026 Andrew Youll.
 
    2026 (P54): from riscos-unixlib-web (W29, W34, W36, W37, W42, W47c;
    the web tree's file mappings, W33, and thread stacks, W30, stay
@@ -121,6 +122,8 @@ struct pmp
   unsigned char *kind;		/* per page: PG_* */
   unsigned char *prot;		/* per page: the PROT_* given */
   unsigned hint;		/* (P54) no page below this is PG_AVAIL */
+  int slot;			/* (web82) in the application slot */
+  unsigned top;			/* (web82) slot: pages with memory */
 };
 
 static int pmp_state;		/* 0 not tried, 1 in use, -1 not available */
@@ -284,6 +287,8 @@ pmp_add (unsigned pages)
   a->kind = kind;
   a->prot = kind + pages;
   a->hint = 0;
+  a->slot = 0;
+  a->top = 0;
   adding = 0;
   return a;
 }
@@ -522,14 +527,25 @@ pmp_set (struct pmp *a, unsigned pg, int kind)
   __atomic_store_n (&a->kind[pg], (unsigned char) kind, __ATOMIC_RELEASE);
 }
 
-/* Wait until no page of FIRST..FIRST+N-1 is BUSY.  With the lock held.  */
+/* Wait until no page of FIRST..FIRST+N-1 is BUSY.  With the lock held.
+   2026 (P195, from Multicore): only a thread on another core leaves a page
+   BUSY with the lock let go of.  Once the program's exit has ended those
+   threads (MWC_TaskExit), nobody will finish such a page: this waited for
+   it for ever, and the exit held the machine.  Whether the page has memory
+   isn't known, so it's taken as MAPPED: it is then mapped out and given
+   back, which does nothing to a page that isn't there.  */
 static void
 pmp_settle (struct pmp *a, unsigned first, unsigned n)
 {
   for (unsigned k = 0; k < n; k++)
     while (__atomic_load_n (&a->kind[first + k], __ATOMIC_ACQUIRE)
 	   == PG_BUSY)
-      __ul_mwc_pause ();
+      {
+	if (!__ul_mwc_on || pmp_state < 0)
+	  pmp_set (a, first + k, PG_MAPPED);
+	else
+	  __ul_mwc_pause ();
+      }
 }
 
 /* Take the lock back after a batch, and settle the rest of the range
@@ -540,6 +556,161 @@ pmp_back (int out, struct pmp *a, unsigned first, unsigned n)
   pmp_take_back (out);
   if (out)
     pmp_settle (a, first, n);
+}
+
+/* 2026 (web82): memory in the program's own slot.
+
+   Dynamic areas come from the 4 GB of addresses that every program shares;
+   a slot is the program's own, up to 512 MB.  Strada's page tasks ran out
+   of the first with four tabs open.  So a program may ask, early in main
+   (one thread, core 0), for its memory to be in its slot:
+   __ul_mmap_in_slot (MB).  From then on an anonymous mapping that can be
+   read or written is made there while there is room, and malloc's heap
+   gets no more dynamic areas: it goes on in mappings of 1 MB and more
+   (stdlib/alloc.c does so whenever the heap can't grow), so it is there
+   too.  Full, or refused: dynamic areas as before.
+
+   Not there: PROT_NONE reservations (a slot can't have a hole, so each
+   page would need memory), so thread stacks too (their buffers go to SWIs
+   on other cores, and MWC serves those without waiting for the program's
+   turn only outside the slot); executable mappings; MAP_FIXED, which stays
+   where the mapping is.
+
+   Its pages have the slot's access: PROT_NONE and read-only are kept in
+   the books but not enforced.  Freed pages stay in the slot for the next
+   mapping; the slot never shrinks (MWC before 1.22 isn't safe with that),
+   so the memory goes back to RISC OS when the program ends.
+
+   Needs MWC with task-matched futex wakes if several programs do this and
+   use its threads: two programs' locks can have the same address here.  */
+#define SLOT_STEP (4u * 1024 * 1024 / PAGE)
+
+extern int __heap_no_more_areas;	/* sys/brk.c */
+
+int
+__ul_mmap_in_slot (unsigned mb)
+{
+  int ok = 0;
+  __pthread_disable_ints ();
+  if (mb > 0 && pmp_open () && pmp_count < PMP_AREAS)
+    {
+      struct ul_memory *mem = &__ul_memory;
+      unsigned base = (mem->appspace_himem + PAGE - 1) & ~(PAGE - 1);
+      unsigned pages = mb > 512 ? 512 * 256 : mb * 256;
+      unsigned char *kind;
+      int have = 0;
+      for (int i = 0; i < pmp_count; i++)
+	have |= pmps[i].slot;
+      if (base < 0x20000000u && pages > (0x20000000u - base) / PAGE)
+	pages = (0x20000000u - base) / PAGE;
+      if (!have && base < 0x20000000u && pages > 0
+	  && !_swix (OS_Module, _IN (0) | _IN (3) | _OUT (2), 6, pages * 2,
+		     &kind))
+	{
+	  memset (kind, 0, pages * 2);
+	  struct pmp *a = &pmps[pmp_count];
+	  a->area = -1;
+	  a->base = (char *) base;
+	  a->pages = pages;
+	  a->phys_max = 0;
+	  a->kind = kind;
+	  a->prot = kind + pages;
+	  a->hint = 0;
+	  a->slot = 1;
+	  a->top = 0;
+	  pmp_count++;
+	  __heap_no_more_areas = 1;
+	  ok = 1;
+	}
+    }
+  __pthread_enable_ints ();
+  return ok;
+}
+
+/* Memory for slot pages up to END (exclusive).  With the lock held.  */
+static int
+slot_grow (struct pmp *a, unsigned end)
+{
+  extern unsigned int __stackalloc_incr_wimpslot (unsigned int);
+  struct ul_memory *mem = &__ul_memory;
+  if (end <= a->top)
+    return 1;
+  unsigned want = (end + SLOT_STEP - 1) / SLOT_STEP * SLOT_STEP;
+  if (want > a->pages)
+    want = a->pages;
+  /* Nothing else may have grown the slot since (sbrk without a dynamic
+     heap): this area must go on where it ended.  */
+  unsigned at = (unsigned) a->base + a->top * PAGE;
+  if (a->top == 0 ? mem->appspace_himem > at : mem->appspace_himem != at)
+    return 0;
+  pst.swis++;
+  if (!__stackalloc_incr_wimpslot ((unsigned) a->base + want * PAGE
+				   - mem->appspace_himem))
+    {
+      if (want == end
+	  || !__stackalloc_incr_wimpslot ((unsigned) a->base + end * PAGE
+					  - mem->appspace_himem))
+	return 0;
+      want = end;
+    }
+  pst.pages_in += want - a->top;
+  a->top = want;
+  return 1;
+}
+
+/* pmp_commit for the slot: pages new to the mapping are zeroed.  The lock
+   is let go of while they are, the pages BUSY.  */
+static int
+slot_commit (struct pmp *a, unsigned first, unsigned n, int prot, int zero)
+{
+  if (!slot_grow (a, first + n))
+    {
+      snprintf (__pmp_mmap_error, sizeof (__pmp_mmap_error),
+		"the slot can't grow to page %u", first + n);
+      return 0;
+    }
+  unsigned i = 0;
+  while (i < n)
+    {
+      unsigned run = 0;
+      while (i + run < n && a->kind[first + i + run] != PG_MAPPED
+	     && a->kind[first + i + run] != PG_HIDDEN)
+	pmp_set (a, first + i + run++, PG_BUSY);
+      if (run)
+	{
+	  int out = pmp_let_go ();
+	  if (zero)
+	    memset (a->base + (size_t) (first + i) * PAGE, 0, run * PAGE);
+	  for (unsigned k = 0; k < run; k++)
+	    {
+	      a->prot[first + i + k] = prot;
+	      pmp_set (a, first + i + k, PG_MAPPED);
+	    }
+	  pmp_back (out, a, first + i + run, n - i - run);
+	}
+      else
+	{
+	  a->prot[first + i] = prot;
+	  a->kind[first + i] = PG_MAPPED;
+	  run = 1;
+	}
+      i += run;
+    }
+  return 1;
+}
+
+/* Pages FIRST..FIRST+N-1 of the slot become KIND; their memory stays.  */
+static void
+slot_release (struct pmp *a, unsigned first, unsigned n, int kind)
+{
+  pmp_settle (a, first, n);
+  for (unsigned k = 0; k < n; k++)
+    {
+      a->prot[first + k] = PROT_NONE;
+      a->kind[first + k] = kind;
+    }
+  if (kind == PG_FREE)
+    pmp_hint (a, first);
 }
 
 /* Give pages FIRST..FIRST+N-1 memory, mapped with PROT, zeroed.  Pages
@@ -553,6 +724,8 @@ pmp_back (int out, struct pmp *a, unsigned first, unsigned n)
 static int
 pmp_commit (struct pmp *a, unsigned first, unsigned n, int prot, int zero)
 {
+  if (a->slot)
+    return slot_commit (a, first, n, prot, zero);
   if (!pmp_grow_phys (a, first + n))
     return 0;
   int ap_fill = pmp_access (prot | PROT_READ | PROT_WRITE);
@@ -817,6 +990,11 @@ pmp_commit (struct pmp *a, unsigned first, unsigned n, int prot, int zero)
 static void
 pmp_release (struct pmp *a, unsigned first, unsigned n, int kind)
 {
+  if (a->slot)
+    {
+      slot_release (a, first, n, kind);
+      return;
+    }
   unsigned unmap[BATCH][3], give[BATCH][3];
   unsigned i = 0;
   pmp_settle (a, first, n);
@@ -937,6 +1115,11 @@ pmp_claim_range (struct pmp *a, unsigned first, unsigned n)
 static void
 pmp_refix (struct pmp *a, unsigned first, unsigned n, int prot)
 {
+  if (a->slot)
+    {
+      slot_release (a, first, n, PG_RESERVED);	/* (the commit zeroes) */
+      return;
+    }
   /* A PROT_NONE one is a decommit: its pages are kept only while they
      and the cache fit the cache's limit; past it (or with the cache
      off) they go back to RISC OS, as before.  */
@@ -1021,6 +1204,8 @@ pmp_trim (void)
   for (int i = pmp_count - 1; i >= 0 && pmp_cached > target; i--)
     {
       struct pmp *a = &pmps[i];
+      if (a->slot)
+	continue;		/* (nothing cached there) */
       unsigned p = a->pages;
       while (p > 0 && pmp_cached > target)
 	{
@@ -1045,6 +1230,11 @@ static void
 pmp_uncommit (struct pmp *a, unsigned first, unsigned n)
 {
   unsigned i = 0;
+  if (a->slot)
+    {
+      slot_release (a, first, n, PG_FREE);
+      return;
+    }
   pmp_settle (a, first, n);	/* (P78) */
   while (i < n)
     {
@@ -1164,11 +1354,22 @@ pmp_mmap_z (void *addr, size_t len, int prot, int flags, int zero)
     }
   else
     {
+      /* (web82) The slot first, for memory that is to be used now.  */
+      int in_slot = (prot & (PROT_READ | PROT_WRITE)) && !(prot & PROT_EXEC);
+      for (int i = 0; in_slot && i < pmp_count && first < 0; i++)
+	if (pmps[i].slot)
+	  {
+	    a = &pmps[i];
+	    first = pmp_find (a, n);
+	    if (first >= 0 && !slot_grow (a, first + n))
+	      first = -1;	/* (no memory for it, or the slot is full) */
+	  }
       for (int i = 0; i < pmp_count && first < 0; i++)
-	{
-	  a = &pmps[i];
-	  first = pmp_find (a, n);
-	}
+	if (!pmps[i].slot)
+	  {
+	    a = &pmps[i];
+	    first = pmp_find (a, n);
+	  }
       /* W34: full, or bigger than an area: another area.  */
       if (first < 0 && (a = pmp_add (n + 256)) != NULL)
 	first = pmp_find (a, n);
@@ -1261,7 +1462,8 @@ __pmp_mprotect (void *addr, size_t len, int prot, int *result)
 	  if (run == BATCH || (run && k == n - 1))
 	    {
 	      int out = pmp_let_go ();	/* (P77) */
-	      ok = pmp_list (a, 22, list, run);
+	      /* (web82: in the slot, only in the books)  */
+	      ok = a->slot || pmp_list (a, 22, list, run);
 	      for (unsigned j = 0; j < run; j++)
 		pmp_set (a, pages[j], PG_HIDDEN);
 	      pmp_back (out, a, first + k + 1, n - k - 1);
@@ -1392,6 +1594,43 @@ __pmp_stats (unsigned int *out)
   return 1;
 }
 
+/* (web86) How full the program's slot is (__ul_mmap_in_slot), in pages:
+   OUT [0] the most it may have, [1] mapped now, [2] with memory (it never
+   shrinks), [3] the longest free run.  0 if its memory isn't in its slot.
+   For a program that frees caches before it is full.  Reads only, no lock:
+   pages changing meanwhile may or may not be counted.  */
+int
+__ul_mmap_slot_info (unsigned int *out)
+{
+  if (pmp_state <= 0)
+    return 0;
+  for (int i = 0; i < pmp_count; i++)
+    {
+      const struct pmp *a = &pmps[i];
+      const unsigned char *kind = a->kind;
+      if (!a->slot || !kind)
+	continue;
+      unsigned used = 0, run = 0, most = 0;
+      for (unsigned p = 0; p < a->pages; p++)
+	if (PG_AVAIL (kind[p]))
+	  {
+	    if (++run > most)
+	      most = run;
+	  }
+	else
+	  {
+	    used++;
+	    run = 0;
+	  }
+      out[0] = a->pages;
+      out[1] = used;
+      out[2] = a->top;
+      out[3] = most;
+      return 1;
+    }
+  return 0;
+}
+
 /* 2026 (P130): for a fatal fault's report (signal/post.c): if ADDR is in
    one of UnixLib's mmap areas, which, and what its page is.  0 if not
    ours.  Reads only (no lock: the program is ending).  */
@@ -1449,6 +1688,12 @@ __pmp_mmap_exit (void)
 	continue;		/* (P106) gone already */
       __ul_mwc_trace ("exit: own mmap area: pages, cached", a->pages,
 		      pmp_cached);
+      if (a->slot)		/* (web82) goes with the program */
+	{
+	  _swix (OS_Module, _INR (0, 2), 7, 0, a->kind);
+	  a->kind = a->prot = NULL;
+	  continue;
+	}
       pmp_release (a, 0, a->pages, PG_FREE);
       if (a->phys_max)
 	_swix (OS_DynamicArea, _INR (0, 2), 23, a->area, -(int) a->phys_max);
@@ -1515,7 +1760,16 @@ __ul_own_stack_free (pthread_t thread)
     return 0;
   int r;
   if (thread->mmap_stack != NULL)
-    (void) __pmp_munmap (thread->mmap_stack, thread->mmap_len, &r);
+    {
+      /* 2026 (P191): the guard is made read/write again first, so its page
+	 goes into the cache with the rest.  munmap gives a PROT_NONE page
+	 back to RISC OS, and the next thread's stack had to claim one: two
+	 SWIs more a thread, each a round trip to core 0 from a worker.  */
+      if (thread->own_stack_guard != 0)
+	(void) __pmp_mprotect (thread->mmap_stack, thread->own_stack_guard,
+			       PROT_READ | PROT_WRITE, &r);
+      (void) __pmp_munmap (thread->mmap_stack, thread->mmap_len, &r);
+    }
   thread->mmap_stack = NULL;
   thread->mmap_len = 0;
   thread->own_stack = 0;

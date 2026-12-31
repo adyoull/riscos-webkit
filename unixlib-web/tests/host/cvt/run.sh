@@ -1,4 +1,5 @@
 #!/bin/sh -e
+# Copyright (c) 2026 Andrew Youll.
 # Host test for P164 and P166 (lrint and rint's family) and P165 (vasprintf): the library's
 # source, renamed, under tests/riscos/cvttest.c.  -m32 isn't needed: a long
 # is only wider, and x86 and ARM both turn the old shift by 1043 into 19.
@@ -31,5 +32,5 @@ for f in lrint llrint rint nearbyint; do
   objs="$objs out/$f.o out/${f}f.o"
 done
 $C -Wall -Werror -D__vasprintf=ul_vasprintf -c $L/stdio/vasprintf.c -o out/vasprintf.o
-gcc -O1 -g -fno-builtin -DCVT_HOST -o out/cvttest ../../riscos/cvttest.c $objs out/vasprintf.o -lm
+gcc -std=gnu17 -O1 -g -fno-builtin -DCVT_HOST -o out/cvttest ../../riscos/cvttest.c $objs out/vasprintf.o -lm
 ./out/cvttest

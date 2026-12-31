@@ -1,5 +1,6 @@
 /* UnixLib internal device implementation.
-   Copyright (c) 2002-2020 UnixLib Developers.  */
+   Copyright (c) 2002-2020 UnixLib Developers.
+   Copyright (c) 2026 Andrew Youll.  */
 
 #ifdef __TARGET_SCL__
 #  error "SCL has no dev support"
@@ -61,9 +62,6 @@ struct dev
   int (*fstat) (int fd, struct stat *buf);
   int (*lstat) (const char *filename, struct stat *buf);
 };
-
-/* Keep track of an fd_set of socket handles for use with select()  */
-extern fd_set __socket_fd_set;
 
 extern const struct dev __dev[NDEV];
 

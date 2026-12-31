@@ -1,4 +1,5 @@
 #!/bin/sh -e
+# Copyright (c) 2026 Andrew Youll.
 # Everything that can be checked without RISC OS or the cross compiler.
 # Needs: a host C compiler (gcc), git, patch, python3.  Run from anywhere.
 cd "$(dirname "$0")/.."
@@ -27,6 +28,8 @@ echo "== host tests: lrint and asprintf"
 tests/host/cvt/run.sh
 echo "== host tests: strstr, strrchr, strspn and friends (against the old versions)"
 tests/host/search/run.sh
+echo "== host tests: select with more than 32 descriptors (P192)"
+tests/host/selectset/run.sh
 echo "== host tests: socketpair (loopback TCP)"
 tests/host/socketpair/run.sh
 echo "== host tests: eventfd counter"
@@ -54,6 +57,8 @@ echo "== host tests: semaphores (sem_wait blocks, sem_timedwait)"
 tests/host/sem/run.sh
 echo "== host tests: key destructors at thread exit (P135)"
 tests/host/keydest/run.sh
+echo "== host tests: getenv keeps a thread's last 8 values"
+tests/host/getenv/run.sh
 echo "== host tests: mutexes without the big lock (P74), on real threads"
 tests/host/mutex/run.sh
 
@@ -122,6 +127,22 @@ else
   echo "SKIP (no build/work/build, cross toolchain or python3 unicorn module)"
 fi
 
+echo "== emulator: the big lock and pthread_yield on RISC OS on Linux (P188; needs a build + unicorn)"
+if [ -f build/work/build/.libs/libunixlib.a ] && [ -x "$GCCSDK_ENV/bin/arm-riscos-gnueabihf-gcc" ] &&
+   python3 -c 'import unicorn' 2>/dev/null; then
+  python3 tests/emu/rolpsr_test.py
+else
+  echo "SKIP (no build/work/build, cross toolchain or python3 unicorn module)"
+fi
+
+echo "== emulator: readdir and seekdir with any OS_GBPB offsets (P189; needs a build + unicorn)"
+if [ -f build/work/build/.libs/libunixlib.a ] && [ -x "$GCCSDK_ENV/bin/arm-riscos-gnueabihf-gcc" ] &&
+   python3 -c 'import unicorn' 2>/dev/null; then
+  python3 tests/emu/dirent_test.py
+else
+  echo "SKIP (no build/work/build, cross toolchain or python3 unicorn module)"
+fi
+
 echo "== emulator: interval timer repeat delay (needs the cross assembler + unicorn)"
 if [ -x "$GCCSDK_ENV/bin/arm-riscos-gnueabihf-gcc" ] && python3 -c 'import unicorn' 2>/dev/null; then
   python3 tests/emu/itimer_test.py
@@ -162,6 +183,6 @@ echo "== scripts parse"
 for s in build/*.sh tests/*.sh tests/abi/check.sh tests/host/*/run.sh tests/riscos/build.sh tests/riscos/build-shared.sh tools/*.sh; do
   sh -n "$s"
 done
-python3 -m py_compile tools/mkrozip.py tools/check-data-align.py tests/emu/ticker_test.py tests/emu/swi_test.py tests/emu/heap_test.py tests/emu/itimer_test.py tests/emu/fdop_test.py tests/emu/scanf_test.py tests/emu/memtouch_test.py tests/emu/neonscan_test.py
+python3 -m py_compile tools/mkrozip.py tools/check-data-align.py tests/emu/ticker_test.py tests/emu/swi_test.py tests/emu/heap_test.py tests/emu/itimer_test.py tests/emu/fdop_test.py tests/emu/scanf_test.py tests/emu/memtouch_test.py tests/emu/neonscan_test.py tests/emu/emulib.py tests/emu/rolpsr_test.py tests/emu/dirent_test.py
 rm -rf tools/__pycache__ tests/emu/__pycache__
 echo "== all checks passed"

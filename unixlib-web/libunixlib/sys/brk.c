@@ -1,5 +1,6 @@
 /* Change data segment size.
-   Copyright (c) 2002, 2003, 2004, 2005, 2007, 2008 UnixLib Developers.  */
+   Copyright (c) 2002, 2003, 2004, 2005, 2007, 2008 UnixLib Developers.
+   Copyright (c) 2026 Andrew Youll.  */
 
 /****************************************************************************
  *
@@ -136,6 +137,10 @@ heap_list_init (void)
   return 0;
 }
 
+/* (web82) Set by __ul_mmap_in_slot (sys/mman-pmp.c): the heap gets no more
+   dynamic areas; malloc goes on in mappings.  */
+int __heap_no_more_areas;
+
 /* Create the heap's next area, at BASE (or where RISC OS likes, -1).
    Returns 0 and appends it to the list, or -1.  */
 static int
@@ -145,7 +150,7 @@ heap_make_area (int base)
   unsigned int first_max = 0, want, got_base, max, i, n;
   int num;
 
-  if (heap_area_count >= HEAP_AREAS_MAX)
+  if (heap_area_count >= HEAP_AREAS_MAX || __heap_no_more_areas)
     return -1;
   if (_swix (OS_DynamicArea, _INR(0,1) | _OUT(5) | _OUT(8), 2,
 	     heap_areas[0].num, &first_max, &name) != NULL)
@@ -403,7 +408,7 @@ __heap_big_map (unsigned int size)
   int first = big_area_count, i;
   unsigned int start = 0, done = 0;
 
-  if (__ul_global.dynamic_num == -1 || size == 0
+  if (__ul_global.dynamic_num == -1 || size == 0 || __heap_no_more_areas
       || __dynamic_area_refcount > 1)
     return (void *) -1;
   while (done < size)

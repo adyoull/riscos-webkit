@@ -1,5 +1,6 @@
 /* 2026 (P17): threads on the other cores (MWC), gate 5: running them.
    Copyright (c) 2026 UnixLib Developers.
+   Copyright (c) 2026 Andrew Youll.
 
    MWC's interface: Multicore/mwc/INTERFACE.md (level 1).  A thread a
    program asks for (pthread_attr_setmwc_np, or UnixLib$MWC=1) is made
@@ -480,9 +481,7 @@ aux_self (void)
 static inline int
 in_usr_mode (void)
 {
-  unsigned int cpsr;
-  __asm__ volatile ("mrs %0, cpsr" : "=r" (cpsr));
-  return (cpsr & 0x9F) == 0x10;	/* USR with IRQs on (review) */
+  return __ul_in_usr_mode ();	/* USR with IRQs on (review) */
 }
 
 static inline volatile int *
@@ -1914,6 +1913,54 @@ mwc_thread_gone (pthread_t t)
 		   &state) != NULL;
 }
 
+/* 2026 (P185, from Multicore): aux thread T has ended (killed, or gone,
+   if KILLED) without going through pthread_exit: a bare OS_Exit, which
+   MWC makes the end of the thread, or MWC_Kill.  Do what pthread_exit
+   would have: count it out, and wake a core-0 thread joining it, which
+   waited for ever and stopped the desktop.  With the hold taken; not for
+   a fault (handle_faults).  */
+static void
+aux_ended_early (pthread_t t, int killed)
+{
+  if (t->mwc_exited)
+    return;
+  t->mwc_exited = 1;
+  t->ret = killed ? PTHREAD_CANCELED : NULL;
+  if (t->detachstate == PTHREAD_CREATE_DETACHED)
+    t->mwc_zombie = 1;
+  if (__ul_global.pthread_num_running_threads > 0)
+    __ul_global.pthread_num_running_threads--;
+  if (t->joined != NULL && !t->joined->mwc_aux
+      && t->joined->state == STATE_JOIN)
+    __pthread_wake (t->joined);
+}
+
+/* On core 0, from the idle thread: look for such threads, but only while
+   something here waits for one (a join, or the main thread after its
+   pthread_exit).  MWC is asked, rather than its state word read: the word
+   is gone after Wimp_CloseDown.  */
+static void
+find_ended_early (void)
+{
+  __pthread_disable_ints ();
+  for (pthread_t t = aux_list; t; t = t->mwc_next)
+    {
+      int state = 0;
+      if (t->mwc_exited || t->mwc_handle == 0
+	  || !(rt.main_waits
+	       || (t->joined != NULL && !t->joined->mwc_aux
+		   && t->joined->state == STATE_JOIN))
+	  || __atomic_load_n (&t->mwc_fault_rec, __ATOMIC_ACQUIRE))
+	continue;
+      if (_swix (MWC_SWI (MWC_ThreadInfo), _IN(0) | _OUT(0), t->mwc_handle,
+		 &state) != NULL)
+	aux_ended_early (t, 1);
+      else if (state == 3 || state == 4)
+	aux_ended_early (t, state == 4);
+    }
+  __pthread_enable_ints ();
+}
+
 /* pthread_join for an aux thread TOJOIN, already checked and marked as
    joined by the caller.  */
 int
@@ -1994,6 +2041,9 @@ __ul_mwc_join (pthread_t tojoin, void **status)
 	handle_faults ();
       return 0;
     }
+  __pthread_disable_ints ();
+  aux_ended_early (tojoin, v == 4);	/* (P185) */
+  __pthread_enable_ints ();
   aux_free (tojoin);
   return 0;
 }
@@ -2148,9 +2198,102 @@ fault_entry_wanted (void)
   return strcmp (buf, "1") == 0;
 }
 
+/* 2026 (web94): the first such fault's registers and stack, for
+   handle_faults to write to stderr (the thread itself mustn't: it may hold
+   anything).  FAULT_STACK words from its sp, as far as its stack goes.  */
+#define FAULT_STACK 512
+static struct
+{
+  volatile int have;
+  pthread_t thread;
+  unsigned int regs[17];
+  unsigned int kind, fsr, far, sp;
+  int words;
+  unsigned int stack[FAULT_STACK];
+} fault_seen;
+
+/* An alignment fault being done a byte at a time: its registers, for when
+   the address isn't there at all and __ul_align_fix faults in its turn (what
+   the program did is what's wanted, not that).  */
+static struct
+{
+  pthread_t thread;
+  unsigned int regs[17], kind, fsr, far;
+} align_seen;
+
+static void
+worker_fault_note (pthread_t self, const unsigned int *blk)
+{
+  if (__atomic_exchange_n (&fault_seen.have, 1, __ATOMIC_SEQ_CST) != 0)
+    return;
+  fault_seen.thread = self;
+  memcpy (fault_seen.regs, blk + 4, 17 * 4);
+  fault_seen.regs[15] = blk[3];
+  fault_seen.kind = blk[0];
+  fault_seen.fsr = blk[1];
+  fault_seen.far = blk[2];
+  unsigned int sp = blk[4 + 13];
+  if (align_seen.thread == self && align_seen.regs[13] - sp < 2048)
+    {
+      memcpy (fault_seen.regs, align_seen.regs, 17 * 4);
+      fault_seen.kind = align_seen.kind;
+      fault_seen.fsr = align_seen.fsr;
+      fault_seen.far = align_seen.far;
+      sp = align_seen.regs[13];
+    }
+  int n = 0;
+  if ((sp & 3) == 0)
+    {
+      /* (its stack may be the program's own: as far as it's mapped) */
+      n = FAULT_STACK;
+      while (n > 0 && !__pmp_mmap_holds ((const void *) sp, n * 4))
+	n -= 16;
+      memcpy (fault_seen.stack, (const void *) sp, n * 4);
+    }
+  fault_seen.words = n;
+  __atomic_store_n (&fault_seen.have, 2, __ATOMIC_RELEASE);
+}
+
+/* On core 0.  The program's code addresses among the stack's words.  */
+static void
+worker_fault_report (void)
+{
+  char b[200];
+  int n;
+  if (__atomic_load_n (&fault_seen.have, __ATOMIC_ACQUIRE) != 2)
+    return;
+  n = snprintf (b, sizeof (b), "\nUnixLib: thread \"%s\" crashed on another"
+		" core: kind %u, address %08x, FSR %x\n",
+		fault_seen.thread ? fault_seen.thread->name : "?",
+		fault_seen.kind, fault_seen.far, fault_seen.fsr);
+  (void) write (2, b, n);
+  for (int i = 0; i < 17; i++)
+    {
+      n = snprintf (b, sizeof (b), "  r%-2d %08x%s", i, fault_seen.regs[i],
+		    (i & 3) == 3 || i == 16 ? "\n" : "");
+      (void) write (2, b, n);
+    }
+  /* Words near the pc: the program's code, or a part of it.  */
+  (void) write (2, "  stack:", 8);
+  int put = 0;
+  for (int i = 0; i < fault_seen.words; i++)
+    {
+      unsigned int w = fault_seen.stack[i], pc = fault_seen.regs[15];
+      if (w - (pc - 0x8000000u) < 0x10000000u && w > 0x8000)
+	{
+	  n = snprintf (b, sizeof (b), "%s +%x %08x", (put++ & 7) ? "" : "\n ",
+			i * 4, w);
+	  (void) write (2, b, n);
+	}
+    }
+  (void) write (2, "\n", 1);
+  __atomic_store_n (&fault_seen.have, 3, __ATOMIC_RELEASE);
+}
+
 static void __attribute__ ((noreturn))
 worker_fault_end (pthread_t self, const unsigned int *blk, int handle)
 {
+  worker_fault_note (self, blk);
   /* (review) The forwarded SWI first: once the fault is published core 0
      may act on it and end the task, and this thread mustn't then still
      be waiting on core 0.  */
@@ -2188,8 +2331,18 @@ __ul_mwc_worker_fault (unsigned int *blk, int handle)
       memcpy (r, blk + 4, 16 * 4);
       r[15] = pc;
       r[16] = blk[20];
+      if (align_seen.thread == NULL || align_seen.thread == self)
+	{
+	  memcpy (align_seen.regs, r, sizeof (r));
+	  align_seen.kind = kind;
+	  align_seen.fsr = blk[1];
+	  align_seen.far = blk[2];
+	  align_seen.thread = self;
+	}
       if (__ul_align_fix (r, 1))
 	{
+	  if (align_seen.thread == self)
+	    align_seen.thread = NULL;
 	  memcpy (blk + 4, r, 16 * 4);
 	  blk[20] = r[16];
 	  mwc_resume_context (blk);
@@ -2331,7 +2484,17 @@ handle_faults (void)
      address as the handler's arm_pc and si_addr (raise () gave core 0's
      own interrupted registers).  */
   if (sig)
-    __ul_exception_from_worker (sig, sig_pc, sig_far, sig_kind);
+    {
+      worker_fault_report ();
+      __ul_exception_from_worker (sig, sig_pc, sig_far, sig_kind);
+      /* 2026 (web94, from Strada): a handler that doesn't want the fault
+	 puts the default action back and returns, for the instruction to
+	 fault again and end the program (JavaScriptCore does).  The thread
+	 has gone, so nothing would: the program went on without it, stuck.
+	 So the signal again, for the default action.  */
+      if (__u->sigstate.actions[sig].sa_handler == SIG_DFL)
+	__ul_exception_from_worker (sig, sig_pc, sig_far, sig_kind);
+    }
 }
 
 /* What the idle thread (and others on core 0) look at.  */
@@ -2348,6 +2511,7 @@ poll_aux (void)
 	if (s & (1u << sig))
 	  raise (sig);
     }
+  find_ended_early ();		/* (P185) */
   __atomic_thread_fence (__ATOMIC_ACQUIRE);
   if (rt.exit_req)
     trace ("exit: asked for by an aux thread", rt.exit_req, rt.exit_status);
@@ -2621,6 +2785,17 @@ __ul_mwc_parked (void)
   return rt.parked;
 }
 
+/* MWC's worker cores; 0 if MWC isn't loaded or can't be used (P187).  */
+int
+__ul_mwc_workers (void)
+{
+  if (!__atomic_load_n (&__ul_mwc.asked, __ATOMIC_ACQUIRE))
+    __ul_mwc_detect ("MWC_Info");
+  if (!__ul_mwc.present || __ul_mwc.version < 2 || rt.failed)
+    return 0;
+  return (int) __ul_mwc.workers;
+}
+
 /* sysconf (_SC_NPROCESSORS_ONLN) with UnixLib$MWC=1 and MWC usable: the
    worker cores plus this one.  0 otherwise.  */
 int
@@ -2628,11 +2803,8 @@ __ul_mwc_processors (void)
 {
   if (!__ul_mwc_read_env () && !__ul_mwc_program_default)
     return 0;
-  if (!__atomic_load_n (&__ul_mwc.asked, __ATOMIC_ACQUIRE))
-    __ul_mwc_detect ("MWC_Info");
-  if (!__ul_mwc.present || __ul_mwc.version < 2 || rt.failed)
-    return 0;
-  return (int) __ul_mwc.workers + 1;
+  int workers = __ul_mwc_workers ();
+  return workers > 0 ? workers + 1 : 0;
 }
 
 #endif

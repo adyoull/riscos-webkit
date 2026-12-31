@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Andrew Youll.
 """Fds that aren't UnixLib's, with ARMEABISupport 1.05 and 1.08 (Unicorn).
 
 Links tests/emu/fdop_stub.c with the built libunixlib.a and runs the real
@@ -211,12 +212,14 @@ class Machine:
                 raise RuntimeError("OS_Args %d" % r[0])
             return
         if num == 0xC and r[1] == 7:           # OS_GBPB on the file
-            if r[0] == 4:                      # read at the pointer
+            if r[0] in (1, 3):                 # at r4: the pointer goes there
+                self.fptr = self.reg(UC_ARM_REG_R4)
+            if r[0] in (3, 4):                 # read
                 n = min(r[3], max(0, len(self.file) - self.fptr))
                 self.uc.mem_write(r[2], bytes(self.file[self.fptr:self.fptr + n]))
                 self.fptr += n
                 self.reg(UC_ARM_REG_R3, r[3] - n)
-            elif r[0] == 2:                    # write at the pointer
+            elif r[0] in (1, 2):               # write
                 data = bytes(self.uc.mem_read(r[2], r[3]))
                 if self.fptr > len(self.file):
                     self.file.extend(bytes(self.fptr - len(self.file)))

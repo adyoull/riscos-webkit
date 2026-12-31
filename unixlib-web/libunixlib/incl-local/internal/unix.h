@@ -1,5 +1,6 @@
 /* Structures for UnixLib's internal process management.
-   Copyright (c) 2002-2013 UnixLib Developers.  */
+   Copyright (c) 2002-2013 UnixLib Developers.
+   Copyright (c) 2026 Andrew Youll.  */
 
 #ifndef __UNIXLIB_UNIX_H
 #define __UNIXLIB_UNIX_H 1
@@ -503,6 +504,25 @@ struct __ul_exec_redir
   char path[1000];		/* the output file's name, or "" */
 };
 extern struct __ul_exec_redir *__ul_exec_redir;
+
+/* 2026 (P188, from the QEMU port; Chris Gransden, RISC OS on Linux on a
+   Windows Dev Kit 2023): whether the caller, on core 0, is in USR mode
+   with IRQs on.  On RISC OS on Linux everything runs in the processor's
+   own user mode, where the mode, I and F bits an MRS reads are UNKNOWN: a
+   Cortex-A72 (and QEMU) gives USR, a newer core may not.  Core 0 then took
+   the semaphore but not the big lock.  So its HAL is asked there
+   (PV_GETCPSR, internal/pvops.s).  */
+static __inline__ int
+__ul_in_usr_mode (void)
+{
+  unsigned int cpsr;
+  const char *pv = (const char *) __ul_global.pvops;
+  if (__builtin_expect (pv != NULL, 0))
+    cpsr = (*(unsigned int (*const *) (void)) (pv + 80)) ();
+  else
+    __asm__ volatile ("mrs %0, cpsr" : "=r" (cpsr));
+  return (cpsr & 0x9F) == 0x10;
+}
 
 __END_DECLS
 

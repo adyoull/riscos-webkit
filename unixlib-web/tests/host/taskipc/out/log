@@ -1,13 +1,13 @@
 TaskIPC (riscos-unixlib-web ?)
 PASS: 0 adopting a handle that isn't a socket fails (EBADF)
 PASS: 0 releasing a descriptor that isn't a socket fails (ENOTSOCK)
-parent: task 0x4679, shared memory 0x7f7172b00000 (handle 0x6), child's socket handle 5
+parent: task 0x7d34, shared memory 0x7f9ca4b00000 (handle 0x6), child's socket handle 5
 PASS: 0 our end for the child released as handle 5
 PASS: 0 child task started (running)
-child: task 0x467a, socket handle 5 adopted as fd 5
-PASS: 1 the child adopted the socket and said hello (child task 0x467a)
-child: shared memory mapped at 0x7f5ec58ff000, parent's data right
-PASS: 2 shared memory by handle: child mapped it at 0x72b00000 (ours 0x7f7172b00000), our data right there
+child: task 0x7d35, socket handle 5 adopted as fd 5
+PASS: 1 the child adopted the socket and said hello (child task 0x7d35)
+child: shared memory mapped at 0x7f831d0ff000, parent's data right
+PASS: 2 shared memory by handle: child mapped it at 0xffffffffa4b00000 (ours 0x7f9ca4b00000), our data right there
 PASS: 2 the child's data seen here
 PASS: 3 both tasks polling every 2 cs
 INFO: 3 IPC threads, idle polling: 100 round trips in 1 cs: 0.1 ms each

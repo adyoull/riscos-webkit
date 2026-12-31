@@ -1,6 +1,7 @@
 /* NP thread functions (np = non-portable GNU extensions)
    Written by Lee Noar.
-   Copyright (c) 2015-2019 UnixLib Developers.  */
+   Copyright (c) 2015-2019 UnixLib Developers.
+   Copyright (c) 2026 Andrew Youll.  */
 
 /* The functions contained within this file were written using the information
    given at <http://linux.die.net>.  */
@@ -51,8 +52,9 @@ pthread_getattr_np(pthread_t thread,
   void *mstack = *(void *volatile *) &thread->mmap_stack;
   size_t mlen = *(volatile size_t *) &thread->mmap_len;
   /* (P100) A stack in UnixLib's mmap area: as glibc reports one, the
-     range from the guard's start and the guard's size.  */
-  if (mstack != NULL && thread->own_stack)
+     range from the guard's start and the guard's size.  (2: there too,
+     but made by __ul_mwc_new_stack, and reported as those are, below.)  */
+  if (mstack != NULL && thread->own_stack == 1)
     {
       attr->stackaddr = mstack;
       attr->stacksize = mlen;

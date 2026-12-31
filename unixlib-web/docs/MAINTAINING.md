@@ -26,6 +26,9 @@ so far. Read this before changing anything.
 2. In the code, mark new or changed parts with a short `2026:` comment
    saying why (see `sound/dsp.c`, `unix/sync.c`). Keep UnixLib's GNU style:
    2-space indent, space before `(`, tabs for 8 columns.
+   A file changed or added here has "Copyright (c) 2026 Andrew Youll." after
+   any copyright lines it already had. Keep those and the licence as they are.
+   A contributor's own file names the contributor.
 3. New source file: add it to `libunixlib/Makefile.am` (the `*_src` lists;
    most are inside `if UNIXLIB_BUILDING_SCL ... else ... endif`, and the
    SharedCLibrary build must not get UnixLib-only files). New internal
@@ -131,8 +134,12 @@ Following riscos-crossdev's CI chain (its `docs/CI.md`):
 - `.github/workflows/riscos-build.yml` runs `ci/build.sh` in that image on
   every push and pull request: `make sources`, `lib`, `check` and
   `riscos-tests` from a clean checkout. It keeps `libunixlib.a` and
-  `UnixLibTests.zip` as downloads on the run's page. `check.yml` still runs
-  `make check` alone, without a cross compiler.
+  `UnixLibTests.zip` as downloads on the run's page. `check.yml` runs
+  `make check` alone, with no library build, in the same image.
+- **Before a push, run what GitHub runs:** `GCCSDK_ENV=<the kit> make check`
+  after a library build, with Python's `unicorn` module installed. No line
+  may say SKIP: without the kit's path the emulator tests are skipped, and
+  two of them had been out of date for some releases.
 - `.github/workflows/riscos-deps-update.yml` checks every day for a newer
   riscos-crossdev release and, when there is one, opens a pull request
   that moves the pin and says whether `ci/build.sh` passed with it. Nothing

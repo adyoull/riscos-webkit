@@ -1,5 +1,6 @@
 /* Low-level device handling.
-   Copyright (c) 2002-2020 UnixLib Developers.  */
+   Copyright (c) 2002-2020 UnixLib Developers.
+   Copyright (c) 2026 Andrew Youll.  */
 
 #include <ctype.h>
 #include <dirent.h>
@@ -652,9 +653,10 @@ touch_stack_pages (const void *data, size_t nbyte)
 	      {
 		/* 1, 1 if it can't be had: matches nothing, and isn't
 		   asked for again (review).  */
-		if (_swix (ARMEABISupport_StackOp, _INR(0,1)|_OUTR(1,2),
-			   ARMEABISUPPORT_STACKOP_GET_BOUNDS, self->stack,
-			   &base, &top) != NULL
+		/* (web81) Not StackOp itself: our own stacks (W30) aren't
+		   ARMEABISupport's.  Their handle is their guard page, and
+		   StackOp aborted reading it.  */
+		if (__unixlib_stack_bounds (self->stack, &base, &top) != 0
 		    || base >= top)
 		  base = top = 1;
 		self->stack_lo = base;

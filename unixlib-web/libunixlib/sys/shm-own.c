@@ -17,9 +17,16 @@
    program), as ARMEABISupport 1.08's do; shm_unlink only takes its name
    away.
 
-   Programs change the description only with thread switches off and no
-   Wimp_Poll in between, so no other program (they change only at
-   Wimp_Poll) and no other thread can be part way through a change.
+   Programs change the description only with thread switches off, so no
+   other thread of theirs can be part way through a change.  (W49) That
+   isn't enough for another program: with MWC a thread on a worker core
+   and another task, on core 0, run at the same moment, and two of them
+   took the same object, or the same pages.  So the head has a lock too
+   (area_lock), for all programs.  It is held only for changes to the
+   table and the bitmap, never across a SWI: one from a worker is carried
+   out by core 0, which may be the one waiting for the lock.  So pages are
+   marked in use before they are claimed, and given back before they are
+   marked free; an object that is going has refs of GOING until then.
 
    A descriptor is a number from SHM_FD_BASE, this program's own (a
    table below); mmap of it returns the object's address in the area.
@@ -59,7 +66,13 @@
 #define HEAD_PAGES 37		/* the head and the object table */
 #define MAP_PAGE HEAD_PAGES	/* the page-use bitmap */
 #define FIRST_DATA (MAP_PAGE + 1)
-#define AREA_MB 64
+/* W50: 128 MB, not 64: three of a browser's tabs, with their pictures of
+   5.7 MB each, filled it.  Only addresses: pages are claimed as needed.
+   The last RESERVE pages are for objects of up to SMALL pages, so that
+   large ones can't leave no room for a message (one was lost).  */
+#define AREA_MB 128
+#define RESERVE 2048
+#define SMALL 256
 #define NAME_LEN 56
 
 struct shm_object
@@ -81,7 +94,11 @@ struct shm_head
   void *handler;		/* the area's handler code, in the RMA */
   int ap;			/* access privilege for read/write pages */
   struct shm_object objects[OBJECTS];
+  /* W49.  After the rest: programs with an older UnixLib don't know of it
+     (they share the area as before, without its protection).  */
+  int lock;			/* 1: a program is changing the above */
 };
+#define GOING (-1)		/* refs: its pages are being given back */
 _Static_assert (sizeof (struct shm_head) <= HEAD_PAGES * PAGE,
 		"the head doesn't fit in HEAD_PAGES");
 
@@ -106,6 +123,31 @@ static const unsigned handler_code[] = {
   0xE1500000,			/* CMP   r0, r0      V clear */
   0xE1A0F00E			/* MOV   pc, lr */
 };
+
+/* W49: the lock between programs (thread switches are off already).  A
+   program that was stopped with it held would hold up all the others for
+   ever: after a second it is taken from it.  */
+static void
+area_lock (void)
+{
+  unsigned start = 0, now, spins = 0;
+  while (__atomic_exchange_n (&head->lock, 1, __ATOMIC_ACQUIRE))
+    while (__atomic_load_n (&head->lock, __ATOMIC_RELAXED))
+      if (!(++spins & 0xFFF)
+	  && !_swix (OS_ReadMonotonicTime, _OUT (0), &now))
+	{
+	  if (!start)
+	    start = now | 1;
+	  else if ((int) (now - start) > 100)
+	    return;
+	}
+}
+
+static void
+area_unlock (void)
+{
+  __atomic_store_n (&head->lock, 0, __ATOMIC_RELEASE);
+}
 
 static int
 page_list (int reason, unsigned (*list)[3], unsigned n)
@@ -138,7 +180,7 @@ pages_set (unsigned first, unsigned n, int claim)
       unsigned want = ((first + n + 255) & ~255u) - head->phys_max, got = 0;
       _swix (OS_DynamicArea, _INR (0, 2) | _OUT (2), 23, head->area, want,
 	     &got);
-      head->phys_max += got;
+      __atomic_add_fetch (&head->phys_max, got, __ATOMIC_RELAXED);
       if (first + n > head->phys_max)
 	return 0;
     }
@@ -194,8 +236,10 @@ map_set (unsigned first, unsigned n, int used)
 static int
 find_pages (unsigned n)
 {
-  unsigned run = 0;
-  for (unsigned p = FIRST_DATA; p < head->pages; p++)
+  unsigned run = 0, end = head->pages;
+  if (n > SMALL && end > 4 * RESERVE)
+    end -= RESERVE;
+  for (unsigned p = FIRST_DATA; p < end; p++)
     {
       run = map_test (p) ? 0 : run + 1;
       if (run == n)
@@ -246,10 +290,16 @@ make_area (void)
   int area, max;
   void *base;
   unsigned pages = AREA_MB * (1024 * 1024 / PAGE);
-  if (_swix (OS_DynamicArea, _INR (0, 9) | _OUT (1) | _OUT (3) | _OUT (5),
-	     0, -1, 0, -1, (1 << 7) | (1 << 8) | (1 << 20), pages * PAGE,
-	     code, 0, AREA_NAME, 256, &area, &base, &max))
+  while (_swix (OS_DynamicArea, _INR (0, 9) | _OUT (1) | _OUT (3) | _OUT (5),
+		0, -1, 0, -1, (1 << 7) | (1 << 8) | (1 << 20), pages * PAGE,
+		code, 0, AREA_NAME, 256, &area, &base, &max))
     {
+      /* W50: no such run of addresses: half as many will do.  */
+      if (pages > 64 * (1024 * 1024 / PAGE))
+	{
+	  pages /= 2;
+	  continue;
+	}
       _swix (OS_Module, _INR (0, 2), 7, 0, code);
       return 0;
     }
@@ -326,7 +376,7 @@ shm_attach (void)
   else
     ok = make_area ();
   if (ok)
-    head->users++;
+    __atomic_add_fetch (&head->users, 1, __ATOMIC_RELAXED);
   __pthread_enable_ints ();
   state = ok ? 1 : -1;
   return ok;
@@ -349,17 +399,22 @@ static void
 object_unref (int object)
 {
   struct shm_object *o = &head->objects[object];
-  if (o->refs <= 0)
-    return;
-  if (--o->refs == 0)
+  area_lock ();
+  if (o->refs <= 0 || --o->refs > 0)
     {
-      if (o->pages)
-	{
-	  pages_set (o->first, o->pages, 0);
-	  map_set (o->first, o->pages, 0);
-	}
-      memset (o, 0, sizeof *o);
+      area_unlock ();
+      return;
     }
+  if (o->pages)
+    {
+      o->refs = GOING;		/* neither found by name nor free */
+      area_unlock ();
+      pages_set (o->first, o->pages, 0);
+      area_lock ();
+      map_set (o->first, o->pages, 0);
+    }
+  memset (o, 0, sizeof *o);
+  area_unlock ();
 }
 
 int
@@ -372,13 +427,14 @@ __unixlib_shm_own_open (const char *name, int oflag, mode_t mode)
     return __set_errno (ENAMETOOLONG);
 
   __pthread_disable_ints ();
+  area_lock ();
   int object = -1, spare = -1;
   for (int i = 0; i < OBJECTS; i++)
     {
       struct shm_object *o = &head->objects[i];
       if (o->refs > 0 && o->name[0] && !strcmp (o->name, name))
 	object = i;
-      else if (o->refs <= 0 && spare < 0)
+      else if (o->refs == 0 && spare < 0)
 	spare = i;
     }
   int result;
@@ -387,6 +443,7 @@ __unixlib_shm_own_open (const char *name, int oflag, mode_t mode)
   else if (object < 0 && !(oflag & O_CREAT))
     {
       /* W44: perhaps ARMEABISupport's (made while the table was full) */
+      area_unlock ();
       __pthread_enable_ints ();
       return -2;
     }
@@ -396,6 +453,7 @@ __unixlib_shm_own_open (const char *name, int oflag, mode_t mode)
 	{
 	  if (spare < 0)
 	    {
+	      area_unlock ();
 	      __pthread_enable_ints ();
 	      static int said;
 	      if (!said)
@@ -418,6 +476,7 @@ __unixlib_shm_own_open (const char *name, int oflag, mode_t mode)
       else
 	head->objects[object].refs++;
     }
+  area_unlock ();
   __pthread_enable_ints ();
   return result;
 }
@@ -429,12 +488,14 @@ __unixlib_shm_own_unlink (const char *name)
     return -2;
   int found = 0;
   __pthread_disable_ints ();
+  area_lock ();
   for (int i = 0; i < OBJECTS; i++)
     if (head->objects[i].refs > 0 && !strcmp (head->objects[i].name, name))
       {
 	head->objects[i].name[0] = '\0';
 	found = 1;
       }
+  area_unlock ();
   __pthread_enable_ints ();
   return found ? 0 : -2;
 }
@@ -467,7 +528,11 @@ __unixlib_shm_own_dup (int fd)
   int object = fds[fd - SHM_FD_BASE];
   int result = new_fd (object);
   if (result >= 0)
-    head->objects[object].refs++;
+    {
+      area_lock ();
+      head->objects[object].refs++;
+      area_unlock ();
+    }
   __pthread_enable_ints ();
   return result < 0 ? __set_errno (EMFILE) : result;
 }
@@ -492,22 +557,39 @@ __unixlib_shm_own_ftruncate (int fd, long length)
 	result = __set_errno (EBUSY);
       else
 	{
+	  area_lock ();
 	  int first = find_pages (want);
-	  if (first < 0 || !pages_set (first, want, 1))
+	  if (first >= 0)
+	    map_set (first, want, 1);
+	  area_unlock ();
+	  if (first < 0)
 	    result = __set_errno (ENOMEM);
+	  else if (!pages_set (first, want, 1))
+	    {
+	      pages_set (first, want, 0);
+	      area_lock ();
+	      map_set (first, want, 0);
+	      area_unlock ();
+	      result = __set_errno (ENOMEM);
+	    }
 	  else
 	    {
-	      map_set (first, want, 1);
-	      if (o->pages)
-		{
-		  memcpy ((char *) head + (size_t) first * PAGE,
-			  (char *) head + (size_t) o->first * PAGE,
-			  (size_t) o->pages * PAGE);
-		  pages_set (o->first, o->pages, 0);
-		  map_set (o->first, o->pages, 0);
-		}
+	      unsigned was_first = o->first, was_pages = o->pages;
+	      if (was_pages)
+		memcpy ((char *) head + (size_t) first * PAGE,
+			(char *) head + (size_t) was_first * PAGE,
+			(size_t) was_pages * PAGE);
+	      area_lock ();
 	      o->first = first;
 	      o->pages = want;
+	      area_unlock ();
+	      if (was_pages)
+		{
+		  pages_set (was_first, was_pages, 0);
+		  area_lock ();
+		  map_set (was_first, was_pages, 0);
+		  area_unlock ();
+		}
 	    }
 	}
     }
@@ -554,7 +636,9 @@ __unixlib_shm_own_mmap (size_t len, int fd, unsigned long offset)
   else
     {
       result = (char *) head + (size_t) o->first * PAGE + offset;
+      area_lock ();
       o->refs++;
+      area_unlock ();
       mapped[object]++;
     }
   __pthread_enable_ints ();
@@ -635,7 +719,7 @@ __unixlib_shm_own_exit (void)
       }
   extern void __unixlib_exit_trace (const char *, int);	/* W47 temporary */
   __unixlib_exit_trace ("shm unrefs done, users", head->users);
-  if (--head->users <= 0)
+  if (__atomic_sub_fetch (&head->users, 1, __ATOMIC_ACQ_REL) <= 0)
     {
       int area = head->area;
       void *code = head->handler;

@@ -4,7 +4,7 @@ The UnixLib that Strada, the WebKit browser for RISC OS, is linked with: a
 copy of [riscos-unixlib](https://github.com/adyoull/riscos-unixlib) with what a
 browser engine needs beyond it. This file covers only what's different here.
 
-**Now: 5.0.3.18-rc1-web78** (25 December 2026), on riscos-unixlib 5.0.3.18-rc1.
+**Now: 5.0.3.22-web94** (30 December 2026), on riscos-unixlib 5.0.3.22.
 
 ## Why a separate library
 
@@ -22,7 +22,7 @@ browser engine needs beyond it. This file covers only what's different here.
   riscos-crossdev, never a shared library.
 - **SharedUnixLibrary is not changed.**
 - **Versions** are riscos-unixlib's version, then `-webN`, such as
-  `5.0.3.18-rc1-web78`. Tags are the same with a `v`. The branch is `mwc`.
+  `5.0.3.22-web94`. Tags are the same with a `v`. The branch is `mwc`.
 - One change per commit, a CHANGELOG entry, `make patches`, `make check`, and a
   test, as docs/MAINTAINING.md says.
 - Keep it close to riscos-unixlib: merge each release or candidate as it comes.
@@ -111,7 +111,7 @@ Lessons for a program using this library on several cores:
   (Octane's Splay ranged 2,151 to 5,710 on near-identical builds), so
   compare several runs, not one.
 
-## Since then: web56 to web78
+## Since then: web56 to web82
 
 | web | riscos-unixlib | What it brought Strada |
 |---|---|---|
@@ -125,6 +125,22 @@ Lessons for a program using this library on several cores:
 | web75-76 | 5.0.3.17 | **Addresses:** smaller areas, so four busy tabs fit on a Pi 4 |
 | web77 | 5.0.3.18-rc1 | A fault on another core is always reported |
 | web78 | 5.0.3.18-rc1 | `__ul_last_exit`: sound streams closed however a page task ends |
+| web79 | 5.0.3.19-rc1 | A callback while the program is not mapped in is turned away, instead of stopping the desktop |
+| web80 | 5.0.3.19-rc2 | A started task keeps its memory after a fault repaired before `Wimp_Initialise` |
+| web81 | 5.0.3.19-rc2 | A file read into a buffer on a thread's own stack no longer aborts |
+| web82 | 5.0.3.19-rc2 | `__ul_mmap_in_slot`: a program may have its mappings and heap in its slot |
+| web83 | 5.0.3.19 | The final release: `pthread_join` no longer waits for ever for a thread that ended by itself; `getenv` keeps 8 values |
+| web84 | 5.0.3.19 | Shared memory: a lock between programs. A page on a worker core and the network task could be given the same memory: blank pages, damaged data |
+| web85 | 5.0.3.19 | Shared memory: 128 MB of addresses, the last 8 MB kept for small objects, so that messages always have room |
+| web86 | 5.0.3.19 | `__ul_mmap_slot_info`: how full a program's slot is |
+| web87 | 5.0.3.19 | malloc's thread caches fill slowly: 17 MB less in a quiet page task |
+| web88 | 5.0.3.20-rc1 | RISC OS on Linux: core 0 could miss the lock between cores on newer processors. Folders on FAT32 drives are listed |
+| web89 | 5.0.3.21-rc1 | A thread on another core starts and ends much faster: its stack comes from UnixLib's own mmap area (David Sharp) |
+| web90 | 5.0.3.21-rc1 | `select` and `poll` with more than 32 file descriptors: sockets with nothing to read were given as ready |
+| web91 | 5.0.3.22-rc1 | P192 as in riscos-unixlib; `select` and `poll` on duplicated sockets and after `vfork` (P193) |
+| web92 | 5.0.3.22-rc2 | Quitting, and `exec`, with threads busy on other cores (P194 to P197) |
+| web93 | 5.0.3.22 | The same code; the final version's number |
+| web94 | 5.0.3.22 | A crash on another core whose signal handler declines it ends the program, and is written to stderr with its registers and stack |
 
 ## How it began: 5.0.3.4-web1
 
