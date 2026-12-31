@@ -45,7 +45,10 @@ port.
   the network and starting programs. It's a help, not a sandbox: RISC OS has no
   walls between programs.
 
-**Not yet:** copy-protected (DRM) video, VP9, AV1 and WebM from streaming
+**Not possible:** copy-protected (DRM) video, such as Netflix, because of the licensing
+costs.
+
+**Not yet:** VP9, AV1 and WebM from streaming
 sites, HTTP/3, service workers (sites used offline, and their notifications; off unless
 `*Set Strada$ServiceWorkers on`), PDF files inside a page (a link to one opens it in Folio, or your PDF
 program), a microphone, location, spell checking, extensions, and a front end that
